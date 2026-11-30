@@ -64,6 +64,10 @@
 // (§6 "Account"), and that assumption is a registry row. An agent's draft,
 // merged only on the owner's «да» in the PR thread; counsel review pending
 // with the rest (#168).
+// 2026-11-30 edition (#503, before the first Google Play release, #495): §11
+// "If you sign in" says continuing with Apple or Google is on iPhone — the
+// Android app signs in by email code only (mobile/src/components/
+// social-sign-in.tsx). Nothing else the app collects changes on Android.
 // matio.tv/ideas is
 // plain text on purpose: every internal link here must survive ?embed=app
 // (app/(public)/legal-embed.test.tsx).
@@ -84,7 +88,7 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
-const LAST_UPDATED = "October 27, 2026";
+const LAST_UPDATED = "November 30, 2026";
 
 export default async function PrivacyPage() {
   const { t } = await getDict();
@@ -591,7 +595,7 @@ function PrivacyEn() {
             <strong>If you sign in</strong> — to sign in or create an account,
             you enter your email address in the app, which sends it to Clerk,
             our authentication provider; Clerk emails you a one-time code.
-            Instead, you can continue with Apple or Google: the app opens that
+            On iPhone, you can instead continue with Apple or Google: the app opens that
             provider&rsquo;s own sign-in screen, and the provider passes Clerk
             the details described in section 2 (with Apple you can choose to
             hide your email address). When you create an account with your

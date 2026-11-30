@@ -10,12 +10,12 @@
 | Apple Developer Program | Team **`MTFRZQ8SRX`**, тип **Individual** (Personal Team, оплачен) | тот же, что у Focu (репо agentapp); продавец в App Store — физлицо. Перенос на Organization-аккаунт DEEP ORDINARY LTD (D-U-N-S, проверка Apple 1–2 нед.) — App Transfer в App Store Connect перед публичной подачей, строка в `docs/registry.md` |
 | Expo / EAS | организация **`matvei-dev`**, проект **`@matvei-dev/matio`**, id `755ce20c-6975-4c09-99f4-082d1386dacf` | https://expo.dev/accounts/matvei-dev/projects/matio ; логин на машине владельца (`eas whoami`) |
 | iOS App ID | `tv.matio.app` | зарегистрирован 15.09.2026; запись в App Store Connect: **ASC App ID `6812321366`** (в `eas.json → submit.production.ios.ascAppId` — без него `--auto-submit`/`eas submit` в `--non-interactive` отказывают) |
-| Android | `tv.matio.app` | Google Play Console ($25) ещё не заведён; keystore после первой сборки — **бэкап обязателен** (`eas credentials`), потерянный keystore = приложение нельзя обновить никогда |
+| Android / Google Play | `tv.matio.app` | Play Console — **Organization-аккаунт DEEP ORDINARY LTD** (D-U-N-S 235051640), заведён владельцем 30.11.2026 (#495). Organization не подпадает под правило «12 тестеров × 14 дней» для личных аккаунтов. Keystore EAS — ключ **загрузки** (ключ подписи держит Google, Play App Signing); бэкап обязателен — раздел «Android» ниже |
 
 ## Профили (`mobile/eas.json`)
 
 - Профиля `development` нет (#307): ему нужен `expo-dev-client` — новая зависимость, не установлена. Отладочная сборка — локально, `cd mobile && npx expo run:ios` на симуляторе (API по умолчанию `http://localhost:3100` в `__DEV__`, `mobile/src/api/client.ts`); на телефоне — `npx expo run:ios --device` с `EXPO_PUBLIC_API_BASE_URL=http://<LAN-IP Mac>:3100` (localhost Mac'а телефону недоступен). Строка в `docs/registry.md`.
-- `preview` — internal/ad-hoc сборка релизного бандла, API по умолчанию `https://matio.tv` (`mobile/src/api/client.ts`; стенд за Basic Auth приложению недоступен).
+- `preview` — internal/ad-hoc сборка релизного бандла, API по умолчанию `https://matio.tv` (`mobile/src/api/client.ts`; стенд за Basic Auth приложению недоступен). На Android — `.apk` (`android.buildType: "apk"`, #503): ставится на телефон по ссылке EAS, без Play Console.
 - `production` — store-дистрибуция, `autoIncrement` номера сборки. `appVersionSource: remote` ведёт на сервере EAS **только номер сборки** (`buildNumber` / `versionCode`); версия для стора — `expo.version` в `app.json`, и её **поднимают руками** перед любой сборкой, которая должна стать новой версией в App Store (#307). Иначе после одобрения 1.0.0 каждая следующая загрузка отклоняется: «train version 1.0.0 is closed». С #483 версия **1.0.0** — первая подача в App Store (все сборки TestFlight до (16) были 0.1.0). release-please её не трогает (строка в `docs/registry.md`).
 
 ## Первая сборка → TestFlight (владелец, интерактивно)
@@ -105,6 +105,57 @@ env. Сами кнопки включает серверный рубильни�
   только на сборке: ошибка в нём роняет `eas build` на шаге Xcode, а не тесты.
 - Внешние тестеры TestFlight и подача в App Store — после App Transfer на
   аккаунт компании (или осознанно с продавцом-физлицом).
+
+## Android → Google Play (#495, #503)
+
+**1. Первая сборка — владелец, в обычном терминале** (EAS один раз спросит,
+создать ли keystore — «yes»; в `--non-interactive` новый keystore не создаётся):
+
+```
+cd mobile && npm ci && npx eas-cli@latest build --platform android --profile preview
+```
+
+`preview` даёт `.apk`: ссылка/QR из EAS → поставить на телефон (разрешить
+установку из браузера). Это проверка на устройстве до Play — список в #495,
+раздел «Устройство».
+
+**2. В тот же день — бэкап keystore:** `npx eas-cli@latest credentials -p android`
+→ production → Keystore → Download → файл и пароли в менеджер паролей
+владельца. Ключ подписи приложения у Google (Play App Signing, обязателен для
+новых приложений), keystore EAS — ключ загрузки: потерянный сбрасывается
+только через поддержку Google, и пока сброс идёт, обновления стоят.
+
+**3. Сборка для Play:**
+
+```
+cd mobile && npm ci && npx eas-cli@latest build -p android --profile production --non-interactive
+```
+
+`production` даёт `.aab`; `versionCode` ведёт сервер EAS (`appVersionSource:
+remote`, `autoIncrement`). Версия — та же `expo.version`, что у iOS.
+
+**4. Первая загрузка — вручную:** Play Console → Test and release → Testing →
+Internal testing → Create new release → загрузить `.aab` (ссылка в
+`build:view`). API Google не принимает загрузку, пока у приложения нет ни
+одной сборки. В App bundle explorer проверить target API 36 и отсутствие
+предупреждения про 16 KB page size.
+
+**5. Дальше — `eas submit`.** Владелец: Google Cloud → IAM → Service accounts →
+создать, ключ JSON → Play Console → Users and permissions → пригласить email
+сервисного аккаунта с правом выпуска релизов. Файл ключа кладётся в
+`mobile/google-play-service-account.json` (путь в `eas.json`, файл в
+`.gitignore` — в репо не попадает), затем:
+
+```
+cd mobile && npx eas-cli@latest submit -p android --profile production --latest --non-interactive
+```
+
+Трек — `internal` (`eas.json → submit.production.android.track`). В
+Production — кнопкой в Play Console после проверки на телефоне из Internal
+testing.
+
+**Вход рецензента Google** — тот же Test mode прод-Clerk, что для Apple
+(#486), и только на время ревью; Google проверяет и каждое обновление.
 
 ## Грабли
 

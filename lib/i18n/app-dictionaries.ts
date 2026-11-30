@@ -89,13 +89,19 @@ export const appEn = {
     // it is coming; a dismissed sheet stops the deletion, calmly; a sheet that
     // could not give a code (an error, its deadline, another Apple Account's
     // code) leads to the final confirmation with the Apple consequence
-    // spelled out — as does an Apple account deleted on Android (no sheet).
+    // spelled out. An Apple account deleted on Android (no sheet) gets its
+    // own wording below.
     deleteConfirmAppleNote:
       "Next, Apple asks you to Sign in with Apple once more — continue, so Matio is disconnected from your Apple Account too.",
     deleteAppleCancelledTitle: "Your account is still here",
     deleteAppleCancelledBody: "Nothing was deleted. You can try again whenever you like.",
     deleteFinalBodyAppleFailed:
       "Sign in with Apple didn't go through, so Matio stays connected to your Apple Account — you can remove it yourself in Settings, under Sign in with Apple. Your Matio account is still deleted for good and can't be restored.",
+    // An Apple account deleted where Apple's sheet does not exist (Android,
+    // #503): nothing "didn't go through", and there are no iPhone Settings to
+    // point to — Apple's own web page is where the connection is removed.
+    deleteFinalBodyAppleNoSheet:
+      "Matio stays connected to your Apple Account — you can remove it yourself at account.apple.com, under Sign in with Apple. Your Matio account is deleted for good and can't be restored.",
   },
   settings: {
     playback: "Playback",
@@ -106,7 +112,8 @@ export const appEn = {
   update: {
     title: "Update Matio",
     body: "This version is out of date and can no longer play. Please update to keep watching.",
-    // Opens TestFlight (#292) — the app is not in the App Store yet.
+    // Opens the app's store page — the App Store on iPhone, Google Play on
+    // Android (#483, #503).
     cta: "Update",
   },
   signIn: {
