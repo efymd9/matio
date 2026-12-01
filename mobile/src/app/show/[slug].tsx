@@ -14,7 +14,7 @@ import { useConfig } from "@/api/config-context";
 import { errorHint } from "@/api/error-hint";
 import { useAsync } from "@/api/use-async";
 import { useOptionalAuth } from "@/auth/clerk";
-import { GlassBackButton } from "@/components/glass";
+import { GlassBackButton, tabContainerRole } from "@/components/glass";
 import {
   Artwork,
   durationMinutes,
@@ -181,8 +181,9 @@ export default function ShowScreen() {
         ) : null}
       </View>
 
-      {/* The segments' container: VoiceOver reads «Episodes, tab, 1 of 2». */}
-      <View style={styles.segments} accessibilityRole="tabbar">
+      {/* The segments' container: VoiceOver reads «Episodes, tab, 1 of 2»
+          (the role is per platform — Android has no «tabbar», #506). */}
+      <View style={styles.segments} accessibilityRole={tabContainerRole()}>
         {segments.map((key) => {
           const active = view === key;
           return (

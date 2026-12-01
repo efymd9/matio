@@ -1,7 +1,7 @@
 import type { BottomTabBarProps } from "expo-router/js-tabs";
 import { Pressable, StyleSheet, Text } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { GLASS_INK_INACTIVE, GlassSurface, GoldGlass } from "@/components/glass";
+import { GLASS_INK_INACTIVE, GlassSurface, GoldGlass, tabContainerRole } from "@/components/glass";
 import { Icon, type IconName } from "@/components/icon";
 import { colors, fonts, radius } from "@/theme";
 
@@ -42,8 +42,9 @@ export function GlassTabBar({ state, descriptors, navigation }: BottomTabBarProp
     <GlassSurface
       interactive
       // The container of the four «tab»s: VoiceOver then reads each as
-      // «Browse, tab, 2 of 4» (#304 item 6).
-      accessibilityRole="tabbar"
+      // «Browse, tab, 2 of 4» (#304 item 6). Never a literal «tabbar» —
+      // Android has no such role and crashes on it (#506).
+      accessibilityRole={tabContainerRole()}
       style={[styles.bar, { bottom: TAB_BAR_BOTTOM + insets.bottom }]}
     >
       {state.routes.map((route, index) => {
