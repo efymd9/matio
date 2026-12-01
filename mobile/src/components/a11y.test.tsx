@@ -539,34 +539,52 @@ describe("headings and tab bars (#304 item 6)", () => {
     expect(isHeading("Playback")).toBe(true);
   });
 
-  it("the bar holds its tabs as a tab bar, so each reads «tab, n of 4»", () => {
-    const routes = [
-      { key: "index-1", name: "index" },
-      { key: "browse-1", name: "browse" },
-    ];
-    render(
-      <GlassTabBar
-        {...({
-          state: { index: 0, routes },
-          descriptors: {
-            "index-1": { options: { title: "Home" } },
-            "browse-1": { options: { title: "Browse" } },
-          },
-          navigation: { emit: () => ({ defaultPrevented: false }), navigate: () => undefined },
-        } as unknown as Parameters<typeof GlassTabBar>[0])}
-      />,
-    );
-    const bar = container.querySelector('[role="tabbar"]');
+  // iOS: «tabbar», so VoiceOver reads «tab, n of 4». Android: «tablist» —
+  // RN 0.86 has no «tabbar» there and threw on the first frame (#506).
+  describe.each([
+    ["ios", "tabbar"],
+    ["android", "tablist"],
+  ])("on %s the tab containers are a «%s»", (platform, role) => {
+    let os: string;
+    beforeEach(async () => {
+      const { Platform } = await import("react-native");
+      os = Platform.OS;
+      (Platform as { OS: string }).OS = platform;
+    });
+    afterEach(async () => {
+      const { Platform } = await import("react-native");
+      (Platform as { OS: string }).OS = os;
+    });
 
-    expect(bar).toBeTruthy();
-    expect(bar?.querySelectorAll('[role="tab"]')).toHaveLength(2);
-  });
+    it("the bar holds its tabs in that container", () => {
+      const routes = [
+        { key: "index-1", name: "index" },
+        { key: "browse-1", name: "browse" },
+      ];
+      render(
+        <GlassTabBar
+          {...({
+            state: { index: 0, routes },
+            descriptors: {
+              "index-1": { options: { title: "Home" } },
+              "browse-1": { options: { title: "Browse" } },
+            },
+            navigation: { emit: () => ({ defaultPrevented: false }), navigate: () => undefined },
+          } as unknown as Parameters<typeof GlassTabBar>[0])}
+        />,
+      );
+      const bar = container.querySelector(`[role="${role}"]`);
 
-  it("the show page's Episodes / About segments sit in a tab bar", async () => {
-    render(<ShowScreen />);
-    await settle();
+      expect(bar).toBeTruthy();
+      expect(bar?.querySelectorAll('[role="tab"]')).toHaveLength(2);
+    });
 
-    expect(leaf("Episodes")?.closest('[role="tab"]')?.closest('[role="tabbar"]')).toBeTruthy();
+    it("the show page's Episodes / About segments sit in it", async () => {
+      render(<ShowScreen />);
+      await settle();
+
+      expect(leaf("Episodes")?.closest('[role="tab"]')?.closest(`[role="${role}"]`)).toBeTruthy();
+    });
   });
 });
 

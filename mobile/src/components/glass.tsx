@@ -2,6 +2,7 @@ import { GlassView, isLiquidGlassAvailable } from "expo-glass-effect";
 import { LinearGradient } from "expo-linear-gradient";
 import type { ReactNode } from "react";
 import {
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -40,10 +41,19 @@ type SurfaceProps = {
   children?: ReactNode;
 };
 
+// The role of a container of «tab»s (the tab bar, the show page's segments).
+// iOS has «tabbar», so VoiceOver reads its tabs as «tab, 2 of 4» (#304 item
+// 6). Android has NO such role: React Native throws on any value outside its
+// enum and the app died on its first frame (#506) — «tablist» is TalkBack's
+// equivalent. A function, not a constant: Platform.OS is read at render.
+export function tabContainerRole(): AccessibilityRole {
+  return Platform.OS === "ios" ? "tabbar" : "tablist";
+}
+
 // The clear surface. `style` carries geometry only — GlassView ignores a
 // backgroundColor laid over the effect, and the fallback supplies its own.
 // `accessibilityRole` is the surface's own, on either branch — the tab bar
-// is a «tabbar», so VoiceOver reads its tabs as «tab, 2 of 4» (#304 item 6).
+// passes tabContainerRole().
 export function GlassSurface({
   style,
   interactive = false,
