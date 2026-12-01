@@ -87,3 +87,7 @@ ds-bundle/
 # вотчеры основной сессии в простое (#404) и бебиситинг агента.
 .claude/watchers-paused
 .claude/babysit-paused
+
+# Google Play service account key for `eas submit -p android` (#503) — a
+# secret; mobile/eas.json names this path, the file itself never enters git.
+mobile/google-play-service-account.json

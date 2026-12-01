@@ -118,10 +118,14 @@ describe("«Last updated»", () => {
     expect(await render(CookiesPage)).toContain("Last updated: October 19, 2026");
   });
 
-  // #485 — the approximate location Clerk records per sign-in session is a
-  // new disclosure, so a new edition of /privacy.
-  it("/privacy has the #485 edition", async () => {
-    expect(await render(PrivacyPage)).toContain("Last updated: October 27, 2026");
+  // #485 — the approximate location Clerk records per sign-in session was a
+  // new disclosure, so a new edition of /privacy; #503 — §11 now says
+  // continuing with Apple or Google is on iPhone only (the Android app signs
+  // in by email code), the next edition.
+  it("/privacy has the #503 edition", async () => {
+    const html = await render(PrivacyPage);
+    expect(html).toContain("Last updated: November 30, 2026");
+    expect(html).toContain("On iPhone, you can instead continue with Apple or Google");
   });
 });
 

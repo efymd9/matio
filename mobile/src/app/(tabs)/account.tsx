@@ -267,7 +267,7 @@ function SignedInAccount() {
     const viaApple = needsAppleSheet(user);
     const finalBody =
       !viaApple && signedInWithApple(user)
-        ? t.app.account.deleteFinalBodyAppleFailed
+        ? t.app.account.deleteFinalBodyAppleNoSheet
         : t.app.account.deleteFinalBody;
     Alert.alert(
       t.app.account.deleteConfirmTitle,

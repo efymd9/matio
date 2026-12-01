@@ -1,5 +1,5 @@
 import { createContext, use, useCallback, useEffect, useRef, type ReactNode } from "react";
-import { AppState, Linking, StyleSheet, Text, View } from "react-native";
+import { AppState, Linking, Platform, StyleSheet, Text, View } from "react-native";
 import { APP_BUILD } from "@/build";
 import { ErrorState, GoldButton, Loading } from "@/components/ui";
 import { useT } from "@/i18n/locale";
@@ -116,25 +116,38 @@ function sameJson(a: AppConfig, b: AppConfig): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-// Where an update comes from: the app's page in the App Store (#483; it was
-// TestFlight while the app shipped only there, #292). A published build
-// cannot be patched, so this wall is the one way to retire a broken one
-// (minSupportedBuild) — and it has to lead where the update is. The App
-// Store app by its scheme; where openURL rejects that (Android — which has no
-// build yet — or a device without the App Store), the same page on the web.
-// A TestFlight tester retired here lands on a store page that does not exist
-// until the public release — accepted (registry). The App Store Connect
-// record id lives in this one string.
+// Where an update comes from: the app's page in its store. On iPhone the App
+// Store (#483; it was TestFlight while the app shipped only there, #292); on
+// Android Google Play (#503). A published build cannot be patched, so this
+// wall is the one way to retire a broken one (minSupportedBuild) — and it has
+// to lead where the update is. The store app by its scheme first; where
+// openURL rejects that (a device without the store app), the same page on
+// the web. A TestFlight tester retired here lands on a store page that does
+// not exist until the public release — accepted (registry). The App Store
+// Connect record id and the Android package live in these strings.
 const APP_STORE_PAGE = "apps.apple.com/app/id6812321366";
 export const APP_STORE_APP_URL = `itms-apps://${APP_STORE_PAGE}`;
 export const APP_STORE_WEB_URL = `https://${APP_STORE_PAGE}`;
+const ANDROID_PACKAGE = "tv.matio.app";
+export const PLAY_STORE_APP_URL = `market://details?id=${ANDROID_PACKAGE}`;
+export const PLAY_STORE_WEB_URL = `https://play.google.com/store/apps/details?id=${ANDROID_PACKAGE}`;
+
+// The store app's address, then the web page — by the platform the build
+// runs on. Anything that is not Android (iOS, and react-native-web in tests)
+// keeps the App Store.
+export function updateUrls(os: string): readonly [string, string] {
+  return os === "android"
+    ? [PLAY_STORE_APP_URL, PLAY_STORE_WEB_URL]
+    : [APP_STORE_APP_URL, APP_STORE_WEB_URL];
+}
 
 async function openUpdate() {
+  const [storeApp, web] = updateUrls(Platform.OS);
   try {
-    await Linking.openURL(APP_STORE_APP_URL);
+    await Linking.openURL(storeApp);
   } catch {
     // A phone with no browser to take it has nothing better to offer.
-    await Linking.openURL(APP_STORE_WEB_URL).catch(() => undefined);
+    await Linking.openURL(web).catch(() => undefined);
   }
 }
 

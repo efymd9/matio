@@ -751,7 +751,8 @@ describe("Account tab — «Delete account» for an Apple account (#407, option 
 
   // Review of #427, finding 3: Apple's sheet exists only on iOS
   // (expo-apple-authentication), so an Apple account deleted on Android keeps
-  // its grant — the final question says so, as when the sheet gives no code.
+  // its grant — the final question says so. #503: in its own words — nothing
+  // "didn't go through", and Android has no iPhone Settings to point to.
   it("an Apple account where the sheet cannot come up (Android): two questions and no sheet — the final one says Matio stays connected to the Apple Account", async () => {
     clerkUser.externalAccounts = [{ provider: "apple", providerUserId: "001234.dummy-linked" }];
     appleNeeded.mockReturnValue(false); // needsAppleSheet off iOS (its own suite)
@@ -764,8 +765,10 @@ describe("Account tab — «Delete account» for an Apple account (#407, option 
     expect(alerts.calls).toHaveLength(2);
     expect(alerts.calls[1].title).toBe("This can't be undone");
     expect(alerts.calls[1].message).toBe(
-      "Sign in with Apple didn't go through, so Matio stays connected to your Apple Account — you can remove it yourself in Settings, under Sign in with Apple. Your Matio account is still deleted for good and can't be restored.",
+      "Matio stays connected to your Apple Account — you can remove it yourself at account.apple.com, under Sign in with Apple. Your Matio account is deleted for good and can't be restored.",
     );
+    expect(alerts.calls[1].message).not.toContain("didn't go through");
+    expect(alerts.calls[1].message).not.toContain("Settings");
     expect(alerts.calls[1].buttons?.map((b) => [b.text, b.style])).toEqual([
       ["Cancel", "cancel"],
       ["Delete permanently", "destructive"],

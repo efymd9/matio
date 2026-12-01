@@ -208,6 +208,40 @@ describe("ConfigProvider (#288)", () => {
 
       expect(spy.mock.calls).toEqual([[STORE_APP_URL], [STORE_WEB_URL]]);
     });
+
+    // #503 — on Android the update is in Google Play: the package name
+    // (mobile/app.json → android.package) is restated here, so a wrong one in
+    // the module fails.
+    describe("on Android", () => {
+      const PLAY_APP_URL = "market://details?id=tv.matio.app";
+      const PLAY_WEB_URL = "https://play.google.com/store/apps/details?id=tv.matio.app";
+      let os: string;
+
+      beforeEach(async () => {
+        const { Platform } = await import("react-native");
+        os = Platform.OS;
+        (Platform as { OS: string }).OS = "android";
+      });
+      afterEach(async () => {
+        const { Platform } = await import("react-native");
+        (Platform as { OS: string }).OS = os;
+      });
+
+      it("opens the app's page in the Play Store app — never the App Store", async () => {
+        const spy = await pressUpdate(async () => true);
+
+        expect(spy.mock.calls).toEqual([[PLAY_APP_URL]]);
+      });
+
+      it("falls back to the same page on the Google Play website where no store app takes it", async () => {
+        const spy = await pressUpdate(async (url) => {
+          if (url === PLAY_APP_URL) throw new Error("No app handles market://");
+          return true;
+        });
+
+        expect(spy.mock.calls).toEqual([[PLAY_APP_URL], [PLAY_WEB_URL]]);
+      });
+    });
   });
 
   it("an unreachable Matio reads as a connection problem — no English error, no API address", async () => {
