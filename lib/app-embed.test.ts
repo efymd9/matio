@@ -14,6 +14,15 @@ describe("isAppEmbedRequest", () => {
     }
   });
 
+  it("treats one trailing slash as the same document — the site serves /terms/ without a redirect", () => {
+    for (const path of ["/terms/", "/privacy/", "/cookies/"]) {
+      expect(isAppEmbedRequest(path, q("embed=app")), path).toBe(true);
+    }
+    // One slash, not any: a deeper path is still not a legal document.
+    expect(isAppEmbedRequest("/terms//", q("embed=app"))).toBe(false);
+    expect(isAppEmbedRequest("/terms/x/", q("embed=app"))).toBe(false);
+  });
+
   it("is nothing else — no other page gets a bare variant", () => {
     for (const path of ["/", "/about", "/press", "/subscribe", "/watch/x", "/es/terms", "/terms/x"]) {
       expect(isAppEmbedRequest(path, q("embed=app"))).toBe(false);

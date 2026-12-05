@@ -18,7 +18,7 @@ import {
   APP_EMBED_VALUE,
   isAppEmbedRequest,
 } from "@/lib/app-embed";
-import { AD_PIXELS_HEADER, AD_PIXELS_OFF, adPixelsOffFor } from "@/lib/ad-pixels";
+import { AD_PIXELS_HEADER, ADMIN_SURFACE, trackerStampFor } from "@/lib/ad-pixels";
 import {
   authorizedPartiesForRequest,
   NATIVE_API_PREFIX,
@@ -101,8 +101,8 @@ function evaluateMarketing(req: NextRequest): MarketingDecision {
 }
 
 // Build the pass-through response, carrying any request header the caller
-// asks the render to see (`extra` — the ad-pixel switch on /careers,
-// lib/ad-pixels.ts).
+// asks the render to see (`extra` — the tracker stamp on /careers,
+// /unsubscribe and the admin panel, lib/ad-pixels.ts).
 function buildBaseResponse(
   req: NextRequest,
   extra: Record<string, string> = {},
@@ -278,7 +278,10 @@ const handleRequest = clerkMiddleware(async (auth, req) => {
     if (role !== "admin") {
       return NextResponse.redirect(new URL("/", req.url));
     }
-    return;
+    // The panel renders without the cookie banner and the four third-party
+    // loaders (lib/ad-pixels.ts). Stamped only here, past the role check —
+    // nothing is written back, as before: no attribution, no matio_aid.
+    return buildBaseResponse(req, { [AD_PIXELS_HEADER]: ADMIN_SURFACE });
   }
 
   if (isAuthRoute(req)) {
@@ -305,10 +308,13 @@ const handleRequest = clerkMiddleware(async (auth, req) => {
   // Catch-all: every other passthrough route captures attribution + _fbc. Ad
   // landings are nearly always /, /shows/*, or /watch/* — anything not
   // gated above. /careers (#376) is stamped for a layout without the Meta
-  // Pixel and GA4 until #341 (lib/ad-pixels.ts); the cookie work —
-  // attribution and _fbc under consent, matio_aid — is exactly the same.
-  const extra: Record<string, string> = adPixelsOffFor(path)
-    ? { [AD_PIXELS_HEADER]: AD_PIXELS_OFF }
+  // Pixel and GA4 until #341, /unsubscribe for one without any third-party
+  // tracker (its URL carries the subscriber's address) — lib/ad-pixels.ts;
+  // the cookie work — attribution and _fbc under consent, matio_aid — is
+  // exactly the same.
+  const stamp = trackerStampFor(path);
+  const extra: Record<string, string> = stamp
+    ? { [AD_PIXELS_HEADER]: stamp }
     : {};
   return applyVisitorCookie(req, applyMarketingCookies(req, extra)) ?? undefined;
 }, clerkOptions);
