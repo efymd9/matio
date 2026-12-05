@@ -297,7 +297,10 @@ describe("IdeasLanding — sending", () => {
     submit();
 
     expect(await screen.findByText(en.errors.series)).toBeTruthy();
-    expect(document.activeElement).toBe(field.series);
+    // Focus moves in an effect AFTER the commit that draws the pill, and
+    // findByText resolves on that commit — so wait for the effect, as the
+    // "committed before its field takes focus" case above does.
+    await waitFor(() => expect(document.activeElement).toBe(field.series));
     fireEvent.change(field.series, { target: { value: "new" } });
     expect(screen.queryByText(en.errors.series)).toBeNull();
   });

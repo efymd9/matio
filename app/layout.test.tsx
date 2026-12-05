@@ -162,6 +162,76 @@ describe("RootLayout — /careers without the ad pixels (#376)", () => {
   });
 });
 
+// /unsubscribe: the reminder email's footer link carries the subscriber's
+// address (base64url) and a working token in its query, and every tracker
+// SDK attaches the page URL to what it sends. proxy.ts stamps the request
+// (x-matio-ad-pixels: trackers-off, lib/ad-pixels.ts); the layout mounts none
+// of the four third-party loaders. The banner (consent UI) and the
+// first-party beacon (its /api/t reads only utm_* from the query) stay, and so
+// does the chrome.
+describe("RootLayout — /unsubscribe without any third-party tracker", () => {
+  it("mounts no Meta Pixel, GA4, PostHog or ChatGPT Ads pixel; the banner, the beacon and the chrome stay", async () => {
+    h.headers.set("x-matio-ad-pixels", "trackers-off");
+    h.cookies.set(
+      "cookie_consent",
+      serializeConsent({ necessary: true, marketing: true, ts: 1, v: CONSENT_VERSION }),
+    );
+
+    const html = await render();
+
+    // Even under a current «Accept all» — the loader is simply not there.
+    for (const loader of ["meta-pixel", "google-analytics", "posthog", "openai-pixel"]) {
+      expect(html, loader).not.toContain(`data-mounted="${loader}"`);
+    }
+    expect(html).toContain('data-mounted="cookie-banner"');
+    expect(html).toContain('data-mounted="visit-beacon"');
+    expect(html).toContain("<header");
+    expect(html).toContain("<footer");
+    expect(html).toContain("THE DOCUMENT");
+  });
+});
+
+// The admin panel: proxy.ts stamps an admin's request past the role check
+// (x-matio-ad-pixels: admin). The panel is no audience — no consent banner over
+// its forms, and none of the four third-party loaders (PostHog's replay would
+// record the candidate profile links /admin/careers/<id> renders as hrefs).
+// The beacon stays mounted; it skips /admin paths itself.
+describe("RootLayout — the admin panel without the banner and the trackers", () => {
+  it("mounts neither the cookie banner nor any of the four loaders", async () => {
+    h.headers.set("x-matio-ad-pixels", "admin");
+    h.cookies.set(
+      "cookie_consent",
+      serializeConsent({ necessary: true, marketing: true, ts: 1, v: CONSENT_VERSION }),
+    );
+
+    const html = await render();
+
+    for (const loader of [
+      "cookie-banner",
+      "meta-pixel",
+      "google-analytics",
+      "posthog",
+      "openai-pixel",
+    ]) {
+      expect(html, loader).not.toContain(`data-mounted="${loader}"`);
+    }
+    expect(html).toContain('data-mounted="visit-beacon"');
+    expect(html).toContain("THE DOCUMENT");
+  });
+
+  it("the /careers value does not reach that far — the banner, PostHog and the ChatGPT Ads pixel stay there", async () => {
+    // The three levels are distinct: closing #341 (removing /careers from
+    // lib/ad-pixels.ts) must never switch the admin or /unsubscribe levels off.
+    h.headers.set("x-matio-ad-pixels", "off");
+
+    const html = await render();
+
+    for (const loader of ["cookie-banner", "posthog", "openai-pixel"]) {
+      expect(html, loader).toContain(`data-mounted="${loader}"`);
+    }
+  });
+});
+
 // #445 — the site speaks English only: the page says so, the chrome carries no
 // language switcher, and the home metadata names no Spanish twin.
 describe("RootLayout — English only (#445)", () => {

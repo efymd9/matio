@@ -80,6 +80,21 @@ export function isFreeToWatch(
   return resolveEffectiveTier(access, { ...opts, signedIn: false }) === "free";
 }
 
+// Does watching an episode of this tier cost nothing — no payment asked, an
+// account perhaps? The PRICE sense of "free", for copy that says so to a
+// person: the reminder email's «Watch now — free» (#513). Wider than
+// isFreeToWatch on purpose — with payments off nothing is ever charged, so
+// every episode is free of charge even behind the signup gate, and in paid
+// mode a `member` episode costs an account, not money (its wall says "No card
+// needed"). Read through the signed-in view of the one rule, i.e. what the
+// episode asks once the viewer has an account: only `subscriber` costs money.
+export function isFreeOfCharge(
+  access: EpisodeTier,
+  opts: { paymentsOn: boolean; signupGate: boolean },
+): boolean {
+  return resolveEffectiveTier(access, { ...opts, signedIn: true }) !== "subscriber";
+}
+
 // The series-level claim: schema.org's TVSeries.isAccessibleForFree is about
 // the whole thing, so it may only be true when EVERY ready episode plays
 // with no account. A series with a free first episode and a walled tail is

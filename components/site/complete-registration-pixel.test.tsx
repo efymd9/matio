@@ -65,6 +65,8 @@ const mockPostHog = () => {
     reset: vi.fn(),
     opt_in_capturing: vi.fn(),
     opt_out_capturing: vi.fn(),
+    stopSessionRecording: vi.fn(),
+    startSessionRecording: vi.fn(),
   };
   window.__phReady = true;
   return capture;

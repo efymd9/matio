@@ -11,10 +11,10 @@ import { useT } from "@/lib/i18n/client";
 
 export default function GlobalSegmentError({
   error,
-  reset,
+  retry,
 }: {
   error: Error & { digest?: string };
-  reset: () => void;
+  retry: () => void;
 }) {
   const t = useT();
 
@@ -43,7 +43,7 @@ export default function GlobalSegmentError({
         <div className="mt-2 flex flex-wrap items-center justify-center gap-2.5">
           <button
             type="button"
-            onClick={reset}
+            onClick={() => retry()}
             className="inline-flex h-11 items-center rounded-md bg-white px-6 text-sm font-semibold text-black transition-colors hover:bg-white/90"
           >
             {t.appError.tryAgain}

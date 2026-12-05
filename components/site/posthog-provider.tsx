@@ -1,8 +1,10 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
+import type { CaptureResult } from "posthog-js";
+import { isAdminPath } from "@/lib/ad-pixels";
 import {
   CONSENT_CHANGED_EVENT,
   readConsentFromDocument,
@@ -22,6 +24,40 @@ import { normalizeUtm, normalizeUtmSource } from "@/lib/utm";
 // stale `locale: "es"` on every event. Dropped on load.
 const RETIRED_SUPER_PROPS = ["locale", "locale_source"] as const;
 
+// Is this absolute href (`$current_url`, a heatmap key) an admin screen? A
+// value that does not parse is not one.
+function isAdminUrl(url: unknown): boolean {
+  if (typeof url !== "string") return false;
+  try {
+    return isAdminPath(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
+// Nothing an admin screen produces leaves the browser (lib/ad-pixels.ts). The
+// layout mounts no PostHog on an admin document, so this matters only after a
+// client-side navigation into /admin from a public one: an event captured
+// there is dropped ($pageleave, $$heatmap, whatever a component fires), and
+// heatmap points buffered there but flushed later, from a public page, lose
+// their admin entries. `$snapshot` passes — dropping part of a recording
+// corrupts the rest of it; replay is paused instead (the layout effect in the
+// provider).
+function withoutAdminCapture(event: CaptureResult): CaptureResult | null {
+  if (event.event === "$snapshot") return event;
+  const props = event.properties;
+  if (isAdminUrl(props?.$current_url)) return null;
+  const heatmap: unknown = props?.$heatmap_data;
+  if (heatmap && typeof heatmap === "object") {
+    const points = heatmap as Record<string, unknown>;
+    for (const url of Object.keys(points)) {
+      if (isAdminUrl(url)) delete points[url];
+    }
+    if (Object.keys(points).length === 0) return null;
+  }
+  return event;
+}
+
 // Consent-gated PostHog loader. posthog-js is dynamically imported ONLY after
 // the visitor accepts marketing cookies (same gate proxy.ts uses for
 // attribution writes and meta-pixel.tsx uses for fbevents.js). The dynamic
@@ -35,6 +71,7 @@ export function PostHogProvider({
   initialConsent: ConsentRecord | null;
 }) {
   const pathname = usePathname();
+  const onAdmin = isAdminPath(pathname);
   const { isSignedIn, userId } = useAuth();
 
   const [enabled, setEnabled] = useState(initialConsent?.marketing === true);
@@ -74,15 +111,22 @@ export function PostHogProvider({
   // SDK is never in the bundle for non-consenting visitors. posthog-js retains
   // its state across opt_out/opt_in, so we never re-init on a re-grant —
   // opt_in_capturing() resumes the already-loaded SDK (see consent handler).
+  // Never on an admin screen (lib/ad-pixels.ts): the layout mounts no PostHog
+  // on an admin document, so this is a public document that navigated into
+  // /admin before the SDK started — it starts on the way out (`onAdmin` is a
+  // dependency for exactly that).
   useEffect(() => {
-    if (!enabled || initializedRef.current || !POSTHOG_KEY) return;
+    if (!enabled || onAdmin || initializedRef.current || !POSTHOG_KEY) return;
     initializedRef.current = true;
     void import("posthog-js")
       .then(({ default: posthog }) => {
-        // Consent can be withdrawn while the chunk downloads. If so, DON'T
-        // initialize at all (no cookies, replay, or beacons) and release the
-        // guard so a later re-grant can initialize cleanly.
-        if (!consentRef.current) {
+        // Consent can be withdrawn while the chunk downloads, and the visitor
+        // can navigate into /admin. Either way DON'T initialize at all (no
+        // cookies, replay, or beacons) and release the guard so a later
+        // re-grant, or the way out of /admin, can initialize cleanly. init()
+        // runs `loaded` synchronously, so neither $pageview site below ever
+        // fires on an admin screen.
+        if (!consentRef.current || isAdminPath(window.location.pathname)) {
           initializedRef.current = false;
           return;
         }
@@ -113,9 +157,12 @@ export function PostHogProvider({
           // a stray char (e.g. a leaked ">" from a malformed ad link) or case
           // drift can't fragment a campaign. Mirrors the app's attribution
           // clean() + the PostHog funnel breakdown. Mutates ONLY the utm_*
-          // values (never deletes reserved keys) and always returns the event.
-          before_send: (event) => {
-            const props = event?.properties;
+          // values (never deletes reserved keys). First, though, anything an
+          // admin screen produced is dropped (withoutAdminCapture above).
+          before_send: (captured) => {
+            const event = captured && withoutAdminCapture(captured);
+            if (!event) return null;
+            const props = event.properties;
             if (props) {
               for (const k of ["utm_campaign", "utm_source", "utm_medium"]) {
                 if (typeof props[k] === "string") {
@@ -155,16 +202,40 @@ export function PostHogProvider({
         // change can retry.
         initializedRef.current = false;
       });
-  }, [enabled]);
+  }, [enabled, onAdmin]);
 
   // Fire $pageview on client-side route changes. The loaded callback fires the
   // first one and records its path; we only fire for genuinely new paths after.
+  // An admin screen is no page view (lib/ad-pixels.ts) — its path is still
+  // recorded, so the way back out counts as a new page.
   useEffect(() => {
     if (!enabled || !ready || !consentRef.current) return;
     if (lastPathRef.current === pathname) return;
     lastPathRef.current = pathname;
+    if (onAdmin) return;
     window.posthog?.capture("$pageview");
-  }, [enabled, ready, pathname]);
+  }, [enabled, ready, pathname, onAdmin]);
+
+  // Session replay is paused while a client-side navigation has the visitor on
+  // an admin screen, and resumed on the way out (the layout mounts no PostHog
+  // on an admin document, so only a public document gets here). A layout
+  // effect, not a plain one: it runs in the commit that puts the admin screen
+  // into the DOM, so the recorder is off before rrweb's MutationObserver hands
+  // those nodes over. Resumed with NO argument — `true` or `{ sampling: true }`
+  // would override the project's sampling and triggers; and under a withdrawn
+  // consent the SDK stays opted out, so nothing records until a re-grant.
+  const replayPausedRef = useRef(false);
+  useLayoutEffect(() => {
+    const ph = window.posthog;
+    if (!ready || !ph) return;
+    if (onAdmin && !replayPausedRef.current) {
+      replayPausedRef.current = true;
+      ph.stopSessionRecording();
+    } else if (!onAdmin && replayPausedRef.current) {
+      replayPausedRef.current = false;
+      ph.startSessionRecording();
+    }
+  }, [ready, onAdmin]);
 
   // Stitch the anonymous person to the Clerk user once known; reset on sign-out.
   // The Clerk id and nothing else (#466): no email or other person property

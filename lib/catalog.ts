@@ -2,7 +2,7 @@ import "server-only";
 import { unstable_cache } from "next/cache";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { db } from "@/db";
-import { shows } from "@/db/schema";
+import { shows, type Show } from "@/db/schema";
 
 // Tag used by admin server actions to invalidate the catalog cache when
 // a show is created, updated (status flip), or soft-deleted. See
@@ -21,7 +21,7 @@ export const CATALOG_TAG = "catalog";
 // `dynamic = "force-dynamic"` from any page that has it — too broad a
 // refactor to bundle with this caching change. Migrate when the time
 // to do that cleanup arrives.
-export const getPublishedShows = unstable_cache(
+const getPublishedShowsCached = unstable_cache(
   async () => {
     return db
       .select()
@@ -35,3 +35,19 @@ export const getPublishedShows = unstable_cache(
     revalidate: 60 * 60,
   },
 );
+
+// unstable_cache stores the rows as JSON and answers a HIT with JSON.parse —
+// so on every warm call the timestamps are ISO strings, while a miss returns
+// the query's own Dates and the type says Date either way. Rehydrated here,
+// once, so the type is true for every consumer: the sitemap compared a string
+// with a Date (always false) and its home lastmod sat at the launch-date
+// floor on every warm crawl (#513).
+export async function getPublishedShows(): Promise<Show[]> {
+  const rows = await getPublishedShowsCached();
+  return rows.map((row) => ({
+    ...row,
+    createdAt: new Date(row.createdAt),
+    updatedAt: new Date(row.updatedAt),
+    deletedAt: row.deletedAt === null ? null : new Date(row.deletedAt),
+  }));
+}

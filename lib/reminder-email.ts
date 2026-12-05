@@ -35,6 +35,10 @@ type ReminderEmailInput = {
   watchUrl: string;
   unsubscribePageUrl: string;
   siteUrl: string; // origin for the wordmark image + header link
+  // Does watching the announced episode cost nothing? Only then may the CTA
+  // say "free" (#513) — decided by the sender from the episode's tier and the
+  // payments mode (lib/episode-access.ts isFreeOfCharge), never assumed here.
+  freeOfCharge: boolean;
 };
 
 const COPY = {
@@ -45,7 +49,11 @@ const COPY = {
   kicker: (show: string, season: number, ep: number) =>
     season > 1 ? `${show} · S${season} · E${ep}` : `${show} · Episode ${ep}`,
   minutes: (m: number) => `${m} min`,
-  cta: "Watch now — free",
+  // "— free" only where it is true (#513): the copy dates from the free
+  // pivot and kept promising it after paid mode came back, to subscribers-
+  // only episodes too. A paid episode gets the plain CTA.
+  cta: (freeOfCharge: boolean) =>
+    freeOfCharge ? "Watch now — free" : "Watch now",
   heroAlt: (title: string, show: string) =>
     `${title} — still from ${show}`,
   footerReason: (show: string) =>
@@ -87,6 +95,7 @@ export function renderShowReminderEmail(input: ReminderEmailInput): {
   );
 
   const subject = c.subject(input.showTitle);
+  const cta = c.cta(input.freeOfCharge);
   const preheader = input.logline?.trim() || c.preheader(input.showTitle);
   const wordmarkUrl = `${input.siteUrl}/brand/matio-wordmark.png`;
 
@@ -179,7 +188,7 @@ ${heroRow}
       <tr><td align="left" style="padding:0 0 40px 0;">
         <table role="presentation" cellpadding="0" cellspacing="0" border="0">
           <tr><td align="center" bgcolor="#e6b366" style="background-color:#e6b366;border-radius:999px;mso-line-height-rule:exactly;">
-            <a href="${input.watchUrl}" style="display:block;padding:16px 42px;font-family:Arial,Helvetica,sans-serif;font-size:16px;font-weight:bold;color:#241205;text-decoration:none;letter-spacing:0.5px;">&#9654;&nbsp;&nbsp;${escapeHtml(c.cta)}</a>
+            <a href="${input.watchUrl}" style="display:block;padding:16px 42px;font-family:Arial,Helvetica,sans-serif;font-size:16px;font-weight:bold;color:#241205;text-decoration:none;letter-spacing:0.5px;">&#9654;&nbsp;&nbsp;${escapeHtml(cta)}</a>
           </td></tr>
         </table>
       </td></tr>
@@ -210,7 +219,7 @@ ${heroRow}
     ...(textMeta ? ["", textMeta] : []),
     ...(input.logline?.trim() ? ["", input.logline.trim()] : []),
     "",
-    `${c.cta}: ${input.watchUrl}`,
+    `${cta}: ${input.watchUrl}`,
     "",
     "—",
     c.footerReason(input.showTitle),

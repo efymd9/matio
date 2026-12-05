@@ -24,6 +24,7 @@ describe("renderShowReminderEmail sender identification", () => {
     watchUrl: "https://matio.tv/watch/thunder-lady?ep=x&utm_source=email",
     unsubscribePageUrl: "https://matio.tv/unsubscribe?e=x&t=y",
     siteUrl: "https://matio.tv",
+    freeOfCharge: true,
   };
 
   it("carries the company identity in both html and text bodies", () => {
@@ -55,6 +56,7 @@ describe("renderShowReminderEmail is English for every row", () => {
       watchUrl: "https://matio.tv/watch/thunder-lady?ep=x&utm_source=email",
       unsubscribePageUrl: "https://matio.tv/unsubscribe?e=x&t=y",
       siteUrl: "https://matio.tv",
+      freeOfCharge: true,
     });
 
     expect(subject).toBe("New episode of Thunder Lady — out now");
@@ -65,5 +67,46 @@ describe("renderShowReminderEmail is English for every row", () => {
       expect(body).not.toContain("Nuevo episodio");
       expect(body).not.toContain("Darse de baja");
     }
+  });
+});
+
+// #513 — "free" is a price claim in a commercial email. The renderer does not
+// guess it: the sender says whether the episode costs nothing, and the CTA —
+// the gold button AND the plain-text line — follows.
+describe("renderShowReminderEmail — the CTA's «free»", () => {
+  const base = {
+    showTitle: "Thunder Lady",
+    seasonNumber: 1,
+    episodeNumber: 4,
+    episodeTitle: "The Storm Breaks",
+    genre: ["drama"],
+    durationSeconds: 754,
+    logline: "She finally answers the storm.",
+    heroImageUrl: null,
+    watchUrl: "https://matio.tv/watch/thunder-lady?ep=x&utm_source=email",
+    unsubscribePageUrl: "https://matio.tv/unsubscribe?e=x&t=y",
+    siteUrl: "https://matio.tv",
+  };
+
+  it("says «Watch now — free» when watching costs nothing", () => {
+    const { html, text } = renderShowReminderEmail({ ...base, freeOfCharge: true });
+
+    expect(html).toContain("&#9654;&nbsp;&nbsp;Watch now — free</a>");
+    expect(text).toContain(
+      "Watch now — free: https://matio.tv/watch/thunder-lady?ep=x&utm_source=email",
+    );
+  });
+
+  it("says plain «Watch now», and «free» nowhere, when the episode is paid", () => {
+    const { subject, html, text } = renderShowReminderEmail({
+      ...base,
+      freeOfCharge: false,
+    });
+
+    expect(html).toContain("&#9654;&nbsp;&nbsp;Watch now</a>");
+    expect(text).toContain(
+      "Watch now: https://matio.tv/watch/thunder-lady?ep=x&utm_source=email",
+    );
+    for (const body of [subject, html, text]) expect(body).not.toMatch(/\bfree\b/i);
   });
 });
