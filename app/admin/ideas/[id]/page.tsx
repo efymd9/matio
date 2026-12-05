@@ -5,7 +5,8 @@ import { ideaSubmissions, shows } from "@/db/schema";
 import { requireAdmin } from "@/lib/admin";
 import { getAdminDict } from "@/lib/i18n/admin-server";
 import { ConfirmDeleteButton } from "@/components/admin/confirm-delete-button";
-import { AdminPageHeader, DangerPanel, Panel } from "@/components/admin/ui";
+import { AdminPageHeader, Panel } from "@/components/admin/ui";
+import { DangerPanel } from "@/components/admin/ui-server";
 import { deleteIdeaSubmission } from "../actions";
 
 // A malformed id never reaches Postgres: `uuid = 'garbage'` is a 22P02 there,
@@ -74,8 +75,8 @@ export default async function IdeaDetailPage({
   return (
     <div className="mx-auto max-w-3xl space-y-7">
       <AdminPageHeader
-        backHref="/admin/ideas"
-        backLabel={td.back}
+        crumbs={[{ label: td.back, href: "/admin/ideas" }]}
+        crumbsLabel={t.adminUi.breadcrumbs}
         kicker={
           idea.kind === "new_series"
             ? td.kickerNewSeries

@@ -7,10 +7,11 @@ import { Icon } from "@/components/site/icon";
 import { ConfirmDeleteButton } from "@/components/admin/confirm-delete-button";
 import {
   AdminPageHeader,
-  EpisodeStatusBadge,
   Field,
   Panel,
+  episodeVideoState,
 } from "@/components/admin/ui";
+import { EpisodeStatusBadge } from "@/components/admin/ui-server";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { EpisodeAccessSelect } from "@/components/admin/access-select";
@@ -66,8 +67,11 @@ export default async function SeasonPage({
   return (
     <div className="mx-auto max-w-3xl space-y-7">
       <AdminPageHeader
-        backHref={`/admin/shows/${show.id}`}
-        backLabel={show.title}
+        crumbs={[
+          { label: t.nav.shows, href: "/admin" },
+          { label: show.title, href: `/admin/shows/${show.id}` },
+        ]}
+        crumbsLabel={t.adminUi.breadcrumbs}
         kicker={t.season.seasonN(season.number)}
         title={season.title ? season.title : t.season.seasonN(season.number)}
         subtitle={t.season.episodeCountReady(seasonEpisodes.length, readyCount)}
@@ -137,8 +141,10 @@ export default async function SeasonPage({
                         {episode.title}
                       </Link>
                       <EpisodeStatusBadge
-                        status={episode.status}
-                        hasAsset={!!episode.muxAssetId}
+                        state={episodeVideoState(
+                          episode.status,
+                          !!episode.muxAssetId,
+                        )}
                       />
                       {episode.branchOfEpisodeId ? (
                         <span className="rounded-full border border-gold/40 px-2 py-0.5 text-[10px] font-semibold text-gold">

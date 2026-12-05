@@ -21,6 +21,15 @@
   /* Deep red-brown — tone-a's start shade promoted to a token: gradient
      partner for burgundy on the press-contact band (about/press pages). */
   --color-umber: #5c2416;
+  /* Admin status colours (#512) — the three literals the admin badges and
+     status icons carried (#7fd87a / #f5c451 / #ff7d7d), promoted so the
+     panel has ONE green, ONE amber and ONE red. Admin-only by convention:
+     the public site has no status colours. `rust` stays the warm brand
+     accent — as text on espresso it is below AA contrast, which is why the
+     admin's error and danger text uses admin-red instead. */
+  --color-admin-green: #7fd87a;
+  --color-admin-amber: #f5c451;
+  --color-admin-red: #ff7d7d;
   /* Shadows (#31) — the eight values the features used as `shadow-[…]`
      literals, promoted verbatim and named by ROLE, not by size: they did not
      collapse into fewer families without changing a pixel, and the goldens

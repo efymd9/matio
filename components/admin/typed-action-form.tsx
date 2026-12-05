@@ -39,10 +39,23 @@ export function useTypedActionPending(): boolean {
   return useContext(PendingContext);
 }
 
+function SavedLine({ label }: { label: string }) {
+  return (
+    <p
+      role="status"
+      className="flex items-center gap-2 text-xs font-medium text-admin-green"
+    >
+      <span aria-hidden className="inline-block size-1.5 rounded-full bg-admin-green" />
+      {label}
+    </p>
+  );
+}
+
 export function TypedActionForm({
   action,
   className,
   resetOnSuccess = false,
+  savedLabel,
   children,
 }: {
   action: (prev: AdminFormState, formData: FormData) => Promise<AdminFormState>;
@@ -50,6 +63,10 @@ export function TypedActionForm({
   /** Create forms clear themselves after a successful insert; edit forms
    *  must keep what the admin just saved. */
   resetOnSuccess?: boolean;
+  /** Opt-in "Saved" line for EDIT forms, shown after an ok result until the
+   *  next submit. Create forms leave it out — they clear themselves and the
+   *  new row appears, which is the confirmation; delete forms unmount. */
+  savedLabel?: string;
   children: ReactNode;
 }) {
   const [state, formAction, pending] = useActionState<AdminFormState, FormData>(
@@ -84,6 +101,11 @@ export function TypedActionForm({
         >
           <FormErrorBanner state={state} />
           {children}
+          {/* Unmounted while the next save is in flight, so a second
+              save mounts the line afresh and is announced again. */}
+          {savedLabel && state.status === "ok" && !pending ? (
+            <SavedLine label={savedLabel} />
+          ) : null}
         </fieldset>
       </PendingContext.Provider>
     </form>

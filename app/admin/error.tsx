@@ -1,30 +1,33 @@
 "use client";
 
 // Admin-specific error boundary — the last resort for unexpected throws
-// (forged-post integrity guards, Mux upload failures, transient DB/API
-// errors). NOT for form validation: in production builds Next.js masks a
-// thrown Error's message behind a digest, so anything an admin can trip
-// by typing must return a typed error code rendered inline in the form
-// instead (AdminFormState in app/admin/actions.ts, CreateLinkState in
-// app/admin/links/actions.ts). Error.message renders inline in dev only.
+// (forged-post integrity guards, transient DB/API errors). NOT for form
+// validation: anything an admin can trip by typing returns a typed error
+// code rendered inline in the form (AdminFormState in app/admin/actions.ts,
+// CreateLinkState in app/admin/links/actions.ts).
+//
+// Two things this file gets right since #512:
+// - The button calls `retry`, not `reset`. In Next 16.4 `reset` only clears
+//   the boundary's state and re-renders the router's CACHED payload — which
+//   for a failed server render IS the error, so the button did nothing.
+//   `retry` re-fetches the segment.
+// - In production the message is ours. Next masks a server error's message
+//   behind a fixed English paragraph ("An error occurred in the Server
+//   Components render…"), which the Russian panel used to print verbatim.
+//   Development keeps the real message; the digest line is the link to the
+//   server log in both.
 
 import { useEffect } from "react";
 import Link from "next/link";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { EmptyState, adminButton } from "@/components/admin/ui";
 import { useAdminT } from "@/lib/i18n/admin-client";
 
 export default function AdminSegmentError({
   error,
-  reset,
+  retry,
 }: {
   error: Error & { digest?: string };
-  reset: () => void;
+  retry: () => void;
 }) {
   const t = useAdminT();
 
@@ -32,36 +35,38 @@ export default function AdminSegmentError({
     console.error(error);
   }, [error]);
 
+  const message =
+    process.env.NODE_ENV !== "production" && error.message
+      ? error.message
+      : t.errorBoundary.unexpectedError;
+
   return (
-    <div className="space-y-4">
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-destructive">
-            {t.errorBoundary.title}
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <p className="text-sm text-foreground/85">
-            {error.message || t.errorBoundary.unexpectedError}
-          </p>
-          {error.digest && (
-            <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-muted-foreground">
-              ref · {error.digest}
-            </p>
-          )}
-          <div className="flex flex-wrap gap-2 pt-2">
-            <Button type="button" onClick={reset}>
-              {t.errorBoundary.tryAgain}
-            </Button>
-            <Link
-              href="/admin"
-              className="inline-flex h-9 items-center rounded-md border border-border bg-card px-4 text-sm font-medium text-foreground transition-colors hover:bg-muted"
-            >
-              {t.errorBoundary.backToAdminHome}
-            </Link>
-          </div>
-        </CardContent>
-      </Card>
+    <div className="mx-auto max-w-xl py-10">
+      <EmptyState
+        title={t.errorBoundary.title}
+        hint={message}
+        action={
+          <>
+            {error.digest ? (
+              <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-cream/55">
+                ref · {error.digest}
+              </p>
+            ) : null}
+            <div className="flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => retry()}
+                className={adminButton({ variant: "primary" })}
+              >
+                {t.errorBoundary.tryAgain}
+              </button>
+              <Link href="/admin" className={adminButton({ variant: "secondary" })}>
+                {t.errorBoundary.backToAdminHome}
+              </Link>
+            </div>
+          </>
+        }
+      />
     </div>
   );
 }

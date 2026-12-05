@@ -46,8 +46,34 @@ export const ru = {
     analytics: "Аналитика",
     trackedLinks: "Ссылки",
     ideas: "Идеи",
-    careers: "Заявки",
-    backToApp: "← Вернуться на сайт",
+    careers: "Отклики",
+    backToApp: "На сайт",
+    sectionsAria: "Разделы админ-панели",
+  },
+  // Заголовки вкладок браузера (#512): раньше у каждой страницы админки был
+  // заголовок публичного сайта, и две открытые вкладки нельзя было отличить.
+  pageTitle: {
+    suffix: "Админ Matio",
+    shows: "Сериалы",
+    showNew: "Новый сериал",
+    show: "Сериал",
+    season: "Сезон",
+    episode: "Эпизод",
+    actors: "Актёры",
+    actorNew: "Новый актёр",
+    actor: "Актёр",
+    analytics: "Аналитика",
+    sessions: "Сессии",
+    links: "Ссылки",
+    ideas: "Идеи",
+    idea: "Идея",
+    careers: "Отклики",
+    application: "Отклик",
+  },
+  notFound: {
+    title: "Такой страницы нет",
+    body: "Запись могли удалить, или ссылка устарела. Данные на сайте это не затронуло.",
+    back: "К списку сериалов",
   },
   actorsList: {
     eyebrow: "Каталог",
@@ -760,6 +786,22 @@ export const ru = {
   },
   formSubmit: {
     savingDefault: "Сохранение…",
+    saved: "Сохранено",
+    deletingDefault: "Удаление…",
+  },
+  // Диалог подтверждения вместо window.confirm (#512).
+  confirm: {
+    title: "Подтвердите действие",
+    cancel: "Отмена",
+    confirmDelete: "Удалить",
+  },
+  // Нижняя панель сохранения в формах сериала и актёра — одна на обе формы.
+  saveBar: {
+    unsaved: "Есть несохранённые изменения",
+    saved: "Все изменения сохранены",
+    notSaved: "Не сохранено — исправьте ошибку выше",
+    saving: "Сохранение…",
+    cancel: "Отмена",
   },
   imageUpload: {
     notAnImage: "Это не похоже на файл изображения.",
@@ -937,6 +979,8 @@ export const ru = {
     ready: "Готово",
     error: "Ошибка",
     processing: "Обработка",
+    breadcrumbs: "Путь к странице",
+    loading: "Загрузка…",
   },
   links: {
     eyebrow: "Маркетинг",
@@ -1169,7 +1213,33 @@ export const en: AdminDict = {
     trackedLinks: "Links",
     ideas: "Ideas",
     careers: "Applications",
-    backToApp: "← Back to app",
+    backToApp: "View site",
+    sectionsAria: "Admin sections",
+  },
+  // Browser tab titles (#512): every admin page used to carry the public
+  // site's title, so two open tabs were indistinguishable.
+  pageTitle: {
+    suffix: "Matio Admin",
+    shows: "Shows",
+    showNew: "New show",
+    show: "Show",
+    season: "Season",
+    episode: "Episode",
+    actors: "Actors",
+    actorNew: "New actor",
+    actor: "Actor",
+    analytics: "Analytics",
+    sessions: "Sessions",
+    links: "Links",
+    ideas: "Ideas",
+    idea: "Idea",
+    careers: "Applications",
+    application: "Application",
+  },
+  notFound: {
+    title: "No such page",
+    body: "The record may have been deleted, or the link is out of date. Nothing on the site was affected.",
+    back: "Back to shows",
   },
   actorsList: {
     eyebrow: "Catalog",
@@ -1840,6 +1910,22 @@ export const en: AdminDict = {
   },
   formSubmit: {
     savingDefault: "Saving…",
+    saved: "Saved",
+    deletingDefault: "Deleting…",
+  },
+  // Confirmation dialog that replaced window.confirm (#512).
+  confirm: {
+    title: "Confirm this action",
+    cancel: "Cancel",
+    confirmDelete: "Delete",
+  },
+  // The sticky save bar of the show and actor forms — one for both.
+  saveBar: {
+    unsaved: "You have unsaved changes",
+    saved: "All changes saved",
+    notSaved: "Not saved — fix the error above",
+    saving: "Saving…",
+    cancel: "Cancel",
   },
   imageUpload: {
     notAnImage: "That doesn’t look like an image file.",
@@ -2008,6 +2094,8 @@ export const en: AdminDict = {
     ready: "Ready",
     error: "Error",
     processing: "Processing",
+    breadcrumbs: "Breadcrumb",
+    loading: "Loading…",
   },
   links: {
     eyebrow: "Marketing",

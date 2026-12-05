@@ -8,7 +8,8 @@ import { getAdminDict } from "@/lib/i18n/admin-server";
 import { SOCIAL_PLATFORM_LABELS } from "@/lib/job-application";
 import { CandidateLink } from "@/components/admin/candidate-link";
 import { JobApplicationDeleteForm } from "@/components/admin/job-application-delete-form";
-import { AdminPageHeader, DangerPanel, Panel } from "@/components/admin/ui";
+import { AdminPageHeader, Panel } from "@/components/admin/ui";
+import { DangerPanel } from "@/components/admin/ui-server";
 import { deleteJobApplication } from "../actions";
 
 // A malformed id never reaches Postgres: `uuid = 'garbage'` is a 22P02 there,
@@ -44,8 +45,8 @@ export default async function JobApplicationDetailPage({
   return (
     <div className="mx-auto max-w-3xl space-y-7">
       <AdminPageHeader
-        backHref="/admin/careers"
-        backLabel={td.back}
+        crumbs={[{ label: td.back, href: "/admin/careers" }]}
+        crumbsLabel={t.adminUi.breadcrumbs}
         kicker={VACANCIES[app.position].title}
         title={app.fullName}
         subtitle={td.received(formatReceived(app.createdAt))}

@@ -61,6 +61,52 @@ export const Colors: Story = {
   ),
 };
 
+// Admin status colours (#512). Their own story, deliberately outside the
+// `Colors` golden: they are not brand colours and no public surface may use
+// them. Each swatch is pinned to the literal it replaced — the same check the
+// shadow tokens get — so a token that drifts fails here by name.
+const ADMIN_STATUS: {
+  name: string;
+  className: string;
+  hex: string;
+  rgb: string;
+  use: string;
+}[] = [
+  { name: "admin-green", className: "bg-admin-green", hex: "#7fd87a", rgb: "rgb(127, 216, 122)", use: "Ready / published / saved" },
+  { name: "admin-amber", className: "bg-admin-amber", hex: "#f5c451", rgb: "rgb(245, 196, 81)", use: "Processing / needs attention" },
+  { name: "admin-red", className: "bg-admin-red", hex: "#ff7d7d", rgb: "rgb(255, 125, 125)", use: "Errors, destructive actions (AA on espresso, unlike rust)" },
+];
+
+export const AdminStatusColors: Story = {
+  play: async ({ canvasElement }) => {
+    for (const token of ADMIN_STATUS) {
+      const swatch = canvasElement.querySelector<HTMLElement>(
+        `[data-admin-status="${token.name}"]`,
+      );
+      await expect(getComputedStyle(swatch!).backgroundColor, token.name).toBe(
+        token.rgb,
+      );
+    }
+  },
+  render: () => (
+    <div className="grid grid-cols-1 gap-3 tablet:grid-cols-2">
+      {ADMIN_STATUS.map((token) => (
+        <div key={token.name} className="flex items-center gap-4 rounded-xl bg-espresso-2 p-3">
+          <div
+            data-admin-status={token.name}
+            className={`size-14 shrink-0 rounded-lg ${token.className}`}
+          />
+          <div className="min-w-0">
+            <div className="font-mono text-sm text-cream">{token.name}</div>
+            <div className="font-mono text-xs text-cream/50">{token.hex}</div>
+            <div className="text-xs text-cream/70">{token.use}</div>
+          </div>
+        </div>
+      ))}
+    </div>
+  ),
+};
+
 // Shadows: box-shadow tokens (`--shadow-*` in @theme → `shadow-<name>`),
 // named by ROLE — the eight values did not collapse into fewer families
 // without moving a pixel. A feature never writes `shadow-[…]` (the style gate

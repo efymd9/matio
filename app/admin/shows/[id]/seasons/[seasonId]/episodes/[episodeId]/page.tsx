@@ -9,11 +9,14 @@ import { IntroRangeFields } from "@/components/admin/intro-range-fields";
 import { UploadWidget } from "@/components/admin/upload-widget";
 import {
   AdminPageHeader,
-  DangerPanel,
-  EpisodeStatusBadge,
   Field,
   Panel,
+  episodeVideoState,
 } from "@/components/admin/ui";
+import {
+  DangerPanel,
+  EpisodeStatusBadge,
+} from "@/components/admin/ui-server";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { AccessFormSelect } from "@/components/admin/access-select";
@@ -127,15 +130,21 @@ export default async function EditEpisodePage({
   return (
     <div className="mx-auto max-w-3xl space-y-7">
       <AdminPageHeader
-        backHref={`/admin/shows/${show.id}/seasons/${season.id}`}
-        backLabel={t.episode.backLabelSeason(show.title, season.number)}
+        crumbs={[
+          { label: t.nav.shows, href: "/admin" },
+          { label: show.title, href: `/admin/shows/${show.id}` },
+          {
+            label: t.season.seasonN(season.number),
+            href: `/admin/shows/${show.id}/seasons/${season.id}`,
+          },
+        ]}
+        crumbsLabel={t.adminUi.breadcrumbs}
         kicker={t.episode.kickerSeasonEpisode(season.number, episode.number)}
         title={episode.title}
         pills={
           <>
             <EpisodeStatusBadge
-              status={episode.status}
-              hasAsset={!!episode.muxAssetId}
+              state={episodeVideoState(episode.status, !!episode.muxAssetId)}
             />
             {episode.branchOfEpisodeId ? (
               <span className="rounded-full border border-gold/40 px-2.5 py-1 text-[11px] font-semibold text-gold">
@@ -187,8 +196,10 @@ export default async function EditEpisodePage({
             <dl className="grid grid-cols-[max-content_1fr] gap-x-5 gap-y-2 self-start text-sm">
               <MetaRow label={t.episode.metaStatus}>
                 <EpisodeStatusBadge
-                  status={episode.status}
-                  hasAsset={!!episode.muxAssetId}
+                  state={episodeVideoState(
+                    episode.status,
+                    !!episode.muxAssetId,
+                  )}
                 />
               </MetaRow>
               <MetaRow label={t.episode.metaDuration}>
