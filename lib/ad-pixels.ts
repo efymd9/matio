@@ -24,6 +24,15 @@
 //   reach three ad networks and the analytics processor. Sentry already strips
 //   that query (#346, lib/observability.ts). The banner and the first-party
 //   visit beacon stay: /api/t reads nothing from the query but `utm_*`.
+//   The stamp covers this document only. The document loaded NEXT from it —
+//   the footer's plain <a> links (/careers; /api/billing-portal, which
+//   redirects to `/` or /subscribe), any link opened in a new tab, the 303 of
+//   a confirm pressed before hydration — is an ordinary one, and by the
+//   browser's default it would get this whole URL as `document.referrer`:
+//   PostHog sends that as `$referrer`, Meta as `rl`, GA4 as `dr`, and /api/t
+//   stores it in `visitors.referrer` with no consent asked. So proxy.ts also
+//   answers a TRACKERS_OFF request with TRACKER_FREE_REFERRER_POLICY below,
+//   and the next document sees `https://matio.tv/` and nothing more.
 // - ADMIN_SURFACE, the admin panel: none of the four and no banner either. The
 //   panel is no audience to measure, and PostHog's session replay masks text
 //   but not attributes — it would record the candidate profile links
@@ -40,7 +49,9 @@
 // whose layout already mounted the loaders. Every way into /unsubscribe with
 // its query is a document load (the email link, or the 307 from
 // /api/email/unsubscribe). Leaving one of these pages by a client-side link
-// keeps its smaller layout for the rest of that document (docs/registry.md).
+// keeps its smaller layout until something re-renders the root layout for
+// the new URL — a full load, or the `router.refresh()` Clerk runs after a
+// sign-in or sign-out in that document (docs/registry.md).
 //
 // Universal and import-free: proxy.ts, the layout and the PostHog loader read
 // it.
@@ -49,6 +60,14 @@ export const AD_PIXELS_HEADER = "x-matio-ad-pixels";
 export const AD_PIXELS_OFF = "off";
 export const TRACKERS_OFF = "trackers-off";
 export const ADMIN_SURFACE = "admin";
+
+// The `Referrer-Policy` of a TRACKERS_OFF response: the origin alone, on
+// same-origin navigations too (the browser's default,
+// strict-origin-when-cross-origin, hands a same-origin document the full
+// URL). Never `no-referrer`: under it a form POST carries `Origin: null`,
+// which Next's Server Action origin check rejects — the page's confirm
+// button would stop working where it runs without JavaScript.
+export const TRACKER_FREE_REFERRER_POLICY = "strict-origin";
 
 // Exact bare paths (an /es URL is redirected away before this is asked).
 const AD_PIXEL_FREE_PATHS: ReadonlySet<string> = new Set(["/careers"]);

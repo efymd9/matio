@@ -18,7 +18,13 @@ import {
   APP_EMBED_VALUE,
   isAppEmbedRequest,
 } from "@/lib/app-embed";
-import { AD_PIXELS_HEADER, ADMIN_SURFACE, trackerStampFor } from "@/lib/ad-pixels";
+import {
+  AD_PIXELS_HEADER,
+  ADMIN_SURFACE,
+  TRACKER_FREE_REFERRER_POLICY,
+  TRACKERS_OFF,
+  trackerStampFor,
+} from "@/lib/ad-pixels";
 import {
   authorizedPartiesForRequest,
   NATIVE_API_PREFIX,
@@ -321,7 +327,16 @@ const handleRequest = clerkMiddleware(async (auth, req) => {
   const extra: Record<string, string> = stamp
     ? { [AD_PIXELS_HEADER]: stamp }
     : {};
-  return applyVisitorCookie(req, applyMarketingCookies(req, extra)) ?? undefined;
+  const res = applyVisitorCookie(req, applyMarketingCookies(req, extra));
+  // /unsubscribe also tells the browser to name only the origin as the
+  // referrer of whatever it loads next: that next document is not
+  // tracker-free, and its trackers and the /api/t beacon read
+  // `document.referrer` — which would otherwise be this page's whole URL,
+  // address and token included (lib/ad-pixels.ts).
+  if (stamp === TRACKERS_OFF) {
+    res?.headers.set("Referrer-Policy", TRACKER_FREE_REFERRER_POLICY);
+  }
+  return res ?? undefined;
 }, clerkOptions);
 
 // STAGING LOCK — the outermost layer, ahead of everything above.

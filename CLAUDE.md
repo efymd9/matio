@@ -637,7 +637,10 @@ app/
                            #   GET renders a confirm button, the server action
                            #   deletes — never delete on GET, scanners prefetch;
                            #   no third-party tracker loads there — the link's
-                           #   query is the address, lib/ad-pixels.ts)
+                           #   query is the address, lib/ad-pixels.ts — and
+                           #   proxy.ts answers it `Referrer-Policy:
+                           #   strict-origin`, never `no-referrer`: the next
+                           #   page's trackers read document.referrer)
     ideas/                 # /ideas — story-idea landing for fans (#297;
                            #   indexed): page.tsx + actions.ts
                            #   (submitIdea — never throws, typed result) —

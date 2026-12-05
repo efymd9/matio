@@ -551,6 +551,68 @@ describe("proxy — /unsubscribe is stamped for a layout without any third-party
       expect(forwarded(res, "x-matio-ad-pixels"), path).toBeNull();
     }
   });
+
+  // The stamp keeps the trackers off THIS document. The next one loaded from
+  // it — the footer's plain <a> to /careers or /api/billing-portal, a link in
+  // a new tab, the 303 of a confirm pressed before hydration — is an ordinary
+  // page, and by the browser's default its `document.referrer` would be this
+  // whole URL: PostHog's `$referrer`, Meta's `rl`, GA4's `dr`, and what /api/t
+  // stores in `visitors.referrer`. The response therefore names the origin
+  // alone as the referrer.
+  it("answers with an origin-only referrer policy, whatever else the request brings", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    const visits: [string, Record<string, string>][] = [
+      [`/unsubscribe${query}`, { "x-vercel-ip-country": "US" }],
+      [`/unsubscribe/${query}`, {}],
+      ["/unsubscribe?done=1", {}],
+      // Nothing to write — a returning visitor who never consented.
+      [`/unsubscribe${query}`, { cookie: "matio_aid=already" }],
+      // Everything to write — consent and a campaign in the link.
+      [`/unsubscribe${query}&utm_source=email&fbclid=abc`, { cookie: consentCookie(true) }],
+    ];
+    for (const [path, headers] of visits) {
+      const res = await proxy(request(path, headers), event);
+      expect(res?.headers.get("Referrer-Policy"), path).toBe("strict-origin");
+    }
+  });
+
+  // The confirm button is a Server Action form: its POST goes to the page's
+  // own URL, and pressed before hydration it is answered with a 303 — a new
+  // document. The policy on that response is what the redirect is followed
+  // under. Never `no-referrer`: a form POST would then carry `Origin: null`,
+  // and Next refuses a Server Action whose origin it cannot match.
+  it("keeps the policy on the confirm button's POST, and it is not no-referrer", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    const res = await proxy(
+      new NextRequest(`https://matio-staging.example/unsubscribe${query}`, {
+        method: "POST",
+        headers: { cookie: consentCookie(true) },
+      }),
+      event,
+    );
+
+    expect(res?.headers.get("Referrer-Policy")).toBe("strict-origin");
+    expect(forwarded(res, "x-matio-ad-pixels")).toBe("trackers-off");
+  });
+
+  it("sets that policy on no other page — the site keeps the browser's default", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    for (const path of [
+      "/",
+      "/careers",
+      "/careers/",
+      "/shows/some-show",
+      "/unsubscribe/x",
+      "/unsubscribes",
+      `/api/email/unsubscribe${query}`,
+    ]) {
+      const res = await proxy(request(path, { cookie: consentCookie(true) }), event);
+      expect(res?.headers.get("Referrer-Policy"), path).toBeNull();
+    }
+  });
 });
 
 // The admin panel: proxy.ts's admin branch stamps an ADMIN's request, past
