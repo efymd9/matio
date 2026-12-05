@@ -1,14 +1,15 @@
 // String dictionaries for the ADMIN panel only — deliberately separate
-// from the public es/en system (lib/i18n/dictionaries.ts), which stays
-// untouched. Russian is the admin default; English is the secondary
-// locale. The `admin_locale` cookie never affects the visitor-facing
-// site language.
+// from the public dictionary (lib/i18n/dictionaries.ts, English only since
+// #445), which stays untouched. Russian is the admin default; English is
+// the secondary locale. The `admin_locale` cookie never affects the
+// visitor-facing site language.
 //
 // Same idiom as the public dict: both locales bundle together, functions
 // carry pluralisation / interpolation, and AdminDict = typeof ru keeps
-// the two shapes in lockstep. The English strings reproduce the panel's
-// original hard-coded copy verbatim (including smart quotes), so the EN
-// rendering is byte-identical to what shipped before this dictionary.
+// the two shapes in lockstep. Russian is written first and English mirrors
+// it: since #512 the two blocks are rewritten together (plain words, no
+// jargon, a delete says what goes with it) — the English is no longer the
+// panel's original hard-coded copy.
 
 import { JOB_APPLICATION_RETENTION_MONTHS } from "../job-application";
 
