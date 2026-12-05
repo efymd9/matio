@@ -7,6 +7,8 @@ import { db } from "@/db";
 import { episodes, seasons, showReminders, shows } from "@/db/schema";
 import { requireAdmin } from "@/lib/admin";
 import { unsubscribeUrls } from "@/lib/email-unsubscribe";
+import { isFreeOfCharge } from "@/lib/episode-access";
+import { paymentsEnabled, signupRequired } from "@/lib/free-mode";
 import { muxThumbnailUrl } from "@/lib/mux-token";
 import { redactEmails } from "@/lib/observability";
 import { renderShowReminderEmail } from "@/lib/reminder-email";
@@ -72,6 +74,7 @@ export async function sendShowReminders(
         episodeTitle: episodes.title,
         episodeDescription: episodes.description,
         episodeDuration: episodes.durationSeconds,
+        episodeAccess: episodes.access,
         muxPlaybackId: episodes.muxPlaybackId,
         muxPlaybackPolicy: episodes.muxPlaybackPolicy,
         seasonNumber: seasons.number,
@@ -116,6 +119,13 @@ export async function sendShowReminders(
           ttlSeconds: 90 * 24 * 60 * 60,
         })
       : null;
+
+    // The CTA may say "free" only when the episode costs nothing (#513) —
+    // the payments mode as the watch page reads it, once per send.
+    const freeOfCharge = isFreeOfCharge(target.episodeAccess, {
+      paymentsOn: paymentsEnabled(),
+      signupGate: signupRequired(),
+    });
 
     let sent = 0;
     for (let i = 0; i < MAX_BATCHES; i++) {
@@ -169,6 +179,7 @@ export async function sendShowReminders(
           watchUrl,
           unsubscribePageUrl: page,
           siteUrl: origin,
+          freeOfCharge,
         });
         return {
           from: emailFrom(),
