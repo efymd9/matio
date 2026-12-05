@@ -3,6 +3,7 @@ import type { NextRequest } from "next/server";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { stripeEvents } from "@/db/schema";
+import { describeError } from "@/lib/observability";
 import { getStripe } from "@/lib/stripe";
 import { mirrorSubscription } from "@/lib/subscription-mirror";
 
@@ -39,6 +40,24 @@ async function mirrorCheckoutSession(session: Stripe.Checkout.Session) {
   await mirrorSubscription(sub);
 }
 
+// The SDK's fixed failure texts (stripe 23, Webhooks.js) by prefix → the code
+// the log carries in place of the text. An unknown text reads as "other"
+// rather than being echoed: verifier messages are not ours to vouch for.
+const SIGNATURE_FAILURES: ReadonlyArray<readonly [prefix: string, reason: string]> = [
+  ["No signatures found matching", "signature_mismatch"], // wrong STRIPE_WEBHOOK_SECRET
+  ["Timestamp outside the tolerance zone", "timestamp_tolerance"], // clock skew or a replay
+  ["Unable to extract timestamp and signatures", "malformed_header"],
+  ["No signatures found with expected scheme", "malformed_header"],
+];
+
+function signatureFailureReason(err: unknown): string {
+  const message = err instanceof Error ? err.message : "";
+  return (
+    SIGNATURE_FAILURES.find(([prefix]) => message.startsWith(prefix))?.[1] ??
+    "other"
+  );
+}
+
 export async function POST(req: NextRequest) {
   const sig = req.headers.get("stripe-signature");
   if (!sig) return new Response("Missing signature", { status: 400 });
@@ -55,7 +74,19 @@ export async function POST(req: NextRequest) {
   try {
     event = getStripe().webhooks.constructEvent(body, sig, webhookSecret);
   } catch (err) {
-    console.error("Stripe webhook signature verification failed:", err);
+    // Never the error object: stripe 23's StripeSignatureVerificationError
+    // keeps the raw request body as an own `payload` property, and Node's
+    // console prints it — with a wrong secret every genuine delivery would
+    // write the buyer's address, name and the capi_* IP to the runtime log.
+    // The class (`type`: StripeError never sets `name`) and a fixed reason
+    // code keep the line diagnosable (docs/gotchas.md: a 400 that says
+    // "signature" = wrong secret). Pinned by lib/log-audit.test.ts.
+    const type = (err as { type?: unknown } | null)?.type;
+    console.error("Stripe webhook signature verification failed", {
+      error: describeError(err),
+      type: typeof type === "string" ? type : undefined,
+      reason: signatureFailureReason(err),
+    });
     return new Response("Bad signature", { status: 400 });
   }
 

@@ -34,8 +34,16 @@ export function isAppEmbedRequest(
   basePath: string,
   searchParams: URLSearchParams,
 ): boolean {
+  // One trailing slash is the same document: `skipTrailingSlashRedirect`
+  // (next.config.ts) serves `/terms/` as /terms with no redirect. Only one is
+  // dropped, so `/terms/x` stays a different path (lib/ad-pixels.ts, the same
+  // rule).
+  const path =
+    basePath.length > 1 && basePath.endsWith("/")
+      ? basePath.slice(0, -1)
+      : basePath;
   return (
-    EMBEDDABLE_PATHS.has(basePath) &&
+    EMBEDDABLE_PATHS.has(path) &&
     searchParams.get(APP_EMBED_PARAM) === APP_EMBED_VALUE
   );
 }

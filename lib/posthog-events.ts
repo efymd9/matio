@@ -96,6 +96,9 @@ type PostHogClient = {
   reset: () => void;
   opt_in_capturing: () => void;
   opt_out_capturing: () => void;
+  // Session replay off and back on around an admin screen (posthog-provider).
+  stopSessionRecording: () => void;
+  startSessionRecording: () => void;
 };
 
 declare global {

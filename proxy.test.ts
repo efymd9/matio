@@ -23,14 +23,38 @@ vi.mock("server-only", () => ({}));
 // What proxy.ts hands clerkMiddleware as its options — the authorized-parties
 // wiring is proved below by reading it back. Hoisted so the same record
 // survives a module reset (the list is bound at import time from the env).
-const clerk = vi.hoisted(() => ({ options: [] as unknown[] }));
+const clerk = vi.hoisted(() => ({
+  options: [] as unknown[],
+  // Who `auth()` says is signed in — nobody, unless an admin-branch case
+  // says otherwise (and resets it).
+  userId: null as string | null,
+  signInUrl: "https://accounts.matio-staging.example/sign-in",
+}));
+
+// The role proxy.ts reads for a signed-in /admin request (getUserRoleCached).
+// Its cache is per user id for 5 s, so every case uses an id of its own.
+const roles = vi.hoisted(() => ({ role: null as string | null }));
+vi.mock("@/db", () => ({
+  db: {
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => (roles.role === null ? [] : [{ role: roles.role }]),
+        }),
+      }),
+    }),
+  },
+}));
 
 vi.mock("@clerk/nextjs/server", () => ({
   // Mirrors the real contract: hand the handler an `auth()` and turn a
   // "nothing to add" answer into a pass-through response.
   clerkMiddleware: (
     handler: (
-      auth: () => Promise<{ userId: string | null }>,
+      auth: () => Promise<{
+        userId: string | null;
+        redirectToSignIn: () => NextResponse;
+      }>,
       req: NextRequest,
       event: NextFetchEvent,
     ) => Promise<NextResponse | undefined>,
@@ -38,8 +62,14 @@ vi.mock("@clerk/nextjs/server", () => ({
   ) => {
     clerk.options.push(options);
     return async (req: NextRequest, event: NextFetchEvent) =>
-      (await handler(async () => ({ userId: null }), req, event)) ??
-      NextResponse.next();
+      (await handler(
+        async () => ({
+          userId: clerk.userId,
+          redirectToSignIn: () => NextResponse.redirect(clerk.signInUrl),
+        }),
+        req,
+        event,
+      )) ?? NextResponse.next();
   },
   createRouteMatcher: (patterns: string[]) => (req: NextRequest) =>
     patterns.some((pattern) =>
@@ -50,7 +80,7 @@ vi.mock("@clerk/nextjs/server", () => ({
 }));
 
 const { default: proxy, config } = await import("./proxy");
-const { CONSENT_VERSION } = await import("./lib/cookie-consent");
+const { CONSENT_VERSION, consentAttributionUrl } = await import("./lib/cookie-consent");
 
 // A cookie_consent record the banner writes: the current version, with the
 // visitor's answer.
@@ -71,6 +101,8 @@ const authHeader = (user: string, pass: string) => ({
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  clerk.userId = null;
+  roles.role = null;
 });
 
 describe("proxy — staging lock off (production and local dev)", () => {
@@ -447,6 +479,190 @@ describe("proxy — /careers is stamped for a layout without the ad pixels", () 
       expect(forwarded(res, "x-matio-ad-pixels"), path).toBeNull();
     }
   });
+
+  // next.config.ts sets skipTrailingSlashRedirect, so /careers/ is the careers
+  // form with a 200 — it must not get the pixels the bare path goes without.
+  it("stamps /careers/ with a trailing slash too, query and all", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    for (const path of ["/careers/", "/careers/?role=ai-creator"]) {
+      const res = await proxy(request(path, { "x-vercel-ip-country": "US" }), event);
+      expect(forwarded(res, "x-matio-ad-pixels"), path).toBe("off");
+    }
+  });
+});
+
+// The same trailing-slash rule for the app's embed of the legal documents
+// (#310): /terms/?embed=app is the same document as /terms?embed=app.
+describe("proxy — a trailing slash on an embedded legal document", () => {
+  const forwarded = (res: Awaited<ReturnType<typeof proxy>>, name: string) =>
+    (res && res.headers.get(`x-middleware-request-${name}`)) ?? null;
+
+  it("stamps /terms/?embed=app for the bare layout, nothing written", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    const res = await proxy(request("/terms/?embed=app", { "x-vercel-ip-country": "US" }), event);
+
+    expect(forwarded(res, "x-matio-embed")).toBe("app");
+    expect(res?.headers.get("Set-Cookie")).toBeNull();
+  });
+});
+
+// /unsubscribe: the reminder email's footer link — `?e=<base64url address>
+// &t=<HMAC>` (lib/email-unsubscribe.ts) — and the 307 from the RFC 8058 GET
+// land here as a document load. The page URL is what every tracker SDK
+// attaches to its requests, so the request is stamped for a layout with none
+// of the four third-party loaders (lib/ad-pixels.ts). The cookie work is what
+// any page gets.
+describe("proxy — /unsubscribe is stamped for a layout without any third-party tracker", () => {
+  const forwarded = (res: Awaited<ReturnType<typeof proxy>>, name: string) =>
+    (res && res.headers.get(`x-middleware-request-${name}`)) ?? null;
+  // base64url("viewer@example.invalid") — a fake address, the shape the email
+  // link carries.
+  const query = "?e=dmlld2VyQGV4YW1wbGUuaW52YWxpZA&t=dummy-token";
+
+  it("stamps the email link's landing, with or without a trailing slash", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    for (const path of [`/unsubscribe${query}`, `/unsubscribe/${query}`, "/unsubscribe?done=1"]) {
+      const res = await proxy(request(path, { "x-vercel-ip-country": "US" }), event);
+      expect(forwarded(res, "x-matio-ad-pixels"), path).toBe("trackers-off");
+    }
+  });
+
+  it("a consented visit: stamped, and the landing machinery runs as on any page", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    const res = await proxy(
+      request(`/unsubscribe${query}&utm_source=email`, { cookie: consentCookie(true) }),
+      event,
+    );
+
+    expect(forwarded(res, "x-matio-ad-pixels")).toBe("trackers-off");
+    expect(res?.headers.get("Set-Cookie")).toContain("attribution_first");
+    expect(res?.headers.get("Set-Cookie")).toContain("matio_aid");
+  });
+
+  it("stamps exactly that page — not a deeper path, not the one-click API route", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    for (const path of ["/unsubscribe/x", "/unsubscribes", `/api/email/unsubscribe${query}`]) {
+      const res = await proxy(request(path), event);
+      expect(forwarded(res, "x-matio-ad-pixels"), path).toBeNull();
+    }
+  });
+
+  // The stamp keeps the trackers off THIS document. The next one loaded from
+  // it — the footer's plain <a> to /careers or /api/billing-portal, a link in
+  // a new tab, the 303 of a confirm pressed before hydration — is an ordinary
+  // page, and by the browser's default its `document.referrer` would be this
+  // whole URL: PostHog's `$referrer`, Meta's `rl`, GA4's `dr`, and what /api/t
+  // stores in `visitors.referrer`. The response therefore names the origin
+  // alone as the referrer.
+  it("answers with an origin-only referrer policy, whatever else the request brings", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    const visits: [string, Record<string, string>][] = [
+      [`/unsubscribe${query}`, { "x-vercel-ip-country": "US" }],
+      [`/unsubscribe/${query}`, {}],
+      ["/unsubscribe?done=1", {}],
+      // Nothing to write — a returning visitor who never consented.
+      [`/unsubscribe${query}`, { cookie: "matio_aid=already" }],
+      // Everything to write — consent and a campaign in the link.
+      [`/unsubscribe${query}&utm_source=email&fbclid=abc`, { cookie: consentCookie(true) }],
+    ];
+    for (const [path, headers] of visits) {
+      const res = await proxy(request(path, headers), event);
+      expect(res?.headers.get("Referrer-Policy"), path).toBe("strict-origin");
+    }
+  });
+
+  // The confirm button is a Server Action form: its POST goes to the page's
+  // own URL, and pressed before hydration it is answered with a 303 — a new
+  // document. The policy on that response is what the redirect is followed
+  // under. Never `no-referrer`: a form POST would then carry `Origin: null`,
+  // and Next refuses a Server Action whose origin it cannot match.
+  it("keeps the policy on the confirm button's POST, and it is not no-referrer", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    const res = await proxy(
+      new NextRequest(`https://matio-staging.example/unsubscribe${query}`, {
+        method: "POST",
+        headers: { cookie: consentCookie(true) },
+      }),
+      event,
+    );
+
+    expect(res?.headers.get("Referrer-Policy")).toBe("strict-origin");
+    expect(forwarded(res, "x-matio-ad-pixels")).toBe("trackers-off");
+  });
+
+  it("sets that policy on no other page — the site keeps the browser's default", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    for (const path of [
+      "/",
+      "/careers",
+      "/careers/",
+      "/shows/some-show",
+      "/unsubscribe/x",
+      "/unsubscribes",
+      `/api/email/unsubscribe${query}`,
+    ]) {
+      const res = await proxy(request(path, { cookie: consentCookie(true) }), event);
+      expect(res?.headers.get("Referrer-Policy"), path).toBeNull();
+    }
+  });
+});
+
+// The admin panel: proxy.ts's admin branch stamps an ADMIN's request, past
+// the role check, for a layout without the cookie banner and the four
+// third-party loaders (lib/ad-pixels.ts). Nothing is written back, as
+// before — no attribution, no matio_aid. Who is turned away gets no stamp.
+describe("proxy — the admin panel is stamped for a layout without the banner and the trackers", () => {
+  const forwarded = (res: Awaited<ReturnType<typeof proxy>>, name: string) =>
+    (res && res.headers.get(`x-middleware-request-${name}`)) ?? null;
+
+  it("stamps an admin's request, on every panel path, and writes no cookie", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+    clerk.userId = "user_admin_stamped";
+    roles.role = "admin";
+
+    for (const path of ["/admin", "/admin/careers/abc", "/admin/careers?position=ai-creator"]) {
+      const res = await proxy(
+        request(`${path}${path.includes("?") ? "&" : "?"}utm_source=x&fbclid=abc`, {
+          cookie: consentCookie(true),
+        }),
+        event,
+      );
+      expect(res?.status, path).not.toBe(307);
+      expect(res?.headers.get("location"), path).toBeNull();
+      expect(forwarded(res, "x-matio-ad-pixels"), path).toBe("admin");
+      // Even under consent and a campaign in the URL: the panel writes nothing.
+      expect(res?.headers.get("Set-Cookie"), path).toBeNull();
+    }
+  });
+
+  it("a signed-in visitor without the role is sent home, unstamped", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+    clerk.userId = "user_viewer_turned_away";
+    roles.role = "user";
+
+    const res = await proxy(request("/admin/careers/abc"), event);
+
+    expect(res?.status).toBe(307);
+    expect(new URL(res!.headers.get("location")!).pathname).toBe("/");
+    expect(forwarded(res, "x-matio-ad-pixels")).toBeNull();
+  });
+
+  it("an anonymous visitor is sent to sign in, unstamped", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    const res = await proxy(request("/admin"), event);
+
+    expect(res?.headers.get("location")).toBe(clerk.signInUrl);
+    expect(forwarded(res, "x-matio-ad-pixels")).toBeNull();
+  });
 });
 
 // #419 — /api/healthz never enters proxy.ts. clerkMiddleware throws on every
@@ -686,5 +902,135 @@ describe("proxy — no consent default, in any country (#466)", () => {
     expect(setCookie).toContain("attribution_last=");
     expect(setCookie).toContain("_fbc=fb.1.");
     expect(setCookie).not.toContain("cookie_consent");
+  });
+});
+
+// #513 — «Accept all» on a campaign landing. The landing request arrives
+// before any answer and writes nothing (the #466 cases above); the banner
+// writes the yes in the browser and then POSTs the landing's campaign to an
+// empty route, so it is THIS file that writes the cookies — the same code,
+// the same consent check, the same attributes as on a consented landing. The
+// request is built with the banner's own URL builder, so what is proved is
+// the request the banner really sends.
+describe("proxy — «Accept all» on a campaign landing persists its campaign (#513)", () => {
+  const LANDING = "/watch/some-show?ep=ep-1&utm_source=tiktok&utm_campaign=c1&fbclid=abc";
+
+  function bannerPost(cookie: string | null) {
+    const url = consentAttributionUrl(new URL(LANDING, "https://x.example").search);
+    if (!url) throw new Error("the landing carries a campaign");
+    return new NextRequest(`https://matio-staging.example${url}`, {
+      method: "POST",
+      headers: cookie ? { cookie } : {},
+    });
+  }
+
+  // name → decoded value, for every cookie the response sets.
+  function written(res: Awaited<ReturnType<typeof proxy>>): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const line of res?.headers.getSetCookie() ?? []) {
+      const [pair] = line.split(";");
+      const eq = pair.indexOf("=");
+      out[pair.slice(0, eq)] = decodeURIComponent(pair.slice(eq + 1));
+    }
+    return out;
+  }
+
+  it("writes the landing's campaign and _fbc once the yes rides along — and nothing before it", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    // The landing: no answer yet, so no campaign (only the audience cookie).
+    const landing = await proxy(request(LANDING), event);
+    expect(Object.keys(written(landing))).toEqual(["matio_aid"]);
+
+    // «Accept all», then the banner's POST.
+    const res = await proxy(
+      bannerPost(`${consentCookie(true)}; matio_aid=already`),
+      event,
+    );
+
+    const cookies = written(res);
+    expect(JSON.parse(cookies.attribution_first)).toEqual({ s: "tiktok", c: "c1" });
+    expect(JSON.parse(cookies.attribution_last)).toEqual({ s: "tiktok", c: "c1" });
+    expect(cookies._fbc).toMatch(/^fb\.1\.\d+\.abc$/);
+    // The same attributes as on a consented landing — one writer.
+    const first = res?.headers.getSetCookie().find((l) => l.startsWith("attribution_first="));
+    expect(first).toContain("Path=/");
+    expect(first?.toLowerCase()).toContain("samesite=lax");
+    // A POST mints no audience cookie, and the proxy writes no consent record.
+    expect(cookies).not.toHaveProperty("matio_aid");
+    expect(cookies).not.toHaveProperty("cookie_consent");
+  });
+
+  it.each([
+    ["no answer", null],
+    ["a v1 record that says yes", consentCookie(true, 1)],
+    ["«Essential only»", consentCookie(false)],
+  ])("writes nothing under %s — the gate is the request's own cookie", async (_label, cookie) => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    const res = await proxy(bannerPost(cookie), event);
+
+    expect(res?.headers.get("Set-Cookie") ?? null).toBeNull();
+  });
+
+  it("keeps an earlier first touch and _fbc, and moves only the last touch", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+    const earlierFirst = encodeURIComponent(JSON.stringify({ s: "google" }));
+
+    const res = await proxy(
+      bannerPost(
+        `${consentCookie(true)}; attribution_first=${earlierFirst}; _fbc=fb.1.1.old; matio_aid=already`,
+      ),
+      event,
+    );
+
+    const cookies = written(res);
+    expect(cookies).not.toHaveProperty("attribution_first");
+    expect(cookies).not.toHaveProperty("_fbc");
+    expect(JSON.parse(cookies.attribution_last)).toEqual({ s: "tiktok", c: "c1" });
+  });
+
+  it("stays inside the matcher and outside the /api/v1 early return", () => {
+    expect(
+      unstable_doesMiddlewareMatch({
+        config,
+        url: "/api/consent/attribution?utm_source=tiktok",
+        nextConfig: {},
+      }),
+    ).toBe(true);
+  });
+});
+
+// The legacy production alias (lib/seo.ts LEGACY_ALIAS_HOST) is consolidated
+// onto the apex with a 308 that keeps the path and the query. The path must
+// stay a PATH on the apex: resolved as a URL, `//evil.com/x` is a
+// protocol-relative reference and would carry the visitor off-site (#513).
+describe("proxy — the legacy alias is 308'd onto the apex", () => {
+  const ALIAS = "matio-ten.vercel.app";
+  const aliasRequest = (path: string) =>
+    new NextRequest(`https://${ALIAS}${path}`, { headers: { host: ALIAS } });
+
+  it("keeps the path and the query on matio.tv", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    const res = await proxy(aliasRequest("/shows/some-show?utm_source=x"), event);
+
+    expect(res?.status).toBe(308);
+    expect(res?.headers.get("location")).toBe(
+      "https://matio.tv/shows/some-show?utm_source=x",
+    );
+  });
+
+  it("never sends a protocol-relative path off-site", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    for (const path of ["//evil.example/x", "//evil.example/x?y=1", "/\\evil.example/x"]) {
+      const res = await proxy(aliasRequest(path), event);
+      expect(res?.status, path).toBe(308);
+      const location = new URL(res!.headers.get("location")!);
+      expect(location.origin, path).toBe("https://matio.tv");
+      // Still the same (unknown) path, now on the apex: a 404 there, no hop.
+      expect(location.pathname, path).toBe("//evil.example/x");
+    }
   });
 });

@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   CONSENT_VERSION,
@@ -151,5 +151,90 @@ describe("CookieBanner — asked of everyone (#466)", () => {
     // No record at all: nothing marketing could have been written under it,
     // and the banner simply asks.
     expect(document.cookie).toContain("attribution_first=consented");
+  });
+});
+
+// #513 — proxy.ts persists a campaign only from a request that carries both a
+// current yes and the campaign in its own URL. «Accept all» writes the yes in
+// the browser, so the banner then sends the landing's campaign in a POST of
+// its own (lib/cookie-consent.ts consentAttributionUrl). That the proxy turns
+// it into cookies is pinned in proxy.test.ts — jsdom sees no Set-Cookie.
+describe("CookieBanner — the landing's campaign after «Accept all» (#513)", () => {
+  const fetchMock = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.history.replaceState(null, "", "/");
+  });
+
+  const LANDING = "/watch/some-show?ep=ep-1&utm_source=fb&utm_campaign=c1&fbclid=abc";
+
+  it("POSTs the campaign — and only the campaign — once, after the yes is in the browser", () => {
+    window.history.replaceState(null, "", LANDING);
+    let consentAtCall: ReturnType<typeof readConsentFromDocument> = null;
+    fetchMock.mockImplementation(async () => {
+      consentAtCall = readConsentFromDocument();
+      return new Response(null, { status: 204 });
+    });
+
+    render(<CookieBanner initialConsent={null} />);
+    fireEvent.click(screen.getByRole("button", { name: en.cookieBanner.acceptAll }));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/consent/attribution?utm_source=fb&utm_campaign=c1&fbclid=abc",
+      { method: "POST", keepalive: true },
+    );
+    // The request carries the yes: it was written before the POST went out.
+    expect(consentAtCall).toMatchObject({ marketing: true, v: CONSENT_VERSION });
+  });
+
+  it("sends nothing on a page opened without a campaign", () => {
+    window.history.replaceState(null, "", "/watch/some-show?ep=ep-1");
+    render(<CookieBanner initialConsent={null} />);
+    fireEvent.click(screen.getByRole("button", { name: en.cookieBanner.acceptAll }));
+
+    expect(readConsentFromDocument()).toMatchObject({ marketing: true });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing on «Essential only», even on a campaign landing", () => {
+    window.history.replaceState(null, "", LANDING);
+    render(<CookieBanner initialConsent={null} />);
+    fireEvent.click(screen.getByRole("button", { name: en.cookieBanner.essentialOnly }));
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("a failed request is silent — the answer stands and nothing is left unhandled", async () => {
+    window.history.replaceState(null, "", LANDING);
+    // A plain function, not a vi.fn: vitest's spy attaches its own handlers to
+    // the promise a mock returns (to record the result), which would hide a
+    // missing .catch() from this test.
+    let calls = 0;
+    vi.stubGlobal("fetch", () => {
+      calls += 1;
+      return Promise.reject(new TypeError("Failed to fetch"));
+    });
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      render(<CookieBanner initialConsent={null} />);
+      fireEvent.click(screen.getByRole("button", { name: en.cookieBanner.acceptAll }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(calls).toBe(1);
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(readConsentFromDocument()).toMatchObject({ marketing: true, v: CONSENT_VERSION });
+      expect(document.querySelector("[data-cookie-banner]")).toBeNull();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
   });
 });

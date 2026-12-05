@@ -237,7 +237,7 @@ Checklist when going live or rotating instances:
 - `STRIPE_WEBHOOK_SECRET` ← the **live-mode** endpoint secret (the `stripe listen` CLI secret is different again).
 - `MUX_WEBHOOK_SIGNING_SECRET` ← the secret for the environment the prod tokens belong to.
 - Update them in **Vercel** (not just `.env.local`) and **redeploy** — env changes only take effect on the next deploy.
-- Verify with a real signed delivery (dashboard "send test", or a real signup/upload), then check the log shows **200**, not 400. A 400 that says "signature" = wrong secret; a 400 that says something else = the secret is fine, look at the handler.
+- Verify with a real signed delivery (dashboard "send test", or a real signup/upload), then check the log shows **200**, not 400. A 400 that says "signature" = wrong secret; a 400 that says something else = the secret is fine, look at the handler. The Stripe line names the reason as a code, never the SDK's error object (it carries the raw body — #513): `reason: 'signature_mismatch'` = wrong secret, `'timestamp_tolerance'` = clock skew or a replay, `'malformed_header'` = not Stripe's header.
 
 Also: webhook URLs must point at the **apex** (`https://matio.tv/api/webhooks/*`). The `www` subdomain 307-redirects to apex and none of Stripe/Clerk/Mux follow redirects on delivery — so a www webhook URL silently fails the same way a bad secret does. See [operations → deploy](./operations.md#deploy).
 

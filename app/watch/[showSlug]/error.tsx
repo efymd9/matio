@@ -12,10 +12,10 @@ import { useT } from "@/lib/i18n/client";
 
 export default function WatchSegmentError({
   error,
-  reset,
+  retry,
 }: {
   error: Error & { digest?: string };
-  reset: () => void;
+  retry: () => void;
 }) {
   const t = useT();
 
@@ -40,7 +40,7 @@ export default function WatchSegmentError({
       <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
         <button
           type="button"
-          onClick={reset}
+          onClick={() => retry()}
           className="inline-flex h-11 items-center rounded-full bg-gold-cta px-6 text-sm font-extrabold text-gold-deep shadow-cta transition-transform duration-150 ease-out hover:brightness-105 active:scale-[0.98]"
         >
           {t.watchError.tryAgain}

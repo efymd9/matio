@@ -13,10 +13,10 @@ import { en as t } from "@/lib/i18n/dictionaries";
 
 export default function GlobalError({
   error,
-  reset,
+  retry,
 }: {
   error: Error & { digest?: string };
-  reset: () => void;
+  retry: () => void;
 }) {
   useEffect(() => {
     console.error(error);
@@ -84,7 +84,7 @@ export default function GlobalError({
           )}
           <button
             type="button"
-            onClick={reset}
+            onClick={() => retry()}
             style={{
               marginTop: 28,
               height: 44,

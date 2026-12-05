@@ -49,6 +49,7 @@ vi.mock("drizzle-orm", () => ({
 import { episodes, seasons } from "@/db/schema";
 import {
   getOrderedReadyEpisodeIds,
+  isFreeOfCharge,
   isFreeToWatch,
   resolveEffectiveTier,
   seriesIsFreeToWatch,
@@ -206,6 +207,39 @@ describe("isFreeToWatch — what schema.org may claim", () => {
     expect(
       isFreeToWatch("subscriber", { paymentsOn: false, signupGate: false }),
     ).toBe(true);
+  });
+});
+
+// The price sense of "free" (#513) — what copy may promise a person, e.g. the
+// reminder email's «Watch now — free». Only an episode that asks for money is
+// excluded, which only exists with payments on.
+describe("isFreeOfCharge — what copy may call free", () => {
+  // Each row: [paymentsOn, signupGate, free, member, subscriber].
+  const TABLE: Array<[boolean, boolean, boolean, boolean, boolean]> = [
+    // Paid mode: an account costs nothing, a subscription does.
+    [true, false, true, true, false],
+    [true, true, true, true, false],
+    // Payments off: nothing is ever charged — the signup gate asks for an
+    // account, not money.
+    [false, true, true, true, true],
+    [false, false, true, true, true],
+  ];
+
+  it.each(
+    TABLE.flatMap(([paymentsOn, signupGate, ...out]) =>
+      TIERS.map((access, i) => ({ paymentsOn, signupGate, access, expected: out[i] })),
+    ),
+  )(
+    "payments=$paymentsOn gate=$signupGate: $access → $expected",
+    ({ paymentsOn, signupGate, access, expected }) => {
+      expect(isFreeOfCharge(access, { paymentsOn, signupGate })).toBe(expected);
+    },
+  );
+
+  it("is wider than isFreeToWatch: an account-only episode is free of charge, not free to watch", () => {
+    const paid = { paymentsOn: true, signupGate: false };
+    expect(isFreeOfCharge("member", paid)).toBe(true);
+    expect(isFreeToWatch("member", paid)).toBe(false);
   });
 });
 

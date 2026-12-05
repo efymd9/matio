@@ -136,7 +136,6 @@ export default async function HomePage({
         previewPlaybackId={previewPlaybackId}
         previewToken={previewToken}
         episodeCount={featuredEpisodeCount}
-        // createdAt round-trips through unstable_cache as a string, not a Date.
         year={new Date(featured.createdAt).getFullYear()}
         paymentsOn={paymentsEnabled()}
       />

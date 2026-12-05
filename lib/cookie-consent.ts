@@ -148,6 +148,40 @@ export function hasStaleConsentRecord(): boolean {
   return present && readConsentFromDocument() === null;
 }
 
+// The campaign of the page a visitor says «Accept all» on (#513). proxy.ts is
+// the only writer of attribution_first / attribution_last / _fbc, and it
+// writes them only when ONE request carries both a current-version yes and the
+// campaign in its own URL. The banner writes the yes with document.cookie and
+// makes no request, and a client-side navigation drops the query — so without
+// this the landing's campaign was lost for a visitor who accepted on it. After
+// writing the yes the banner POSTs to this path with the campaign in the query:
+// the proxy's catch-all sees both together and writes the cookies exactly as
+// on a consented landing (write-if-absent first touch, overwritten last touch,
+// write-if-absent _fbc), and the route itself does nothing
+// (app/api/consent/attribution/route.ts). Still one writer, so the two paths
+// cannot drift.
+export const CONSENT_ATTRIBUTION_PATH = "/api/consent/attribution";
+
+// What proxy.ts persists from a URL: the three utm_* it snapshots
+// (lib/attribution.ts readAttributionFromSearchParams — server-only, hence
+// named again here) and the Meta click id it turns into _fbc. Nothing else of
+// the page's query travels: /watch carries `?ep=`, /unsubscribe an address
+// token, and none of it is the proxy's business.
+const CAMPAIGN_PARAMS = ["utm_source", "utm_medium", "utm_campaign", "fbclid"] as const;
+
+// The URL for the POST above, built from a page's `location.search` — or null
+// when the page carries no campaign, so an «Accept all» elsewhere sends nothing.
+export function consentAttributionUrl(search: string): string | null {
+  const from = new URLSearchParams(search);
+  const kept = new URLSearchParams();
+  for (const name of CAMPAIGN_PARAMS) {
+    const value = from.get(name);
+    if (value) kept.set(name, value);
+  }
+  const query = kept.toString();
+  return query ? `${CONSENT_ATTRIBUTION_PATH}?${query}` : null;
+}
+
 // Custom event the SiteFooter dispatches when the user clicks "Cookie
 // preferences" — the banner listens and re-opens.
 export const COOKIE_PREFS_EVENT = "matio:open-cookie-preferences";

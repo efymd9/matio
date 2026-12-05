@@ -5,11 +5,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CONSENT_VERSION, type ConsentRecord } from "@/lib/cookie-consent";
 
 // The provider dynamic-imports posthog-js after consent; the mock records the
-// init call so the suite can read the options the real SDK would receive.
-const ph = vi.hoisted(() => ({ init: vi.fn() }));
-vi.mock("posthog-js", () => ({ default: ph }));
+// init call so the suite can read the options the real SDK would receive,
+// and counts how many times the provider took the SDK out of the chunk (once
+// per import it asked for).
+const ph = vi.hoisted(() => ({ init: vi.fn(), imports: 0 }));
+vi.mock("posthog-js", () => ({
+  get default() {
+    ph.imports += 1;
+    return ph;
+  },
+}));
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/" }));
+// The route the App Router reports; a case moves it and re-renders to play a
+// client-side navigation.
+const nav = vi.hoisted(() => ({ pathname: "/" }));
+vi.mock("next/navigation", () => ({ usePathname: () => nav.pathname }));
 // Signed out unless a case signs in. The Clerk user always HAS an address —
 // what is pinned below is that the provider never hands it to PostHog.
 const clerk = vi.hoisted(() => ({
@@ -42,8 +52,11 @@ const consented: ConsentRecord = {
 afterEach(() => {
   cleanup();
   ph.init.mockReset();
+  ph.imports = 0;
   clerk.isSignedIn = false;
   clerk.userId = null;
+  nav.pathname = "/";
+  window.history.replaceState(null, "", "/");
   delete (window as { posthog?: unknown }).posthog;
 });
 
@@ -123,5 +136,194 @@ describe("PostHogProvider — identify sends the id only", () => {
     expect(sdk.identify.mock.calls[0]).toEqual(["user_1"]);
     expect(JSON.stringify(sdk.identify.mock.calls)).not.toContain("@");
     expect(sdk.register).not.toHaveBeenCalled();
+  });
+});
+
+// The admin panel is no audience (lib/ad-pixels.ts). The layout mounts no
+// PostHog on an admin document; what is proved here is the second line, for
+// a public document that reaches /admin by a client-side navigation: the SDK
+// never starts there, sends no $pageview for an admin screen, pauses session
+// replay while the visitor is there, and drops whatever an admin screen
+// produced from what it sends.
+
+// Moves the App Router (and the address bar) to `path` and re-renders.
+function navigate(
+  rerender: (ui: React.ReactElement) => void,
+  path: string,
+) {
+  nav.pathname = path;
+  window.history.replaceState(null, "", path);
+  rerender(<PostHogProvider initialConsent={consented} />);
+}
+
+// Long enough for the mocked dynamic import to land and init to run, had the
+// provider asked for it.
+const settle = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+
+function fakeSdk() {
+  return {
+    capture: vi.fn(),
+    identify: vi.fn(),
+    register: vi.fn(),
+    unregister: vi.fn(),
+    reset: vi.fn(),
+    opt_in_capturing: vi.fn(),
+    opt_out_capturing: vi.fn(),
+    stopSessionRecording: vi.fn(),
+    startSessionRecording: vi.fn(),
+  };
+}
+
+describe("PostHogProvider — the SDK never starts on an admin screen", () => {
+  it("does not even import the SDK while the visitor is on /admin, and starts on the way out", async () => {
+    nav.pathname = "/admin/careers/abc";
+    window.history.replaceState(null, "", "/admin/careers/abc");
+    const { rerender } = render(<PostHogProvider initialConsent={consented} />);
+
+    await settle();
+    expect(ph.imports).toBe(0);
+    expect(ph.init).not.toHaveBeenCalled();
+
+    navigate(rerender, "/");
+    await waitFor(() => expect(ph.init).toHaveBeenCalledTimes(1));
+    expect(ph.imports).toBe(1);
+  });
+
+  it("an import that lands after a navigation into /admin does not initialise; leaving does", async () => {
+    // On a public page the chunk is requested; the navigation lands first.
+    const { rerender } = render(<PostHogProvider initialConsent={consented} />);
+    navigate(rerender, "/admin");
+
+    await settle();
+    expect(ph.init).not.toHaveBeenCalled();
+
+    navigate(rerender, "/");
+    await waitFor(() => expect(ph.init).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe("PostHogProvider — a client-side visit to /admin from a public page", () => {
+  async function loadedOnHome() {
+    const view = render(<PostHogProvider initialConsent={consented} />);
+    await waitFor(() => expect(ph.init).toHaveBeenCalledTimes(1));
+    const options = ph.init.mock.calls[0][1] as Record<string, unknown>;
+    const sdk = fakeSdk();
+    await act(async () => {
+      (options.loaded as (instance: typeof sdk) => void)(sdk);
+    });
+    return { sdk, rerender: view.rerender };
+  }
+
+  it("sends no $pageview for an admin screen, and counts the way back out as a new page", async () => {
+    const { sdk, rerender } = await loadedOnHome();
+    expect(sdk.capture.mock.calls).toEqual([["$pageview"]]);
+
+    navigate(rerender, "/shows/some-show");
+    expect(sdk.capture).toHaveBeenCalledTimes(2);
+
+    navigate(rerender, "/admin/careers/abc");
+    navigate(rerender, "/admin/ideas/xyz");
+    expect(sdk.capture).toHaveBeenCalledTimes(2);
+
+    // Back to the very page the visitor left: it counts only because the
+    // admin path was recorded in between — unrecorded, this would look like
+    // the same page as before and send nothing.
+    navigate(rerender, "/shows/some-show");
+    expect(sdk.capture.mock.calls).toEqual([["$pageview"], ["$pageview"], ["$pageview"]]);
+  });
+
+  it("pauses session replay for the whole stay and resumes it, with no override, on the way out", async () => {
+    const { sdk, rerender } = await loadedOnHome();
+
+    // A public page never touches it.
+    navigate(rerender, "/shows/some-show");
+    expect(sdk.stopSessionRecording).not.toHaveBeenCalled();
+
+    navigate(rerender, "/admin/careers/abc");
+    expect(sdk.stopSessionRecording).toHaveBeenCalledTimes(1);
+    expect(sdk.startSessionRecording).not.toHaveBeenCalled();
+
+    // Moving between admin screens keeps it paused — no second stop, no start.
+    navigate(rerender, "/admin/analytics");
+    expect(sdk.stopSessionRecording).toHaveBeenCalledTimes(1);
+    expect(sdk.startSessionRecording).not.toHaveBeenCalled();
+
+    navigate(rerender, "/");
+    // No argument: `true` or `{ sampling: true }` would override the
+    // project's sampling and triggers.
+    expect(sdk.startSessionRecording.mock.calls).toEqual([[]]);
+    expect(sdk.stopSessionRecording).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("PostHogProvider — before_send drops what an admin screen produced", () => {
+  type BeforeSend = (event: unknown) => unknown;
+  async function beforeSend(): Promise<BeforeSend> {
+    const options = await initOptions();
+    return options.before_send as BeforeSend;
+  }
+  const ADMIN = "https://matio.tv/admin/careers/abc";
+
+  it("drops any event captured on an admin screen", async () => {
+    const send = await beforeSend();
+
+    for (const name of ["$pageview", "$pageleave", "$$heatmap", "show_viewed"]) {
+      expect(send({ event: name, properties: { $current_url: ADMIN } }), name).toBeNull();
+    }
+    expect(
+      send({ event: "$pageleave", properties: { $current_url: "https://matio.tv/admin" } }),
+    ).toBeNull();
+  });
+
+  it("lets a $snapshot through — dropping part of a recording corrupts the rest; replay is paused instead", async () => {
+    const send = await beforeSend();
+    const snapshot = { event: "$snapshot", properties: { $current_url: ADMIN } };
+
+    expect(send(snapshot)).toBe(snapshot);
+  });
+
+  it("strips an admin screen's heatmap points from a batch flushed on a public page", async () => {
+    const send = await beforeSend();
+
+    const mixed = send({
+      event: "$$heatmap",
+      properties: {
+        $current_url: "https://matio.tv/",
+        $heatmap_data: {
+          [ADMIN]: [{ x: 1, y: 1 }],
+          "https://matio.tv/": [{ x: 2, y: 2 }],
+        },
+      },
+    }) as { properties: { $heatmap_data: Record<string, unknown> } };
+    expect(mixed.properties.$heatmap_data).toEqual({
+      "https://matio.tv/": [{ x: 2, y: 2 }],
+    });
+
+    // Nothing left once the admin points are gone: the event goes too.
+    expect(
+      send({
+        event: "$$heatmap",
+        properties: {
+          $current_url: "https://matio.tv/",
+          $heatmap_data: { [ADMIN]: [{ x: 1, y: 1 }] },
+        },
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps every other event — a look-alike path, a URL that does not parse — and still normalises its UTM values", async () => {
+    const send = await beforeSend();
+
+    const lookAlike = send({
+      event: "$pageview",
+      properties: { $current_url: "https://matio.tv/administrator", utm_source: " Facebook " },
+    }) as { properties: Record<string, unknown> };
+    expect(lookAlike.properties.utm_source).toBe("fb");
+
+    const unparsable = { event: "show_viewed", properties: { $current_url: "not a url" } };
+    expect(send(unparsable)).toBe(unparsable);
   });
 });

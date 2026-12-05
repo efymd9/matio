@@ -1,9 +1,11 @@
 import { createRequire } from "node:module";
 import path from "node:path";
+import { format } from "node:util";
 
 import type * as SentrySdk from "@sentry/nextjs";
 import { getTableName } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
+import Stripe from "stripe";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { sentryPrivacyOptions, type SentryEventLike } from "./observability";
@@ -2932,6 +2934,117 @@ describe("log audit · Clerk webhook signature failure", () => {
     expect(res.status).toBe(400);
     expect(logged()).not.toContain(MARKER_EMAIL);
     expect(logged()).toContain("WebhookVerificationError");
+  });
+});
+
+describe("log audit · Stripe webhook signature failure", () => {
+  // `render` above turns an Error into message + stack and never sees its own
+  // properties — the very channel of this leak: stripe 23 keeps the raw
+  // request body on the error as `payload`. So this block formats the console
+  // arguments the way Node itself prints them.
+  function captureConsoleAsNode() {
+    const lines: string[] = [];
+    for (const method of ["log", "info", "warn", "error", "debug"] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+        lines.push(format(...args));
+      });
+    }
+    return () => lines.join("\n");
+  }
+
+  const MARKER_IP = "203.0.113.77";
+  const OUR_SECRET = "whsec_dummy_ours";
+  // A genuine delivery: the buyer on the checkout session and the capi_* IP
+  // (#165) — what a wrong secret used to print for every event.
+  const body = JSON.stringify({
+    id: "evt_marker",
+    type: "checkout.session.completed",
+    data: {
+      object: {
+        customer_details: { email: MARKER_EMAIL, name: MARKER_NAME },
+        metadata: { capi_ip: MARKER_IP },
+      },
+    },
+  });
+
+  async function deliver(signature: string) {
+    vi.stubEnv("STRIPE_WEBHOOK_SECRET", OUR_SECRET);
+    // The REAL verifier, so the error — its class, its message, its own
+    // properties — is exactly what the installed SDK throws.
+    guestClaimAudit.constructEvent.mockImplementation(
+      (payload: string, header: string, secret: string) =>
+        Stripe.webhooks.constructEvent(payload, header, secret),
+    );
+    return stripeWebhook(
+      new Request("https://matio.test/api/webhooks/stripe", {
+        method: "POST",
+        headers: { "stripe-signature": signature },
+        body,
+      }) as never,
+    );
+  }
+
+  it.each([
+    [
+      "a wrong secret",
+      () =>
+        Stripe.webhooks.generateTestHeaderString({
+          payload: body,
+          secret: "whsec_dummy_theirs",
+        }),
+      "signature_mismatch",
+    ],
+    [
+      "a stale timestamp",
+      () =>
+        Stripe.webhooks.generateTestHeaderString({
+          payload: body,
+          secret: OUR_SECRET,
+          timestamp: 1,
+        }),
+      "timestamp_tolerance",
+    ],
+    ["a header without a timestamp", () => "garbage", "malformed_header"],
+    ["a header without a v1 signature", () => "t=1", "malformed_header"],
+  ])(
+    "rejects %s without printing the delivery's body",
+    async (_label, signature, reason) => {
+      const logged = captureConsoleAsNode();
+
+      const res = await deliver(signature());
+
+      expect(res.status).toBe(400);
+      // Nothing past the signature check ran.
+      expect(insert).not.toHaveBeenCalled();
+      for (const marker of [MARKER_EMAIL, MARKER_NAME, MARKER_IP]) {
+        expect(logged()).not.toContain(marker);
+      }
+      // The words the runbooks key on, the class and the reason code.
+      expect(logged()).toContain("Stripe webhook signature verification failed");
+      expect(logged()).toContain("StripeSignatureVerificationError");
+      expect(logged()).toContain(`reason: '${reason}'`);
+    },
+  );
+
+  it("does not echo a failure text the verifier table does not know", async () => {
+    vi.stubEnv("STRIPE_WEBHOOK_SECRET", OUR_SECRET);
+    guestClaimAudit.constructEvent.mockImplementation(() => {
+      throw new Error(`unexpected verifier failure for ${MARKER_EMAIL}`);
+    });
+    const logged = captureConsoleAsNode();
+
+    const res = await stripeWebhook(
+      new Request("https://matio.test/api/webhooks/stripe", {
+        method: "POST",
+        headers: { "stripe-signature": "t=1,v1=dummy" },
+        body,
+      }) as never,
+    );
+
+    expect(res.status).toBe(400);
+    expect(logged()).not.toContain(MARKER_EMAIL);
+    expect(logged()).toContain("signature verification failed");
+    expect(logged()).toContain("reason: 'other'");
   });
 });
 

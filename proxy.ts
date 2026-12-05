@@ -18,7 +18,13 @@ import {
   APP_EMBED_VALUE,
   isAppEmbedRequest,
 } from "@/lib/app-embed";
-import { AD_PIXELS_HEADER, AD_PIXELS_OFF, adPixelsOffFor } from "@/lib/ad-pixels";
+import {
+  AD_PIXELS_HEADER,
+  ADMIN_SURFACE,
+  TRACKER_FREE_REFERRER_POLICY,
+  TRACKERS_OFF,
+  trackerStampFor,
+} from "@/lib/ad-pixels";
 import {
   authorizedPartiesForRequest,
   NATIVE_API_PREFIX,
@@ -101,8 +107,8 @@ function evaluateMarketing(req: NextRequest): MarketingDecision {
 }
 
 // Build the pass-through response, carrying any request header the caller
-// asks the render to see (`extra` — the ad-pixel switch on /careers,
-// lib/ad-pixels.ts).
+// asks the render to see (`extra` — the tracker stamp on /careers,
+// /unsubscribe and the admin panel, lib/ad-pixels.ts).
 function buildBaseResponse(
   req: NextRequest,
   extra: Record<string, string> = {},
@@ -233,11 +239,14 @@ const handleRequest = clerkMiddleware(async (auth, req) => {
   // returns 200 — a permanent (308) redirect passes its signals to the apex.
   // Exact host match: never touches the apex, www (Vercel-redirected before
   // this runs), or per-deploy preview hostnames.
+  // The path is SET on the apex URL, never resolved against it: resolved,
+  // `//evil.example/x` is a protocol-relative reference and the 308 would
+  // leave the site (#513).
   if (req.headers.get("host") === LEGACY_ALIAS_HOST) {
-    return NextResponse.redirect(
-      new URL(req.nextUrl.pathname + req.nextUrl.search, SITE_URL),
-      308,
-    );
+    const url = new URL(SITE_URL);
+    url.pathname = req.nextUrl.pathname;
+    url.search = req.nextUrl.search;
+    return NextResponse.redirect(url, 308);
   }
 
   // The app's JSON surface is not a landing: a native client has no banner,
@@ -278,7 +287,10 @@ const handleRequest = clerkMiddleware(async (auth, req) => {
     if (role !== "admin") {
       return NextResponse.redirect(new URL("/", req.url));
     }
-    return;
+    // The panel renders without the cookie banner and the four third-party
+    // loaders (lib/ad-pixels.ts). Stamped only here, past the role check —
+    // nothing is written back, as before: no attribution, no matio_aid.
+    return buildBaseResponse(req, { [AD_PIXELS_HEADER]: ADMIN_SURFACE });
   }
 
   if (isAuthRoute(req)) {
@@ -305,12 +317,26 @@ const handleRequest = clerkMiddleware(async (auth, req) => {
   // Catch-all: every other passthrough route captures attribution + _fbc. Ad
   // landings are nearly always /, /shows/*, or /watch/* — anything not
   // gated above. /careers (#376) is stamped for a layout without the Meta
-  // Pixel and GA4 until #341 (lib/ad-pixels.ts); the cookie work —
-  // attribution and _fbc under consent, matio_aid — is exactly the same.
-  const extra: Record<string, string> = adPixelsOffFor(path)
-    ? { [AD_PIXELS_HEADER]: AD_PIXELS_OFF }
+  // Pixel and GA4 until #341, /unsubscribe for one without any third-party
+  // tracker (its URL carries the subscriber's address) — lib/ad-pixels.ts;
+  // the cookie work — attribution and _fbc under consent, matio_aid — is
+  // exactly the same. The banner's POST to /api/consent/attribution (#513)
+  // lands here too: that route is empty, and this is what persists the
+  // campaign of a page the visitor said «Accept all» on.
+  const stamp = trackerStampFor(path);
+  const extra: Record<string, string> = stamp
+    ? { [AD_PIXELS_HEADER]: stamp }
     : {};
-  return applyVisitorCookie(req, applyMarketingCookies(req, extra)) ?? undefined;
+  const res = applyVisitorCookie(req, applyMarketingCookies(req, extra));
+  // /unsubscribe also tells the browser to name only the origin as the
+  // referrer of whatever it loads next: that next document is not
+  // tracker-free, and its trackers and the /api/t beacon read
+  // `document.referrer` — which would otherwise be this page's whole URL,
+  // address and token included (lib/ad-pixels.ts).
+  if (stamp === TRACKERS_OFF) {
+    res?.headers.set("Referrer-Policy", TRACKER_FREE_REFERRER_POLICY);
+  }
+  return res ?? undefined;
 }, clerkOptions);
 
 // STAGING LOCK — the outermost layer, ahead of everything above.
