@@ -1,8 +1,8 @@
 "use server";
 
 import { del } from "@vercel/blob";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
-import { revalidatePath, revalidateTag } from "next/cache";
+import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { refresh, revalidatePath, revalidateTag } from "next/cache";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
 import {
@@ -18,6 +18,7 @@ import {
   type NewShow,
 } from "@/db/schema";
 import { requireAdmin } from "@/lib/admin";
+import { isRowNumber, parseIntroMarkers } from "@/lib/admin-episodes";
 import {
   parseForkForm,
   validateBranchGraph,
@@ -33,13 +34,21 @@ import { isUniqueViolation } from "@/lib/db-errors";
 import { getMux } from "@/lib/mux";
 import { isValidSlug } from "@/lib/slug";
 
-// Bust the home/sitemap catalog cache (lib/catalog.ts:getPublishedShows).
-// Called after any show mutation that can change which rows have
-// status='published' AND deleted_at IS NULL. The second arg to
-// revalidateTag is the cache-life profile to recompute under — since
-// unstable_cache sets its own TTL, "default" is the no-op pick.
+// Expire the cached catalog (lib/catalog.ts:getPublishedShows) NOW. Called
+// after any show mutation that can change which rows have
+// status='published' AND deleted_at IS NULL.
+//
+// `{ expire: 0 }`, not a profile name (#512). In Next 16 a profile is a
+// stale-while-revalidate window: "default" (expire = never) only marked the
+// tag stale, so the first reader after a publish / unpublish / delete was
+// still handed the OLD list while a refresh ran behind it. The home page
+// hid that — every caller also runs revalidatePath("/"), which expires the
+// page's own implicit tag — but /sitemap.xml, /llms.txt, /ideas and the
+// truncated-slug redirects read the same entry and could answer once with
+// a show that had just been unpublished. With expire 0 stale content is
+// never served: the next read is a cache miss, whoever makes it.
 function bustCatalog() {
-  revalidateTag(CATALOG_TAG, "default");
+  revalidateTag(CATALOG_TAG, { expire: 0 });
 }
 
 // Vercel Blob public host — admin-uploaded poster/hero artwork lives here.
@@ -104,11 +113,12 @@ function checkbox(formData: FormData, key: string): boolean {
 //
 // `throw new Error` in this file is reserved for a FORGED POST — ids a real
 // admin UI never sends together, or a value a `required` control never lets
-// through — and for one vendor failure the caller renders itself. Production
-// masks the message behind a digest, so any throw an admin can reach by
-// typing is a bug (the 2026-07-16 slug incident, #193, #195); it comes back
-// as an AdminFormErrorCode instead. This list is the whole allowance — a new
-// throw either joins it with its reason or becomes a code:
+// through. Production masks the message behind a digest, so any throw an
+// admin can reach by typing or clicking is a bug (the 2026-07-16 slug
+// incident, #193, #195); it comes back as an AdminFormErrorCode — or, for
+// the actions a widget calls directly, a typed result — instead. This list
+// is the whole allowance — a new throw either joins it with its reason or
+// becomes a code:
 //
 //   createEpisode        "Season not found for this show"   (season, show) pair
 //   updateEpisode        "Invalid access tier"              tier outside the enum
@@ -118,13 +128,13 @@ function checkbox(formData: FormData, key: string): boolean {
 //   deleteEpisode        "Episode not in this season/show"  (episode, season, show)
 //                        — the choice-target refusal is typed (#195)
 //   requireEpisodeChain  "Episode not in this season/show"  every branching action
-//   deleteEpisodeChoice  "Episode not found"                id from the form
 //   addActorToShow       "Pick an actor to add"             <select required> —
 //                        the browser never submits it empty
 //                        "Actor not found" / "Show not found"  ids from the form
 //   createMuxUpload      "Episode not found"                id from the widget
-//                        "Mux did not return an upload URL" vendor failure; the
-//                        upload widget renders it
+//                        — a Mux failure is a typed result (#512): production
+//                        masks a thrown message, so the widget never could
+//                        "render it"
 //
 // `grep -n 'throw new Error' app/admin/actions.ts` must match this list and
 // nothing else.
@@ -168,22 +178,34 @@ function showValues(
   if (!slug) return { ok: false, code: "slug_required" };
   if (!isValidSlug(slug)) return { ok: false, code: "slug_invalid" };
 
-  return {
-    ok: true,
-    values: {
-      title,
-      slug,
-      description: str(formData, "description") || null,
-      posterImageUrl: str(formData, "posterImageUrl") || null,
-      heroImageUrl: str(formData, "heroImageUrl") || null,
-      genre: parseGenre(formData),
-      status: str(formData, "status") === "published" ? "published" : "draft",
-      orientation:
-        str(formData, "orientation") === "vertical" ? "vertical" : "horizontal",
-      justReleased: checkbox(formData, "justReleased"),
-      popularNow: checkbox(formData, "popularNow"),
-    },
+  const values: NewShow = {
+    title,
+    slug,
+    description: str(formData, "description") || null,
+    genre: parseGenre(formData),
+    status: str(formData, "status") === "published" ? "published" : "draft",
+    orientation:
+      str(formData, "orientation") === "vertical" ? "vertical" : "horizontal",
+    justReleased: checkbox(formData, "justReleased"),
+    popularNow: checkbox(formData, "popularNow"),
   };
+  // Artwork is written only when the form SENT the field (#512). An absent
+  // key used to read as "" → NULL → "the admin cleared the artwork", so a
+  // save made while an upload was running (the URL input was disabled, and
+  // a disabled control is left out of FormData) wiped the live poster and
+  // deleted its file. An empty string still clears; a missing key now says
+  // nothing, and the column is left out of the write altogether. Callers
+  // must test `"posterImageUrl" in values` before treating the artwork as
+  // changed — `values.posterImageUrl ?? null` would turn "absent" back into
+  // "cleared" (see updateShow's orphan cleanup).
+  if (formData.has("posterImageUrl")) {
+    values.posterImageUrl = str(formData, "posterImageUrl") || null;
+  }
+  if (formData.has("heroImageUrl")) {
+    values.heroImageUrl = str(formData, "heroImageUrl") || null;
+  }
+
+  return { ok: true, values };
 }
 
 export async function createShow(
@@ -256,16 +278,23 @@ export async function updateShow(
       .set(parsed.values)
       .where(and(eq(shows.id, id), isNull(shows.deletedAt)));
 
-    // After the row is safely updated, drop any now-unreferenced Blob artwork.
+    // After the row is safely updated, drop any now-unreferenced Blob
+    // artwork — but only for a field the form actually sent. A field the
+    // write left untouched still points at its file; deleting that file
+    // would leave the row with a dead link.
     if (prev) {
-      await deleteOrphanedBlob(
-        prev.posterImageUrl,
-        parsed.values.posterImageUrl ?? null,
-      );
-      await deleteOrphanedBlob(
-        prev.heroImageUrl,
-        parsed.values.heroImageUrl ?? null,
-      );
+      if ("posterImageUrl" in parsed.values) {
+        await deleteOrphanedBlob(
+          prev.posterImageUrl,
+          parsed.values.posterImageUrl ?? null,
+        );
+      }
+      if ("heroImageUrl" in parsed.values) {
+        await deleteOrphanedBlob(
+          prev.heroImageUrl,
+          parsed.values.heroImageUrl ?? null,
+        );
+      }
     }
 
     // Publishing releases every ready episode that hasn't been released
@@ -313,17 +342,42 @@ export async function updateShow(
   return { status: "ok" };
 }
 
-// Atomic "only one featured at a time": flips the target to true and
-// every other row to false in a single transaction. Refuses to feature
-// a draft or soft-deleted show — the public hero would render an
-// invisible (404) link otherwise.
+// Atomic "only one featured at a time", in one transaction. Three rules,
+// each of which the first version broke (#512):
+//
+// 1. The TARGET is checked first, under a row lock. Only a published,
+//    not-deleted show can hold the home banner — a draft there would be a
+//    link to a 404. The old order cleared every flag and only then looked
+//    at the target, so a click from a stale tab (the show had since been
+//    unpublished) took the banner away from the current show and gave it to
+//    nobody. Now an ineligible target changes nothing.
+// 2. Only the OTHER flagged rows are cleared (`id <> target`).
+// 3. Clearing keeps their `updated_at`. Drizzle adds every `$onUpdate`
+//    column to every UPDATE, so the show that lost the banner was stamped
+//    "updated now": it jumped to the top of the admin list and its sitemap
+//    <lastmod> moved, though nobody had edited it. An explicit column value
+//    wins over the hook; the target's own UPDATE still bumps, as it should.
 export async function setFeaturedShow(id: string) {
   await requireAdmin();
   await db.transaction(async (tx) => {
+    const [target] = await tx
+      .select({ id: shows.id })
+      .from(shows)
+      .where(
+        and(
+          eq(shows.id, id),
+          eq(shows.status, "published"),
+          isNull(shows.deletedAt),
+        ),
+      )
+      .limit(1)
+      .for("update");
+    if (!target) return;
+
     await tx
       .update(shows)
-      .set({ featured: false })
-      .where(eq(shows.featured, true));
+      .set({ featured: false, updatedAt: sql`${shows.updatedAt}` })
+      .where(and(eq(shows.featured, true), ne(shows.id, id)));
     await tx
       .update(shows)
       .set({ featured: true })
@@ -383,7 +437,7 @@ export async function createSeason(
   await requireAdmin();
 
   const number = num(formData, "number");
-  if (number === null || number < 1 || !Number.isInteger(number)) {
+  if (!isRowNumber(number)) {
     return { status: "error", code: "season_number_invalid" };
   }
 
@@ -403,6 +457,44 @@ export async function createSeason(
   }
 
   revalidatePath(`/admin/shows/${showId}`);
+  return { status: "ok" };
+}
+
+// Edits a season's number and title (#512). Until this existed a typo in a
+// season title — public: it is the season heading on the show page and the
+// TVSeason name in its JSON-LD — could only be fixed by deleting the season,
+// which takes every episode, the viewers' progress and the watch counters
+// with it. Typed exactly like createSeason. Scoped to (id, show_id): a
+// mismatched pair is a forged post and updates nothing. `description` is
+// left alone on purpose — no form sends it and no page shows it.
+export async function updateSeason(
+  id: string,
+  showId: string,
+  _prev: AdminFormState,
+  formData: FormData,
+): Promise<AdminFormState> {
+  await requireAdmin();
+
+  const number = num(formData, "number");
+  if (!isRowNumber(number)) {
+    return { status: "error", code: "season_number_invalid" };
+  }
+
+  try {
+    await db
+      .update(seasons)
+      .set({ number, title: str(formData, "title") || null })
+      .where(and(eq(seasons.id, id), eq(seasons.showId, showId)));
+  } catch (e) {
+    // seasons_show_id_number_unique — another season holds that number.
+    if (isUniqueViolation(e)) {
+      return { status: "error", code: "season_number_taken" };
+    }
+    throw e;
+  }
+
+  revalidatePath(`/admin/shows/${showId}`);
+  revalidatePath(`/admin/shows/${showId}/seasons/${id}`);
   return { status: "ok" };
 }
 
@@ -456,7 +548,7 @@ export async function createEpisode(
   if (!title) return { status: "error", code: "title_required" };
 
   const number = num(formData, "number");
-  if (number === null || number < 1 || !Number.isInteger(number)) {
+  if (!isRowNumber(number)) {
     return { status: "error", code: "episode_number_invalid" };
   }
 
@@ -471,13 +563,18 @@ export async function createEpisode(
     .limit(1);
   if (!season) throw new Error("Season not found for this show");
 
+  let createdId: string;
   try {
-    await db.insert(episodes).values({
-      seasonId,
-      number,
-      title,
-      description: str(formData, "description") || null,
-    });
+    const [created] = await db
+      .insert(episodes)
+      .values({
+        seasonId,
+        number,
+        title,
+        description: str(formData, "description") || null,
+      })
+      .returning({ id: episodes.id });
+    createdId = created.id;
   } catch (e) {
     // episodes_season_id_number_unique — the number is taken in this
     // season. Nothing the browser can pre-check: the form does not know
@@ -490,6 +587,18 @@ export async function createEpisode(
   }
 
   revalidatePath(`/admin/shows/${showId}/seasons/${seasonId}`);
+  // Where the admin goes next is the form's call (#512). The main button
+  // opens the new episode's page — a new episode needs its video, and the
+  // uploader lives there; before this the row just appeared in the list and
+  // the admin had to find it. The second button ("add another") sends
+  // `after=stay`: creating E1…E8 in one sitting and uploading afterwards
+  // stays one form, no round-trip per episode. redirect() throws
+  // NEXT_REDIRECT — it must stay outside the try above.
+  if (str(formData, "after") !== "stay") {
+    redirect(
+      `/admin/shows/${showId}/seasons/${seasonId}/episodes/${createdId}`,
+    );
+  }
   return { status: "ok" };
 }
 
@@ -508,27 +617,21 @@ export async function updateEpisode(
   if (!title) return { status: "error", code: "title_required" };
 
   const number = num(formData, "number");
-  if (number === null || number < 1 || !Number.isInteger(number)) {
+  if (!isRowNumber(number)) {
     return { status: "error", code: "episode_number_invalid" };
   }
 
-  // Intro markers — both optional. When set, they drive the player's
-  // "Skip intro" chip. Validate the pair: either both are blank/null
-  // (chip hidden) or end > start (chip seeks from start to end).
-  const introStart = num(formData, "introStartSeconds");
-  const introEnd = num(formData, "introEndSeconds");
-  if (
-    (introStart !== null && (introStart < 0 || !Number.isInteger(introStart))) ||
-    (introEnd !== null && (introEnd < 0 || !Number.isInteger(introEnd))) ||
-    (introStart !== null && introEnd !== null && introEnd <= introStart)
-  ) {
+  // Intro markers — both optional; together they drive the player's "Skip
+  // intro" button. Whole seconds or m:ss, both or neither, end after start
+  // (lib/admin-episodes.ts — the same function the form runs in the
+  // browser). A half-filled pair is REFUSED: it used to be saved as "no
+  // markers" with an ok, which threw the typed value away in silence. The
+  // check against the video's length waits for the row read below.
+  const introStartText = str(formData, "introStartSeconds");
+  const introEndText = str(formData, "introEndSeconds");
+  if (!parseIntroMarkers(introStartText, introEndText, null).ok) {
     return { status: "error", code: "intro_markers_invalid" };
   }
-  // Partial set: blank one side → null both (skip chip needs both markers).
-  const introStartFinal =
-    introStart !== null && introEnd !== null ? introStart : null;
-  const introEndFinal =
-    introStart !== null && introEnd !== null ? introEnd : null;
 
   // Per-episode access tier — the form's AccessFormSelect always submits
   // one of the enum values; anything else is a forged post.
@@ -542,7 +645,7 @@ export async function updateEpisode(
   // delete path. The route only renders this form for matching ids, but
   // the server can't trust that.
   const [chain] = await db
-    .select({ id: episodes.id })
+    .select({ id: episodes.id, durationSeconds: episodes.durationSeconds })
     .from(episodes)
     .innerJoin(seasons, eq(episodes.seasonId, seasons.id))
     .where(
@@ -555,6 +658,16 @@ export async function updateEpisode(
     .limit(1);
   if (!chain) throw new Error("Episode not in this season/show");
 
+  // Now with the video's length (null until Mux reports the asset ready):
+  // an end marker at or past the end would make "Skip intro" skip the
+  // whole episode.
+  const intro = parseIntroMarkers(
+    introStartText,
+    introEndText,
+    chain.durationSeconds ?? null,
+  );
+  if (!intro.ok) return { status: "error", code: "intro_markers_invalid" };
+
   try {
     await db
       .update(episodes)
@@ -563,8 +676,8 @@ export async function updateEpisode(
         description: str(formData, "description") || null,
         number,
         access,
-        introStartSeconds: introStartFinal,
-        introEndSeconds: introEndFinal,
+        introStartSeconds: intro.start,
+        introEndSeconds: intro.end,
       })
       .where(eq(episodes.id, id));
   } catch (e) {
@@ -579,15 +692,21 @@ export async function updateEpisode(
   return { status: "ok" };
 }
 
+export type EpisodeAccessResult = { ok: true } | { ok: false };
+
 // Instant per-episode access change from the season page's row select.
 // Validated against the enum (the client passes a string), chain-verified
-// like deleteEpisode so crafted calls can't reach across shows.
+// like deleteEpisode so crafted calls can't reach across shows — those two
+// stay throws (forged posts). A failed WRITE is a typed result (#512): this
+// is the paywall setting, and a throw used to replace the whole season page
+// with the masked error screen while the select kept showing a tier that
+// was never saved. The select now puts the old value back and says so.
 export async function updateEpisodeAccess(
   episodeId: string,
   seasonId: string,
   showId: string,
   access: EpisodeAccess,
-) {
+): Promise<EpisodeAccessResult> {
   await requireAdmin();
   if (!episodeAccess.enumValues.includes(access)) {
     throw new Error("Invalid access tier");
@@ -606,12 +725,22 @@ export async function updateEpisodeAccess(
     .limit(1);
   if (!chain) throw new Error("Episode not in this season/show");
 
-  await db.update(episodes).set({ access }).where(eq(episodes.id, episodeId));
+  try {
+    await db.update(episodes).set({ access }).where(eq(episodes.id, episodeId));
+  } catch (e) {
+    // The id and the error's class only — never the driver's message.
+    console.error("updateEpisodeAccess failed", {
+      episodeId,
+      error: e instanceof Error ? e.name : "unknown",
+    });
+    return { ok: false };
+  }
 
   revalidatePath(`/admin/shows/${showId}/seasons/${seasonId}`);
   revalidatePath(
     `/admin/shows/${showId}/seasons/${seasonId}/episodes/${episodeId}`,
   );
+  return { ok: true };
 }
 
 // Typed for the one refusal an admin can reach: an episode some choice
@@ -699,6 +828,10 @@ async function loadShowEpisodesForBranching(showId: string) {
       branchOfEpisodeId: episodes.branchOfEpisodeId,
       forkPromptEn: episodes.forkPromptEn,
       forkPromptEs: episodes.forkPromptEs,
+      // The publish guard orders the listed run by these two itself
+      // (lib/branching.ts) — there is deliberately no ORDER BY here.
+      seasonNumber: seasons.number,
+      number: episodes.number,
     })
     .from(episodes)
     .innerJoin(seasons, eq(episodes.seasonId, seasons.id))
@@ -750,6 +883,13 @@ function revalidateBranching(showId: string, seasonId: string, episodeId: string
 // fork prompt (es/en), the timer and up to three options. Typed codes
 // for everything the owner can get wrong (lib/branching.ts has the rules
 // and their tests); the only throw is the chain integrity guard.
+//
+// It is the ONLY write of a fork (#512). A second action used to remove one
+// saved option on the spot; it validated against the SAVED prompt and rows
+// while the rest of the panel waited for Save, so swapping an option was
+// answered with "remove the question", and — every save minting new choice
+// ids — it went on to "remove" rows by ids that no longer existed. Removing
+// an option is now local to the panel and written by this save.
 export async function upsertEpisodeChoices(
   episodeId: string,
   seasonId: string,
@@ -779,77 +919,9 @@ export async function upsertEpisodeChoices(
   return { status: "ok" };
 }
 
-// Removes one saved option and rewrites the rest through the same rules as
-// a save, so the row that stays can never be an invalid fork: a prompt
-// with a single remaining option is refused (the panel's Save — clear the
-// prompt, keep one row — is the way to turn a fork into a silent hop).
-export async function deleteEpisodeChoice(
-  choiceId: string,
-  episodeId: string,
-  seasonId: string,
-  showId: string,
-): Promise<AdminFormState> {
-  await requireAdmin();
-  await requireEpisodeChain(episodeId, seasonId, showId);
-
-  const [episode] = await db
-    .select({
-      branchOfEpisodeId: episodes.branchOfEpisodeId,
-      forkPromptEn: episodes.forkPromptEn,
-      forkPromptEs: episodes.forkPromptEs,
-      forkWindowSeconds: episodes.forkWindowSeconds,
-    })
-    .from(episodes)
-    .where(eq(episodes.id, episodeId))
-    .limit(1);
-  if (!episode) throw new Error("Episode not found");
-
-  const remaining = await db
-    .select({
-      id: episodeChoices.id,
-      toEpisodeId: episodeChoices.toEpisodeId,
-      labelEn: episodeChoices.labelEn,
-      labelEs: episodeChoices.labelEs,
-      isDefault: episodeChoices.isDefault,
-    })
-    .from(episodeChoices)
-    .where(eq(episodeChoices.fromEpisodeId, episodeId))
-    .orderBy(asc(episodeChoices.position));
-  const kept = remaining.filter((c) => c.id !== choiceId);
-  const defaultIndex = kept.findIndex((c) => c.isDefault);
-
-  const candidates = await loadShowEpisodesForBranching(showId);
-  const validated = validateForkDraft(
-    episodeId,
-    {
-      branchOfEpisodeId: episode.branchOfEpisodeId,
-      forkPromptEn: episode.forkPromptEn,
-      forkPromptEs: episode.forkPromptEs,
-      forkWindowSeconds: episode.forkWindowSeconds,
-      choices: kept.map((c) => ({
-        toEpisodeId: c.toEpisodeId,
-        labelEn: c.labelEn,
-        labelEs: c.labelEs,
-      })),
-      defaultPosition: defaultIndex >= 0 ? defaultIndex + 1 : null,
-    },
-    candidates,
-  );
-  if (!validated.ok) return { status: "error", code: validated.code };
-
-  try {
-    await writeForkSet(episodeId, validated.values);
-  } catch (e) {
-    console.error("deleteEpisodeChoice failed", e);
-    return { status: "error", code: "unknown" };
-  }
-
-  revalidateBranching(showId, seasonId, episodeId);
-  return { status: "ok" };
-}
-
-// Publish guard: DFS over the show's choice graph from every episode a
-// viewer reaches by position (lib/branching.ts:validateBranchGraph).
+// Publish guard: DFS over everything that can follow an episode — its
+// choices and the linear run — from every episode a viewer reaches by
+// position (lib/branching.ts:validateBranchGraph).
 async function checkBranchGraph(showId: string): Promise<PublishGuardResult> {
   const nodes = await loadShowEpisodesForBranching(showId);
   if (nodes.length === 0) return { ok: true };
@@ -872,6 +944,8 @@ async function checkBranchGraph(showId: string): Promise<PublishGuardResult> {
       status: n.status,
       branchOfEpisodeId: n.branchOfEpisodeId,
       hasForkPrompt: !!(n.forkPromptEn || n.forkPromptEs),
+      seasonNumber: n.seasonNumber,
+      number: n.number,
     })),
     edges,
   );
@@ -1036,19 +1110,36 @@ export async function addActorToShow(showId: string, formData: FormData) {
   revalidatePath(`/admin/shows/${showId}`);
 }
 
+// Typed (#512) so the row's form can say "Saved": a void action gave the
+// admin no sign that the role had been written. Nothing here can be got
+// wrong by typing — any text, or none, is a valid role — so the only error
+// is a failed write, reported as `unknown` instead of the masked page.
 export async function updateCastCharacter(
   showId: string,
   actorId: string,
+  _prev: AdminFormState,
   formData: FormData,
-) {
+): Promise<AdminFormState> {
   await requireAdmin();
-  await db
-    .update(showActors)
-    .set({ characterName: str(formData, "characterName") || null })
-    .where(
-      and(eq(showActors.showId, showId), eq(showActors.actorId, actorId)),
-    );
+  try {
+    await db
+      .update(showActors)
+      .set({ characterName: str(formData, "characterName") || null })
+      .where(
+        and(eq(showActors.showId, showId), eq(showActors.actorId, actorId)),
+      );
+  } catch (e) {
+    // Ids and the error's class only — never the driver's message, which
+    // quotes the statement's bound values.
+    console.error("updateCastCharacter failed", {
+      showId,
+      actorId,
+      error: e instanceof Error ? e.name : "unknown",
+    });
+    return { status: "error", code: "unknown" };
+  }
   revalidatePath(`/admin/shows/${showId}`);
+  return { status: "ok" };
 }
 
 export async function removeActorFromShow(showId: string, actorId: string) {
@@ -1106,9 +1197,19 @@ export async function moveCastMember(
 // How long the direct-upload URL stays usable. See the note at the call site.
 const MUX_UPLOAD_TIMEOUT_SECONDS = 86_400; // 24 hours
 
+export type CreateMuxUploadResult =
+  | { ok: true; uploadUrl: string; uploadId: string }
+  | { ok: false; code: "mux_unavailable" };
+
+// A Mux failure — the API answering 4xx/5xx (an account limit, an outage),
+// missing credentials, a response with no URL — comes back as a code the
+// widget turns into its own copy (#512). It used to be thrown, and
+// production masks a thrown server-action message: the editor read
+// "Minified React error #441" where «Не удалось начать загрузку» was meant.
+// Only the forged episode id is still a throw.
 export async function createMuxUpload(
   episodeId: string,
-): Promise<{ uploadUrl: string; uploadId: string }> {
+): Promise<CreateMuxUploadResult> {
   await requireAdmin();
 
   const [episode] = await db
@@ -1123,26 +1224,35 @@ export async function createMuxUpload(
   // NEXT_PUBLIC_APP_URL might not be set.
   const corsOrigin = process.env.NEXT_PUBLIC_APP_URL ?? "*";
 
-  const upload = await getMux().video.uploads.create({
-    cors_origin: corsOrigin,
-    // Mux defaults this URL to ONE HOUR, and every direct upload this app has
-    // ever created carries that default — the account is full of our own
-    // `timed_out` uploads (issue #130). An hour does not cover a multi-gigabyte
-    // master on an editor's uplink: 8 GB at 5 Mbit/s is ~3.5 hours. A day does,
-    // and 86400 is known-good on this account. Not longer: the URL is an access
-    // secret, and upchunk's progress lives only in the tab's memory anyway, so
-    // nothing survives to use a week-long window.
-    timeout: MUX_UPLOAD_TIMEOUT_SECONDS,
-    new_asset_settings: {
-      // Signed playback IDs enforce the JWT issued by /api/playback-token.
-      // Existing public assets still play without one — they'd need to be
-      // re-uploaded (or have signed playback IDs added via the Mux API).
-      playback_policies: ["signed"],
-      passthrough: episodeId,
-    },
-  });
+  let upload: { id: string; url?: string };
+  try {
+    upload = await getMux().video.uploads.create({
+      cors_origin: corsOrigin,
+      // Mux defaults this URL to ONE HOUR, and every direct upload this app has
+      // ever created carries that default — the account is full of our own
+      // `timed_out` uploads (issue #130). An hour does not cover a multi-gigabyte
+      // master on an editor's uplink: 8 GB at 5 Mbit/s is ~3.5 hours. A day does,
+      // and 86400 is known-good on this account. Not longer: the URL is an access
+      // secret, and upchunk's progress lives only in the tab's memory anyway, so
+      // nothing survives to use a week-long window.
+      timeout: MUX_UPLOAD_TIMEOUT_SECONDS,
+      new_asset_settings: {
+        // Signed playback IDs enforce the JWT issued by /api/playback-token.
+        // Existing public assets still play without one — they'd need to be
+        // re-uploaded (or have signed playback IDs added via the Mux API).
+        playback_policies: ["signed"],
+        passthrough: episodeId,
+      },
+    });
+  } catch (e) {
+    logMuxFailure("createMuxUpload: Mux refused the upload", episodeId, e);
+    return { ok: false, code: "mux_unavailable" };
+  }
 
-  if (!upload.url) throw new Error("Mux did not return an upload URL");
+  if (!upload.url) {
+    console.error("createMuxUpload: Mux returned no upload URL", { episodeId });
+    return { ok: false, code: "mux_unavailable" };
+  }
 
   // Deliberately do NOT clear playback fields or flip status here. If we
   // did and the admin closed the tab before the upload progressed, the
@@ -1152,7 +1262,44 @@ export async function createMuxUpload(
   // done by markEpisodeReprocessing after the browser → Mux upload
   // actually completes, bounding the broken window to the transcoding
   // duration only.
-  return { uploadUrl: upload.url, uploadId: upload.id };
+  return { ok: true, uploadUrl: upload.url, uploadId: upload.id };
+}
+
+// The episode id, the error's class and Mux's HTTP status — never the
+// message or a body, which can echo what was sent.
+function logMuxFailure(what: string, episodeId: string, e: unknown) {
+  console.error(what, {
+    episodeId,
+    error: e instanceof Error ? e.name : "unknown",
+    status:
+      typeof e === "object" && e !== null && "status" in e
+        ? (e as { status?: unknown }).status
+        : undefined,
+  });
+}
+
+export type MarkReprocessingResult = { ok: true } | { ok: false };
+
+// The asset Mux made out of a finished direct upload — BEST EFFORT. The
+// upload record gains its `asset_id` only once Mux has moved it to
+// `asset_created`, which is asynchronous: right after the browser's last
+// chunk it is often not there yet (the `video.asset.created` webhook fills
+// it in then). The upload id comes from the browser, so it is trusted only
+// when the upload was minted for THIS episode — the passthrough stance of
+// the webhook. Any failure reads as "not known": a Mux hiccup must not turn
+// a finished upload into an error.
+async function assetOfUpload(
+  uploadId: string,
+  episodeId: string,
+): Promise<string | null> {
+  try {
+    const upload = await getMux().video.uploads.retrieve(uploadId);
+    if (upload.new_asset_settings?.passthrough !== episodeId) return null;
+    return upload.asset_id ?? null;
+  } catch (e) {
+    logMuxFailure("markEpisodeReprocessing: upload lookup failed", episodeId, e);
+    return null;
+  }
 }
 
 // Called by the admin upload widget once `@mux/upchunk` fires its
@@ -1160,16 +1307,56 @@ export async function createMuxUpload(
 // transcode. Clearing here, rather than inside createMuxUpload, makes
 // cancelled uploads non-destructive: the previous asset stays live
 // until the new one is genuinely on its way.
-export async function markEpisodeReprocessing(episodeId: string) {
+//
+// What it writes (#512). `episodes.status` DEFAULTS to `processing`, so a
+// row with no asset id cannot tell "never had a video" from "transcoding" —
+// which is why a transcoding episode read «Нет видео» everywhere and a
+// brand-new one claimed its video was "already uploaded". When Mux already
+// knows the new asset, its id is stored with the `processing` status:
+// (processing, asset) now MEANS transcoding. Only ever the ASSET id — the
+// upload id in that column would make the webhook's re-point guard refuse
+// the real asset's `ready` event and leave the episode processing for ever.
+//
+// The WHERE is the hardening for a short clip: its `video.asset.ready` can
+// land BEFORE this action runs. The row then already carries this very
+// asset, ready — and must not be written back to `processing`, a state no
+// later event would ever end. `mux_asset_id IS DISTINCT FROM <asset>`.
+//
+// refresh(): the action runs from the episode page, and without it the
+// page keeps its props — after REPLACING a ready episode's video the widget
+// went on reading `ready` and announced «Готово» seconds after the upload,
+// over a row that was processing with its playback detached.
+export async function markEpisodeReprocessing(
+  episodeId: string,
+  uploadId: string,
+): Promise<MarkReprocessingResult> {
   await requireAdmin();
-  await db
-    .update(episodes)
-    .set({
-      status: "processing",
-      muxAssetId: null,
-      muxPlaybackId: null,
-      muxPlaybackPolicy: null,
-      durationSeconds: null,
-    })
-    .where(eq(episodes.id, episodeId));
+  const assetId = await assetOfUpload(uploadId, episodeId);
+  try {
+    await db
+      .update(episodes)
+      .set({
+        status: "processing",
+        muxAssetId: assetId,
+        muxPlaybackId: null,
+        muxPlaybackPolicy: null,
+        durationSeconds: null,
+      })
+      .where(
+        assetId === null
+          ? eq(episodes.id, episodeId)
+          : and(
+              eq(episodes.id, episodeId),
+              or(isNull(episodes.muxAssetId), ne(episodes.muxAssetId, assetId)),
+            ),
+      );
+  } catch (e) {
+    console.error("markEpisodeReprocessing failed", {
+      episodeId,
+      error: e instanceof Error ? e.name : "unknown",
+    });
+    return { ok: false };
+  }
+  refresh();
+  return { ok: true };
 }

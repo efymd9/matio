@@ -37,12 +37,19 @@ const PITCH = TILE + GAP;
 export type WorldMapProps = {
   /** iso2 (upper-case) -> value. Codes absent from the grid are ignored. */
   data: Record<string, number>;
-  /** Formats a value for the tooltip + legend. Default: locale integer. */
+  /** Formats a value for the tooltip + legend. Default: the plain integer. */
   formatValue?: (n: number) => string;
   /** Shown (muted, above the grid) when every value is zero / missing. */
   emptyLabel: string;
   /** Optional caption above the map. */
   title?: string;
+  /** iso2 -> display name in the viewer's language. Default: the grid's
+   *  English name. */
+  countryName?: (iso: string) => string;
+  /** Accessible name. Default: an English sentence — callers in a
+   *  localized UI pass their own (the Russian panel read "World map — 3
+   *  countries with data" to a screen reader until #512). */
+  ariaLabel?: string;
 };
 
 // Quantile bucketer: splits the nonzero values into 5 bins at the 20/40/60/80th
@@ -66,9 +73,11 @@ function makeBucketer(values: number[]): (v: number) => number {
 
 export function WorldMap({
   data,
-  formatValue = (n) => n.toLocaleString(),
+  formatValue = (n) => String(n),
   emptyLabel,
   title,
+  countryName,
+  ariaLabel: ariaLabelProp,
 }: WorldMapProps) {
   const values = Object.values(data);
   const nonzero = values.filter((v) => Number.isFinite(v) && v > 0);
@@ -80,14 +89,16 @@ export function WorldMap({
   const width = GRID_COLS * PITCH - GAP;
   const height = GRID_ROWS * PITCH - GAP;
 
-  const ariaLabel = isEmpty
-    ? `${title ?? "World map"} — ${emptyLabel}`
-    : `${title ?? "World map"} — ${nonzero.length} countries with data`;
+  const ariaLabel =
+    ariaLabelProp ??
+    (isEmpty
+      ? `${title ?? "World map"} — ${emptyLabel}`
+      : `${title ?? "World map"} — ${nonzero.length} countries with data`);
 
   return (
     <figure className="w-full">
       {title ? (
-        <figcaption className="mb-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-cream/55">
+        <figcaption className="mb-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-cream/65">
           {title}
         </figcaption>
       ) : null}
@@ -112,7 +123,7 @@ export function WorldMap({
           const y = tile.row * PITCH;
           return (
             <g key={iso}>
-              <title>{`${tile.name} — ${formatValue(value)}`}</title>
+              <title>{`${countryName ? countryName(iso) : tile.name} — ${formatValue(value)}`}</title>
               <rect
                 x={x}
                 y={y}
@@ -143,7 +154,7 @@ export function WorldMap({
       </svg>
 
       {!isEmpty ? (
-        <div className="mt-3 flex items-center justify-end gap-2 text-[10px] text-cream/50">
+        <div className="mt-3 flex items-center justify-end gap-2 text-[11px] text-cream/65">
           <span className="font-mono">{formatValue(min)}</span>
           <div className="flex gap-[3px]" aria-hidden>
             {RAMP.map((s) => (

@@ -57,11 +57,11 @@ export default async function AdminLayout({
           <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 sm:px-6">
             <Link
               href="/admin"
-              className="flex shrink-0 items-center gap-2 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70"
+              className="flex min-h-8 shrink-0 items-center gap-2 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70"
               aria-label={t.nav.homeAria}
             >
               <MatioLogo size={16} />
-              <span className="rounded-full bg-gold/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.06em] text-gold">
+              <span className="rounded-full bg-gold/15 px-2 py-0.5 text-[11px] font-bold uppercase tracking-[0.06em] text-gold">
                 {t.nav.adminBadge}
               </span>
             </Link>
@@ -76,10 +76,11 @@ export default async function AdminLayout({
               {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
               <a
                 href="/"
-                className="rounded-sm text-sm text-cream/65 transition-colors hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70"
+                className="inline-flex min-h-8 items-center gap-1 rounded-md text-sm text-cream/70 transition-colors hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70"
               >
                 {t.nav.backToApp}
-                <span aria-hidden> ↗</span>
+                {/* gap-1, not a leading space: in a flex row it collapses. */}
+                <span aria-hidden>↗</span>
               </a>
               <AdminLocaleSwitcher />
             </div>

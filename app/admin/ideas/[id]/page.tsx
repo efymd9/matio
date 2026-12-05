@@ -1,21 +1,23 @@
+import type { Metadata } from "next";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { ideaSubmissions, shows } from "@/db/schema";
 import { requireAdmin } from "@/lib/admin";
+import { formatAdminAge, formatAdminDateTime } from "@/lib/admin-format";
+import { neighbourQueries } from "@/lib/admin-neighbours";
 import { getAdminDict } from "@/lib/i18n/admin-server";
-import { ConfirmDeleteButton } from "@/components/admin/confirm-delete-button";
+import { isUuid } from "@/lib/is-uuid";
 import { AdminPageHeader, Panel } from "@/components/admin/ui";
 import { DangerPanel } from "@/components/admin/ui-server";
+import { RecordDeleteForm } from "@/components/admin/record-delete-form";
+import { RecordPager } from "@/components/admin/record-pager";
 import { deleteIdeaSubmission } from "../actions";
 
-// A malformed id never reaches Postgres: `uuid = 'garbage'` is a 22P02 there,
-// which would render as a 500 instead of a 404.
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function formatReceived(d: Date): string {
-  return `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getAdminDict();
+  return { title: t.pageTitle.idea };
 }
 
 function touch(
@@ -29,7 +31,9 @@ function touch(
 
 // One idea, read-only (#297). Everything a fan typed is rendered as a React
 // text child — no dangerouslySetInnerHTML, no auto-linking (a URL in a story
-// stays inert text), and the address is plain text, not a mailto: link.
+// stays inert text), and the address is plain text, not a mailto: link. The
+// only links on the page are ours: the series (a live show's admin page)
+// and previous / next — by id, never by anything the fan typed.
 export default async function IdeaDetailPage({
   params,
 }: {
@@ -37,8 +41,9 @@ export default async function IdeaDetailPage({
 }) {
   await requireAdmin();
   const { id } = await params;
-  if (!UUID_RE.test(id)) notFound();
-  const { t } = await getAdminDict();
+  // A malformed id never reaches Postgres (a 22P02 there is a 500).
+  if (!isUuid(id)) notFound();
+  const { locale, t } = await getAdminDict();
   const tl = t.ideasList;
   const td = t.ideaDetail;
 
@@ -47,7 +52,9 @@ export default async function IdeaDetailPage({
       id: ideaSubmissions.id,
       createdAt: ideaSubmissions.createdAt,
       kind: ideaSubmissions.kind,
+      showId: shows.id,
       showTitle: shows.title,
+      showDeletedAt: shows.deletedAt,
       workingTitle: ideaSubmissions.workingTitle,
       logline: ideaSubmissions.logline,
       story: ideaSubmissions.story,
@@ -69,11 +76,46 @@ export default async function IdeaDetailPage({
     .limit(1);
   if (!idea) notFound();
 
+  // The rows on either side in the list's own order (lib/admin-neighbours).
+  const around = neighbourQueries(
+    ideaSubmissions.createdAt,
+    ideaSubmissions.id,
+    db
+      .select({ createdAt: ideaSubmissions.createdAt })
+      .from(ideaSubmissions)
+      .where(eq(ideaSubmissions.id, idea.id)),
+    idea.id,
+  );
+  const [[newer], [older]] = await Promise.all(
+    [around.newer, around.older].map((side) =>
+      db
+        .select({ id: ideaSubmissions.id })
+        .from(ideaSubmissions)
+        .where(side.where)
+        .orderBy(...side.orderBy)
+        .limit(1),
+    ),
+  );
+
+  const label = idea.workingTitle ?? `${td.untitled} · ${idea.id.slice(0, 8)}`;
+  // A continuation links to its show — unless the show is gone: a
+  // hard-deleted one left no row, a soft-deleted one has no admin page.
   const series =
-    idea.kind === "new_series" ? tl.newSeries : (idea.showTitle ?? tl.showGone);
+    idea.kind === "new_series" ? (
+      tl.newSeries
+    ) : idea.showId && idea.showTitle && !idea.showDeletedAt ? (
+      <Link
+        href={`/admin/shows/${idea.showId}`}
+        className="rounded-sm font-semibold text-gold underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70"
+      >
+        {idea.showTitle}
+      </Link>
+    ) : (
+      (idea.showTitle ?? tl.showGone)
+    );
 
   return (
-    <div className="mx-auto max-w-3xl space-y-7">
+    <div className="mx-auto max-w-4xl space-y-7">
       <AdminPageHeader
         crumbs={[{ label: td.back, href: "/admin/ideas" }]}
         crumbsLabel={t.adminUi.breadcrumbs}
@@ -83,7 +125,27 @@ export default async function IdeaDetailPage({
             : td.kickerContinuation
         }
         title={idea.workingTitle ?? td.untitled}
-        subtitle={td.received(formatReceived(idea.createdAt))}
+        subtitle={
+          <>
+            <time
+              dateTime={idea.createdAt.toISOString()}
+              className="text-cream/75"
+            >
+              {td.received(formatAdminDateTime(idea.createdAt, locale))}
+            </time>
+            {" · "}
+            {formatAdminAge(idea.createdAt, new Date(), locale)}
+          </>
+        }
+        actions={
+          <RecordPager
+            label={td.pagerLabel}
+            newerHref={newer ? `/admin/ideas/${newer.id}` : null}
+            olderHref={older ? `/admin/ideas/${older.id}` : null}
+            newerLabel={td.newer}
+            olderLabel={td.older}
+          />
+        }
       />
 
       <Panel kicker={td.pitchKicker} title={td.pitchTitle}>
@@ -146,11 +208,13 @@ export default async function IdeaDetailPage({
         {/* "detail": this page's own row is gone after the delete, so the
             action leaves for the list instead of re-rendering into
             notFound. */}
-        <form action={deleteIdeaSubmission.bind(null, idea.id, "detail")}>
-          <ConfirmDeleteButton message={td.deleteConfirm}>
-            {td.deleteThisIdea}
-          </ConfirmDeleteButton>
-        </form>
+        <RecordDeleteForm
+          action={deleteIdeaSubmission.bind(null, idea.id, "detail")}
+          label={td.deleteThisIdea}
+          confirm={td.deleteConfirm(label)}
+          failed={td.deleteFailed}
+          size="md"
+        />
       </DangerPanel>
     </div>
   );
@@ -165,7 +229,7 @@ function Row({
 }) {
   return (
     <div>
-      <dt className="text-[11px] font-semibold uppercase tracking-[0.08em] text-cream/45">
+      <dt className="text-xs font-semibold uppercase tracking-[0.08em] text-cream/60">
         {label}
       </dt>
       <dd className="mt-1 text-sm text-cream/85">{children}</dd>

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_FORK_WINDOW_SECONDS,
+  branchDescendantIds,
   displayNumber,
   listedAncestor,
   listedEpisodes,
@@ -494,19 +495,95 @@ describe("validateForkDraft — branch parent", () => {
     expect(code(draft({ branchOfEpisodeId: SELF }))).toBe("branch_parent_invalid");
     expect(code(draft({ branchOfEpisodeId: "ghost" }))).toBe("branch_parent_invalid");
   });
+
+  it("refuses one of this episode's own branches as the parent — a loop of two", () => {
+    // b-1 is a branch of SELF. SELF as a branch of b-1 would make each the
+    // other's parent: both leave every public list, and the publish guard,
+    // which starts from episodes that are not branches, never sees them.
+    const noFork = { forkPromptEn: null, forkPromptEs: null, choices: [] };
+    expect(code(draft({ ...noFork, branchOfEpisodeId: "b-1" }))).toBe(
+      "branch_parent_invalid",
+    );
+  });
+
+  it("refuses a branch of a branch of this episode too", () => {
+    const nested: CandidateEpisode[] = [
+      ...CANDIDATES,
+      { id: "b-1-1", status: "ready", branchOfEpisodeId: "b-1" },
+    ];
+    expect(
+      code(
+        draft({
+          forkPromptEn: null,
+          forkPromptEs: null,
+          choices: [],
+          branchOfEpisodeId: "b-1-1",
+        }),
+        nested,
+      ),
+    ).toBe("branch_parent_invalid");
+  });
+});
+
+describe("branchDescendantIds — who may not become an episode's parent", () => {
+  const rows = [
+    { id: "ep-1", branchOfEpisodeId: null },
+    { id: "ep-2", branchOfEpisodeId: null },
+    { id: "b-1", branchOfEpisodeId: "ep-2" },
+    { id: "b-2", branchOfEpisodeId: "ep-2" },
+    { id: "b-1-1", branchOfEpisodeId: "b-1" },
+    { id: "elsewhere", branchOfEpisodeId: "ep-1" },
+  ];
+
+  it("collects the branches of an episode, nested ones included", () => {
+    expect([...branchDescendantIds("ep-2", rows)].sort()).toEqual([
+      "b-1",
+      "b-1-1",
+      "b-2",
+    ]);
+  });
+
+  it("is empty for an episode nobody branches from", () => {
+    expect(branchDescendantIds("b-2", rows).size).toBe(0);
+  });
+
+  it("works when the episode itself is not among the rows — the panel passes only the OTHERS", () => {
+    const others = rows.filter((r) => r.id !== "ep-2");
+    expect([...branchDescendantIds("ep-2", others)].sort()).toEqual([
+      "b-1",
+      "b-1-1",
+      "b-2",
+    ]);
+  });
+
+  it("ends on a loop already in the data, and never lists the episode itself", () => {
+    const loop = [
+      { id: "x", branchOfEpisodeId: "y" },
+      { id: "y", branchOfEpisodeId: "x" },
+      { id: "z", branchOfEpisodeId: "z" },
+    ];
+    expect([...branchDescendantIds("x", loop)]).toEqual(["y"]);
+    expect(branchDescendantIds("ghost", loop).size).toBe(0);
+  });
 });
 
 // ---------- publish guard ----------
 
+// "ep-3" sits third in season 1; anything else (a branch) gets 900 — a
+// branch has no place in the run the guard orders, so its own number plays
+// no part.
 function node(
   id: string,
   overrides: Partial<Omit<GraphEpisode, "id">> = {},
 ): GraphEpisode {
+  const listed = /^ep-(\d+)$/.exec(id);
   return {
     id,
     status: "ready",
     branchOfEpisodeId: null,
     hasForkPrompt: false,
+    seasonNumber: 1,
+    number: listed ? Number(listed[1]) : 900,
     ...overrides,
   };
 }
@@ -596,6 +673,99 @@ describe("validateBranchGraph", () => {
     expect(
       validateBranchGraph([node("ep-1")], [link("ep-1", "ep-1")]),
     ).toEqual({ ok: false, code: "publish_branch_cycle" });
+  });
+
+  // The loops the stored edges alone do not show (#512): a listed episode
+  // with no choice of its own leads to the NEXT listed episode, and the
+  // player follows that step like any other.
+  describe("through the linear run", () => {
+    it("refuses a branch that reconverges into an EARLIER episode", () => {
+      // ep-2 forks to b-1 | b-2; b-1 leads back to ep-1 instead of on to
+      // ep-3. No cycle among the stored edges — but ep-1 runs on into ep-2,
+      // and whoever does not pick goes ep-1 → ep-2 → b-1 → ep-1 for ever.
+      const edges = [
+        link("ep-2", "b-1", 1),
+        link("ep-2", "b-2", 2),
+        link("b-1", "ep-1"),
+        link("b-2", "ep-3"),
+      ];
+      expect(validateBranchGraph(GRAPH, edges)).toEqual({
+        ok: false,
+        code: "publish_branch_cycle",
+      });
+    });
+
+    it("refuses a listed episode whose single edge points backwards", () => {
+      const linear = [node("ep-1"), node("ep-2"), node("ep-3")];
+      expect(validateBranchGraph(linear, [link("ep-3", "ep-1")])).toEqual({
+        ok: false,
+        code: "publish_branch_cycle",
+      });
+    });
+
+    it("passes a forward skip — an edge that jumps over an episode", () => {
+      const linear = [node("ep-1"), node("ep-2"), node("ep-3")];
+      expect(validateBranchGraph(linear, [link("ep-1", "ep-3")])).toEqual({
+        ok: true,
+      });
+    });
+
+    it("orders the run by season and number, never by the order the rows arrive in", () => {
+      // The caller's query has no ORDER BY. Chained in THIS order — ep-3,
+      // ep-1, ep-2 — a sound reconverging show would read ep-3 → ep-1 →
+      // ep-2 → b-1 → ep-3: a cycle that is not there.
+      const shuffled = [GRAPH[4], GRAPH[2], GRAPH[0], GRAPH[3], GRAPH[1]];
+      expect(validateBranchGraph(shuffled, EDGES)).toEqual({ ok: true });
+    });
+
+    it("puts season 2 after season 1 whatever the episode numbers say", () => {
+      // s2e1 → s1e2 would be a backward hop only if season came second in
+      // the ordering; with (season, number) the run is s1e1, s1e2, s2e1.
+      const twoSeasons = [
+        node("ep-1"),
+        node("ep-2"),
+        node("s2", { seasonNumber: 2, number: 1 }),
+      ];
+      expect(validateBranchGraph(twoSeasons, [link("s2", "ep-2")])).toEqual({
+        ok: false,
+        code: "publish_branch_cycle",
+      });
+      expect(validateBranchGraph(twoSeasons, [link("ep-1", "s2")])).toEqual({
+        ok: true,
+      });
+    });
+
+    it("skips a listed episode that is not ready, as the player does", () => {
+      // ep-2 is still processing: the run is ep-1 → ep-3. A hop from ep-3
+      // back to ep-2 leads into a not-ready episode — that is the finding,
+      // not a cycle.
+      const gap = [node("ep-1"), node("ep-2", { status: "processing" }), node("ep-3")];
+      expect(validateBranchGraph(gap, [])).toEqual({ ok: true });
+      expect(validateBranchGraph(gap, [link("ep-3", "ep-2")])).toEqual({
+        ok: false,
+        code: "publish_branch_not_ready",
+      });
+    });
+
+    it("does not let a branch fall through: with no choices it is an ending", () => {
+      // ep-2 hops into b, a branch of ep-1 with no way out. The player ends
+      // the series there. Were a branch to "fall through" to the episode
+      // after its parent (ep-2), this would read ep-2 → b → ep-2: a cycle
+      // that no viewer ever walks.
+      const nodes = [node("ep-1"), node("ep-2"), node("b", { branchOfEpisodeId: "ep-1" })];
+      expect(validateBranchGraph(nodes, [link("ep-2", "b")])).toEqual({ ok: true });
+    });
+
+    it("does not add the linear step to an episode that has a choice of its own", () => {
+      // ep-1 leads to ep-3 and nowhere else; ep-2 (reachable from the
+      // episode list) leads back to ep-1. The path is ep-2 → ep-1 → ep-3 →
+      // the end. With ep-1 → ep-2 invented alongside its real edge it would
+      // read as a loop.
+      const linear = [node("ep-1"), node("ep-2"), node("ep-3")];
+      expect(
+        validateBranchGraph(linear, [link("ep-1", "ep-3"), link("ep-2", "ep-1")]),
+      ).toEqual({ ok: true });
+    });
   });
 
   it("ignores what no viewer can reach: not-ready starts and orphan branches", () => {

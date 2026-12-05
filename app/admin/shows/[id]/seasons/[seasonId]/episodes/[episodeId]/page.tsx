@@ -1,7 +1,10 @@
+import type { Metadata } from "next";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { and, asc, eq, isNull, ne } from "drizzle-orm";
 import { db } from "@/db";
 import { episodeChoices, episodes, seasons, shows } from "@/db/schema";
+import { Icon } from "@/components/site/icon";
 import { ConfirmDeleteButton } from "@/components/admin/confirm-delete-button";
 import { ForkPanel } from "@/components/admin/fork-panel";
 import { FormSubmitButton } from "@/components/admin/form-submit-button";
@@ -9,8 +12,10 @@ import { IntroRangeFields } from "@/components/admin/intro-range-fields";
 import { UploadWidget } from "@/components/admin/upload-widget";
 import {
   AdminPageHeader,
+  Badge,
   Field,
   Panel,
+  adminButton,
   episodeVideoState,
 } from "@/components/admin/ui";
 import {
@@ -20,17 +25,28 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { AccessFormSelect } from "@/components/admin/access-select";
+import {
+  ADMIN_NUMBER_MAX,
+  episodeNeighbours,
+  episodeOnSite,
+} from "@/lib/admin-episodes";
+import { formatClock } from "@/lib/admin-format";
 import { isChoiceTarget } from "@/lib/branching-db";
+import { isUuid } from "@/lib/is-uuid";
 import { muxThumbnailUrl } from "@/lib/mux-token";
-import { deleteEpisode, updateEpisode } from "@/app/admin/actions";
+import {
+  createMuxUpload,
+  deleteEpisode,
+  markEpisodeReprocessing,
+  updateEpisode,
+  upsertEpisodeChoices,
+} from "@/app/admin/actions";
 import { TypedActionForm } from "@/components/admin/typed-action-form";
 import { getAdminDict } from "@/lib/i18n/admin-server";
 
-function formatDuration(seconds: number | null): string {
-  if (!seconds) return "—";
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return `${m}m ${String(s).padStart(2, "0")}s`;
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getAdminDict();
+  return { title: t.pageTitle.episode };
 }
 
 export default async function EditEpisodePage({
@@ -39,6 +55,9 @@ export default async function EditEpisodePage({
   params: Promise<{ id: string; seasonId: string; episodeId: string }>;
 }) {
   const { id, seasonId, episodeId } = await params;
+  // A mistyped or truncated link is the admin's 404, not a 22P02 from
+  // Postgres rendered as the error page. Checked before any read.
+  if (!isUuid(id) || !isUuid(seasonId) || !isUuid(episodeId)) notFound();
   const { t } = await getAdminDict();
 
   const [show] = await db
@@ -84,10 +103,13 @@ export default async function EditEpisodePage({
   // choice points here — in which case the RESTRICT FK would refuse a
   // delete, so the page says so up front. The same read backs
   // deleteEpisode's typed refusal (#195), so page and action cannot drift.
+  // The candidates carry their season, so previous / next come out of this
+  // same read instead of a query of their own.
   const [otherEpisodes, savedChoices, pointedAt] = await Promise.all([
     db
       .select({
         id: episodes.id,
+        seasonId: episodes.seasonId,
         number: episodes.number,
         title: episodes.title,
         status: episodes.status,
@@ -99,7 +121,6 @@ export default async function EditEpisodePage({
       .orderBy(asc(seasons.number), asc(episodes.number)),
     db
       .select({
-        id: episodeChoices.id,
         toEpisodeId: episodeChoices.toEpisodeId,
         labelEn: episodeChoices.labelEn,
         labelEs: episodeChoices.labelEs,
@@ -113,6 +134,15 @@ export default async function EditEpisodePage({
   const parent = episode.branchOfEpisodeId
     ? otherEpisodes.find((e) => e.id === episode.branchOfEpisodeId)
     : undefined;
+
+  const seasonHref = `/admin/shows/${show.id}/seasons/${season.id}`;
+  const { prev, next } = episodeNeighbours(
+    [...otherEpisodes.filter((e) => e.seasonId === season.id), episode],
+    episode.id,
+  );
+  const onSite = episodeOnSite(show, episode);
+  const videoState = episodeVideoState(episode.status, !!episode.muxAssetId);
+  const duration = formatClock(episode.durationSeconds);
 
   let previewThumb: string | null = null;
   if (episode.status === "ready" && episode.muxPlaybackId) {
@@ -128,46 +158,92 @@ export default async function EditEpisodePage({
   }
 
   return (
-    <div className="mx-auto max-w-3xl space-y-7">
+    <div className="mx-auto max-w-4xl space-y-6">
       <AdminPageHeader
         crumbs={[
           { label: t.nav.shows, href: "/admin" },
           { label: show.title, href: `/admin/shows/${show.id}` },
-          {
-            label: t.season.seasonN(season.number),
-            href: `/admin/shows/${show.id}/seasons/${season.id}`,
-          },
+          { label: t.season.seasonN(season.number), href: seasonHref },
         ]}
         crumbsLabel={t.adminUi.breadcrumbs}
         kicker={t.episode.kickerSeasonEpisode(season.number, episode.number)}
         title={episode.title}
         pills={
           <>
-            <EpisodeStatusBadge
-              state={episodeVideoState(episode.status, !!episode.muxAssetId)}
-            />
+            <EpisodeStatusBadge state={videoState} />
             {episode.branchOfEpisodeId ? (
-              <span className="rounded-full border border-gold/40 px-2.5 py-1 text-[11px] font-semibold text-gold">
+              <Badge tone="gold">
                 {parent
                   ? t.fork.branchOfBadge(parent.number)
                   : t.fork.branchBadge}
-              </span>
+              </Badge>
+            ) : null}
+          </>
+        }
+        // Why there is no "open on site" button, when there is none.
+        subtitle={
+          onSite.open
+            ? undefined
+            : onSite.reason === "show_not_published"
+              ? t.episode.notOnSiteDraft
+              : t.episode.notOnSiteNoVideo
+        }
+        actions={
+          <>
+            {prev || next ? (
+              <nav
+                aria-label={t.episode.neighboursAria}
+                className="flex items-center gap-2"
+              >
+                {prev ? (
+                  <Link
+                    href={`${seasonHref}/episodes/${prev.id}`}
+                    rel="prev"
+                    className={adminButton({ variant: "secondary", size: "sm" })}
+                  >
+                    <Icon name="back" size={14} />
+                    {t.episode.neighbourLabel(prev.number)}
+                  </Link>
+                ) : null}
+                {next ? (
+                  <Link
+                    href={`${seasonHref}/episodes/${next.id}`}
+                    rel="next"
+                    className={adminButton({ variant: "secondary", size: "sm" })}
+                  >
+                    {t.episode.neighbourLabel(next.number)}
+                    <Icon name="chevron-right" size={14} />
+                  </Link>
+                ) : null}
+              </nav>
+            ) : null}
+            {onSite.open ? (
+              <a
+                href={onSite.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={adminButton({ variant: "secondary", size: "sm" })}
+              >
+                {t.showEdit.viewOnSite}
+                <span aria-hidden>↗</span>
+                <span className="sr-only">({t.showEdit.newTabHint})</span>
+              </a>
             ) : null}
           </>
         }
       />
 
-      {/* Video */}
+      {/* Video — first: it is what a new episode needs. */}
       <Panel
         kicker={t.episode.videoKicker}
         title={
-          episode.muxAssetId ? t.episode.replaceVideo : t.episode.uploadVideo
+          videoState === "none" ? t.episode.uploadVideo : t.episode.replaceVideo
         }
         hint={t.episode.videoUploadHint}
       >
         <div className="space-y-5">
           {/* Preview frame + metadata */}
-          <div className="grid gap-4 sm:grid-cols-[200px_1fr]">
+          <div className="grid gap-4 sm:grid-cols-[220px_1fr]">
             <div className="relative aspect-video overflow-hidden rounded-xl border border-white/10 bg-black/40">
               {previewThumb ? (
                 /* Preview frame — raw <img>: signed Mux thumbnail URL can't
@@ -182,46 +258,63 @@ export default async function EditEpisodePage({
                 />
               ) : (
                 <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-center">
-                  <span className="font-mono text-lg font-bold text-white/25">
+                  <span
+                    aria-hidden
+                    className="font-mono text-lg font-bold text-cream/55"
+                  >
                     E{episode.number}
                   </span>
-                  <span className="text-[11px] text-white/35">
-                    {episode.muxAssetId
-                      ? t.episode.noPreviewYet
-                      : t.episode.noVideo}
+                  <span className="text-xs text-cream/65">
+                    {videoState === "none"
+                      ? t.episode.noVideo
+                      : t.episode.noPreviewYet}
                   </span>
                 </div>
               )}
             </div>
-            <dl className="grid grid-cols-[max-content_1fr] gap-x-5 gap-y-2 self-start text-sm">
-              <MetaRow label={t.episode.metaStatus}>
-                <EpisodeStatusBadge
-                  state={episodeVideoState(
-                    episode.status,
-                    !!episode.muxAssetId,
-                  )}
-                />
-              </MetaRow>
-              <MetaRow label={t.episode.metaDuration}>
-                <span className="text-white/80">
-                  {formatDuration(episode.durationSeconds)}
-                </span>
-              </MetaRow>
-              <MetaRow label={t.episode.metaAssetId}>
-                <span className="break-all font-mono text-[11px] text-white/55">
-                  {episode.muxAssetId ?? "—"}
-                </span>
-              </MetaRow>
-              <MetaRow label={t.episode.metaPlaybackId}>
-                <span className="break-all font-mono text-[11px] text-white/55">
-                  {episode.muxPlaybackId ?? "—"}
-                </span>
-              </MetaRow>
-            </dl>
+            <div className="space-y-3 self-start">
+              <dl className="grid grid-cols-[max-content_1fr] gap-x-5 gap-y-2 text-sm">
+                <MetaRow label={t.episode.metaStatus}>
+                  <EpisodeStatusBadge state={videoState} />
+                </MetaRow>
+                <MetaRow label={t.episode.metaDuration}>
+                  <span className="font-mono text-cream/85">
+                    {duration ?? "—"}
+                  </span>
+                </MetaRow>
+              </dl>
+              {/* The two Mux ids are for whoever debugs a video, not for
+                  the person publishing it — one click away, out of the way. */}
+              {episode.muxAssetId || episode.muxPlaybackId ? (
+                <details>
+                  <summary className="cursor-pointer rounded-sm text-xs text-cream/60 transition-colors hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70">
+                    {t.episode.techDetails}
+                  </summary>
+                  <dl className="mt-2 grid grid-cols-[max-content_1fr] gap-x-5 gap-y-1.5 text-xs">
+                    <MetaRow label={t.episode.metaAssetId}>
+                      <span className="break-all font-mono text-cream/70">
+                        {episode.muxAssetId ?? "—"}
+                      </span>
+                    </MetaRow>
+                    <MetaRow label={t.episode.metaPlaybackId}>
+                      <span className="break-all font-mono text-cream/70">
+                        {episode.muxPlaybackId ?? "—"}
+                      </span>
+                    </MetaRow>
+                  </dl>
+                </details>
+              ) : null}
+            </div>
           </div>
 
           <div className="border-t border-white/[0.06] pt-5">
-            <UploadWidget episodeId={episode.id} episodeStatus={episode.status} />
+            <UploadWidget
+              episodeStatus={episode.status}
+              assetId={episode.muxAssetId}
+              liveOnSite={onSite.open}
+              createUpload={createMuxUpload.bind(null, episode.id)}
+              markReprocessing={markEpisodeReprocessing.bind(null, episode.id)}
+            />
           </div>
         </div>
       </Panel>
@@ -231,14 +324,16 @@ export default async function EditEpisodePage({
         <TypedActionForm
           action={updateEpisode.bind(null, episode.id, season.id, show.id)}
           className="space-y-5"
+          savedLabel={t.formSubmit.saved}
         >
-          <div className="grid gap-4 sm:grid-cols-[120px_1fr]">
+          <div className="grid gap-4 sm:grid-cols-[130px_1fr]">
             <Field label={t.episode.fieldNumber} htmlFor="number" required>
               <Input
                 id="number"
                 name="number"
                 type="number"
                 min={1}
+                max={ADMIN_NUMBER_MAX}
                 defaultValue={episode.number}
                 required
                 className="text-center"
@@ -251,7 +346,7 @@ export default async function EditEpisodePage({
                 defaultValue={episode.title}
                 required
                 // required alone accepts a whitespace-only value; the server
-                // trims to "" and throws (masked in prod) — block it here.
+                // trims it to "" and answers title_required — say it here.
                 pattern=".*\S.*"
                 title={t.formErrors.titleRequired}
               />
@@ -268,26 +363,32 @@ export default async function EditEpisodePage({
 
           <Field
             label={t.accessSelect.whoCanWatch}
+            htmlFor="access"
             hint={t.accessSelect.whoCanWatchHint}
           >
-            <AccessFormSelect name="access" defaultValue={episode.access} />
+            <AccessFormSelect
+              id="access"
+              name="access"
+              defaultValue={episode.access}
+            />
           </Field>
 
           {/* Skip-intro markers */}
-          <div className="rounded-xl border border-white/[0.07] bg-black/20 p-4">
-            <div className="flex items-baseline justify-between gap-2">
-              <p className="text-sm font-semibold text-white">
+          <div className="rounded-xl border border-white/[0.08] bg-black/20 p-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <p className="text-sm font-semibold text-cream">
                 {t.episode.skipIntro}
               </p>
-              <span className="text-[11px] text-white/45">
+              <span className="text-xs text-cream/60">
                 {t.episode.skipIntroBlankHint}
               </span>
             </div>
             <IntroRangeFields
               defaultStart={episode.introStartSeconds}
               defaultEnd={episode.introEndSeconds}
+              durationSeconds={episode.durationSeconds}
             />
-            <p className="mt-2.5 text-[11px] leading-relaxed text-white/45">
+            <p className="mt-2.5 text-xs leading-relaxed text-cream/60">
               {t.episode.skipIntroExplain}
             </p>
           </div>
@@ -306,8 +407,12 @@ export default async function EditEpisodePage({
       {/* Branching — branch-of parent + fork editor (#143) */}
       <ForkPanel
         episodeId={episode.id}
-        seasonId={season.id}
-        showId={show.id}
+        action={upsertEpisodeChoices.bind(
+          null,
+          episode.id,
+          season.id,
+          show.id,
+        )}
         values={{
           branchOfEpisodeId: episode.branchOfEpisodeId,
           forkPromptEn: episode.forkPromptEn ?? "",
@@ -315,13 +420,19 @@ export default async function EditEpisodePage({
           forkWindowSeconds: episode.forkWindowSeconds,
           choices: savedChoices,
         }}
-        options={otherEpisodes}
+        options={otherEpisodes.map((e) => ({
+          id: e.id,
+          number: e.number,
+          title: e.title,
+          status: e.status,
+          branchOfEpisodeId: e.branchOfEpisodeId,
+        }))}
       />
 
       {/* Danger zone */}
       <DangerPanel description={t.episode.deleteDescription}>
         {pointedAt ? (
-          <p className="text-sm text-cream/60">{t.fork.deleteBlockedByChoices}</p>
+          <p className="text-sm text-cream/70">{t.fork.deleteBlockedByChoices}</p>
         ) : (
           <TypedActionForm
             // "season": this page's own row is gone after the delete, so the
@@ -336,6 +447,8 @@ export default async function EditEpisodePage({
             )}
           >
             <ConfirmDeleteButton
+              size="md"
+              title={t.episode.deleteTitle(episode.number)}
               message={t.episode.deleteConfirm(episode.number, episode.title)}
             >
               {t.episode.deleteThisEpisode}
@@ -356,7 +469,7 @@ function MetaRow({
 }) {
   return (
     <>
-      <dt className="text-white/45">{label}</dt>
+      <dt className="text-cream/65">{label}</dt>
       <dd className="min-w-0">{children}</dd>
     </>
   );

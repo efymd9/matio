@@ -38,10 +38,10 @@ export async function AnalyticsTabs({
           key={tab.key}
           href={tab.href}
           aria-current={tab.key === active ? "page" : undefined}
-          className={`px-3 py-1.5 text-xs font-bold transition-colors ${
+          className={`inline-flex h-8 items-center px-3 text-xs font-bold transition-colors focus-visible:relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gold/70 ${
             tab.key === active
               ? "bg-gold text-gold-deep"
-              : "bg-transparent text-cream/60 hover:text-cream"
+              : "bg-transparent text-cream/70 hover:text-cream"
           }`}
         >
           {tab.label}

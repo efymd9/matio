@@ -187,7 +187,22 @@ vi.mock("@/lib/checkout-rate-limit", () => ({
 // The reminder dispatch path pulls in auth, Next's cache and the Resend SDK —
 // none of which is the thing under audit. Everything except the action's own
 // logging is stubbed to inert values.
-vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("next/cache", () => ({
+  revalidatePath: vi.fn(),
+  // The admin panel's own actions (#512 cases below) also import these;
+  // lib/catalog.ts wraps its query in unstable_cache at module load.
+  revalidateTag: vi.fn(),
+  refresh: vi.fn(),
+  unstable_cache: <T,>(fn: T): T => fn,
+}));
+// Mux, as the admin's upload actions reach it: spies, so a refusal can be
+// seeded with a marker the way a vendor error echoes the request.
+const muxAudit = vi.hoisted(() => ({ create: vi.fn(), retrieve: vi.fn() }));
+vi.mock("@/lib/mux", () => ({
+  getMux: () => ({
+    video: { uploads: { create: muxAudit.create, retrieve: muxAudit.retrieve } },
+  }),
+}));
 vi.mock("@/lib/admin", () => ({
   requireAdmin: async () => ({ id: "admin_1" }),
   // The checkout builder's signed-in user — the address it carries is exactly
@@ -362,6 +377,13 @@ import { submitIdea } from "@/app/(public)/ideas/actions";
 import type { IdeaSubmissionInput } from "@/lib/idea-submission";
 import { submitJobApplication } from "@/app/(public)/careers/actions";
 import { deleteJobApplication } from "@/app/admin/careers/actions";
+import { deleteIdeaSubmission } from "@/app/admin/ideas/actions";
+import {
+  createMuxUpload,
+  markEpisodeReprocessing,
+  updateCastCharacter,
+  updateEpisodeAccess,
+} from "@/app/admin/actions";
 import type { JobApplicationInput } from "@/lib/job-application";
 
 /** Render a console argument the way a log aggregator would see it. */
@@ -801,7 +823,7 @@ describe("log audit · reminder dispatch (Resend)", () => {
 
     const result = await sendShowReminders({ status: "idle" }, dispatchFormData());
 
-    expect(result).toEqual({ status: "ok", sent: 1 });
+    expect(result).toEqual({ status: "ok", sent: 1, rejected: 1 });
     expect(logged()).not.toContain(MARKER_EMAIL);
     // What it DOES log: the show_reminders row id — enough for manual repair.
     expect(logged()).toContain(REJECTED_ROW_ID);
@@ -825,7 +847,12 @@ describe("log audit · reminder dispatch (Resend)", () => {
 
     const result = await sendShowReminders({ status: "idle" }, dispatchFormData());
 
-    expect(result).toEqual({ status: "error", code: "send_failed", sent: 0 });
+    expect(result).toEqual({
+      status: "error",
+      code: "send_failed",
+      sent: 0,
+      rejected: 0,
+    });
     expect(logged()).not.toContain(MARKER_EMAIL);
     // What it DOES log: the vendor's error code, which is id/status territory.
     expect(logged()).toContain("application_error");
@@ -3256,6 +3283,152 @@ describe("log audit · admin delete of a job application (/admin/careers, #376)"
     ]);
     const outputs = [logged(), render(sentryMessage.mock.calls), render(result)];
     expect(MARKERS.filter((m) => outputs.some((o) => o.includes(m)))).toEqual([]);
+  });
+});
+
+describe("log audit · admin panel write failures (#512)", () => {
+  // #512 turned five admin writes from "throw to the masked error page" into
+  // typed answers — and each now LOGS its own failure. What may come out is
+  // an id that is on the page anyway, the error's class, and (ideas) its
+  // SQLSTATE or (Mux) the HTTP status. Never the driver's or the vendor's
+  // text: it is seeded here with an address, a name and a story, the way a
+  // quoted statement or an echoed request would carry them.
+  const IDEA_ID = "7d1e3b5a-2c4f-4a6b-8d0e-1f2a3b4c5d6e";
+  const EPISODE_ID = "11111111-2222-4333-8444-000000000001";
+  const SEASON_ID = "11111111-2222-4333-8444-000000000002";
+  const SHOW_ID = "11111111-2222-4333-8444-000000000003";
+  const ACTOR_ID = "11111111-2222-4333-8444-000000000004";
+  const MARKERS = [MARKER_EMAIL, MARKER_NAME, MARKER_STORY];
+
+  /** What Drizzle 0.44+ throws: its wrapper quoting the query, the PostgresError on `.cause`. */
+  function driverError(table: string) {
+    const statement = `update "${table}" set "x" = '${MARKER_STORY}' where "email" = '${MARKER_EMAIL}' -- ${MARKER_NAME}`;
+    return Object.assign(new Error(`Failed query: ${statement}`), {
+      name: "DrizzleQueryError",
+      cause: Object.assign(new Error(`${statement} — deadlock`), {
+        name: "PostgresError",
+        code: "40P01",
+      }),
+    });
+  }
+  /** A write that fails at the driver. */
+  const failingWrite = (table: string) => () => ({
+    set: () => ({
+      where: async () => {
+        throw driverError(table);
+      },
+    }),
+  });
+  /** The (episode, season, show) chain lookup — found. */
+  function episodeFound() {
+    const chain = {
+      from: () => chain,
+      innerJoin: () => chain,
+      where: () => chain,
+      limit: async () => [{ id: EPISODE_ID }],
+    };
+    select.mockImplementation(() => chain);
+  }
+  const clean = (...outputs: string[]) =>
+    MARKERS.filter((m) => outputs.some((o) => o.includes(m)));
+
+  beforeEach(() => {
+    muxAudit.create.mockReset();
+    muxAudit.retrieve.mockReset();
+  });
+
+  it("deleting a story idea: a failed DELETE reports id + class + SQLSTATE only", async () => {
+    del.mockImplementation(() => ({
+      where: async () => {
+        throw driverError("idea_submissions");
+      },
+    }));
+    const logged = captureConsole();
+
+    const result = await deleteIdeaSubmission(IDEA_ID, "list");
+
+    expect(result).toEqual({ ok: false, error: "failed" });
+    expect(logged()).toBe(
+      `deleteIdeaSubmission: failed {"id":"${IDEA_ID}","name":"DrizzleQueryError","code":"40P01"}`,
+    );
+    expect(sentryMessage.mock.calls).toEqual([
+      [
+        "deleteIdeaSubmission: failed",
+        { level: "error", tags: { code: "40P01", name: "DrizzleQueryError" } },
+      ],
+    ]);
+    expect(clean(logged(), render(sentryMessage.mock.calls), render(result))).toEqual([]);
+  });
+
+  it("changing an episode's access: a failed UPDATE reports the episode id and the error's class", async () => {
+    episodeFound();
+    update.mockImplementation(failingWrite("episodes"));
+    const logged = captureConsole();
+
+    const result = await updateEpisodeAccess(EPISODE_ID, SEASON_ID, SHOW_ID, "free");
+
+    expect(result).toEqual({ ok: false });
+    expect(logged()).toBe(
+      `updateEpisodeAccess failed {"episodeId":"${EPISODE_ID}","error":"DrizzleQueryError"}`,
+    );
+    expect(clean(logged(), render(result))).toEqual([]);
+  });
+
+  it("saving a cast role: a failed UPDATE reports the two ids and the error's class — not the role typed", async () => {
+    update.mockImplementation(failingWrite("show_actors"));
+    const logged = captureConsole();
+    const form = new FormData();
+    // The role is free text an admin types; it must not be echoed either.
+    form.set("characterName", MARKER_NAME);
+
+    const result = await updateCastCharacter(SHOW_ID, ACTOR_ID, { status: "idle" }, form);
+
+    expect(result).toEqual({ status: "error", code: "unknown" });
+    expect(logged()).toBe(
+      `updateCastCharacter failed {"showId":"${SHOW_ID}","actorId":"${ACTOR_ID}","error":"DrizzleQueryError"}`,
+    );
+    expect(clean(logged(), render(result))).toEqual([]);
+  });
+
+  it("starting a video upload: a Mux refusal reports the episode id, the class and the HTTP status — not Mux's message", async () => {
+    episodeFound();
+    // A vendor error whose message and body echo what was sent.
+    muxAudit.create.mockRejectedValue(
+      Object.assign(new Error(`400 invalid request for ${MARKER_EMAIL}: ${MARKER_STORY}`), {
+        name: "BadRequestError",
+        status: 400,
+        error: { messages: [MARKER_NAME] },
+      }),
+    );
+    const logged = captureConsole();
+
+    const result = await createMuxUpload(EPISODE_ID);
+
+    expect(result).toEqual({ ok: false, code: "mux_unavailable" });
+    expect(logged()).toBe(
+      `createMuxUpload: Mux refused the upload {"episodeId":"${EPISODE_ID}","error":"BadRequestError","status":400}`,
+    );
+    expect(clean(logged(), render(result))).toEqual([]);
+  });
+
+  it("finishing a video upload: a failed lookup and a failed write each report id + class only", async () => {
+    muxAudit.retrieve.mockRejectedValue(
+      Object.assign(new Error(`404 upload of ${MARKER_EMAIL} not found`), {
+        name: "NotFoundError",
+        status: 404,
+      }),
+    );
+    update.mockImplementation(failingWrite("episodes"));
+    const logged = captureConsole();
+
+    const result = await markEpisodeReprocessing(EPISODE_ID, "upload_dummy");
+
+    expect(result).toEqual({ ok: false });
+    expect(logged().split("\n")).toEqual([
+      `markEpisodeReprocessing: upload lookup failed {"episodeId":"${EPISODE_ID}","error":"NotFoundError","status":404}`,
+      `markEpisodeReprocessing failed {"episodeId":"${EPISODE_ID}","error":"DrizzleQueryError"}`,
+    ]);
+    expect(clean(logged(), render(result))).toEqual([]);
   });
 });
 

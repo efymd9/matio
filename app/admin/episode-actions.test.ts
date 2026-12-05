@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   insertFails: null as unknown,
   updateFails: null as unknown,
   revalidated: [] as string[],
+  redirected: [] as string[],
 }));
 
 vi.mock("@/lib/admin", () => ({ requireAdmin: async () => ({ id: "admin-1" }) }));
@@ -25,7 +26,16 @@ vi.mock("next/cache", () => ({
   revalidateTag: () => undefined,
   unstable_cache: (fn: unknown) => fn,
 }));
-vi.mock("next/navigation", () => ({ redirect: () => undefined }));
+// What next/navigation really does: redirect() THROWS a NEXT_REDIRECT error
+// that the server-action transport turns into the navigation.
+vi.mock("next/navigation", () => ({
+  redirect: (to: string) => {
+    h.redirected.push(to);
+    throw Object.assign(new Error("NEXT_REDIRECT"), {
+      digest: `NEXT_REDIRECT;push;${to};307;`,
+    });
+  },
+}));
 
 function select() {
   const result = h.selects.shift() ?? [];
@@ -47,10 +57,13 @@ vi.mock("@/db", () => ({
   db: {
     select,
     insert: () => ({
-      values: async (values: unknown) => {
-        if (h.insertFails) throw h.insertFails;
-        h.writes.push({ op: "insert", values });
-      },
+      values: (values: unknown) => ({
+        returning: async () => {
+          if (h.insertFails) throw h.insertFails;
+          h.writes.push({ op: "insert", values });
+          return [{ id: NEW_EPISODE }];
+        },
+      }),
     }),
     update: () => ({
       set: (values: unknown) => ({
@@ -73,8 +86,9 @@ vi.mock("drizzle-orm", () => ({
   sql: Object.assign(() => undefined, { raw: () => undefined }),
 }));
 
-import { createEpisode, updateEpisode } from "./actions";
+import { createEpisode, updateEpisode, updateEpisodeAccess } from "./actions";
 
+const NEW_EPISODE = "ep-new";
 const SEASON = "season-1";
 const SHOW = "show-1";
 const EPISODE = "ep-1";
@@ -108,15 +122,19 @@ beforeEach(() => {
   h.insertFails = null;
   h.updateFails = null;
   h.revalidated = [];
+  h.redirected = [];
 });
 
 describe("createEpisode — typed errors, never a masked throw", () => {
-  it("inserts and reports ok when the number is free", async () => {
+  it("inserts, then opens the NEW episode's page — where its video is uploaded", async () => {
     h.selects.push([{ id: SEASON }]);
 
-    const state = await createEpisode(SEASON, SHOW, IDLE, form(VALID_NEW));
+    // The redirect surfaces as the NEXT_REDIRECT throw next/navigation
+    // makes — that is the success path, not a failure.
+    await expect(
+      createEpisode(SEASON, SHOW, IDLE, form(VALID_NEW)),
+    ).rejects.toMatchObject({ digest: expect.stringContaining("NEXT_REDIRECT") });
 
-    expect(state).toEqual({ status: "ok" });
     expect(h.writes).toEqual([
       {
         op: "insert",
@@ -129,6 +147,27 @@ describe("createEpisode — typed errors, never a masked throw", () => {
       },
     ]);
     expect(h.revalidated).toContain(`/admin/shows/${SHOW}/seasons/${SEASON}`);
+    expect(h.redirected).toEqual([
+      `/admin/shows/${SHOW}/seasons/${SEASON}/episodes/${NEW_EPISODE}`,
+    ]);
+  });
+
+  it("stays on the season page for 'add another': ok, the list refreshed, no redirect", async () => {
+    h.selects.push([{ id: SEASON }]);
+
+    // Creating a run of episodes first and uploading afterwards must not
+    // cost a round-trip per episode.
+    const state = await createEpisode(
+      SEASON,
+      SHOW,
+      IDLE,
+      form({ ...VALID_NEW, after: "stay" }),
+    );
+
+    expect(state).toEqual({ status: "ok" });
+    expect(h.writes).toHaveLength(1);
+    expect(h.revalidated).toEqual([`/admin/shows/${SHOW}/seasons/${SEASON}`]);
+    expect(h.redirected).toEqual([]);
   });
 
   it("answers episode_number_taken when the season already holds that number", async () => {
@@ -138,9 +177,11 @@ describe("createEpisode — typed errors, never a masked throw", () => {
     const state = await createEpisode(SEASON, SHOW, IDLE, form(VALID_NEW));
 
     expect(state).toEqual({ status: "error", code: "episode_number_taken" });
-    // Nothing written, and no revalidation claiming a change happened.
+    // Nothing written, no revalidation claiming a change happened — and the
+    // admin stays on the form that holds the message.
     expect(h.writes).toEqual([]);
     expect(h.revalidated).toEqual([]);
+    expect(h.redirected).toEqual([]);
   });
 
   it("re-throws a database failure that is not a duplicate number", async () => {
@@ -171,6 +212,10 @@ describe("createEpisode — typed errors, never a masked throw", () => {
     ["zero", "0"],
     ["negative", "-3"],
     ["fractional", "2.5"],
+    // Past the form's ceiling, and past int4: Postgres used to answer the
+    // second with 22003, which reached the admin as the masked error page.
+    ["five-digit", "10000"],
+    ["too large for the column", "10000000000"],
   ])("answers episode_number_invalid for a %s number", async (_label, value) => {
     const state = await createEpisode(
       SEASON,
@@ -214,17 +259,36 @@ describe("updateEpisode — same contract on the edit form", () => {
     ]);
   });
 
-  it("drops a half-filled intro pair to null on both columns", async () => {
+  it.each([
+    ["a lone start", { introStartSeconds: "5" }],
+    ["a lone end", { introEndSeconds: "1:00" }],
+  ])(
+    "refuses %s instead of saving it as 'no markers'",
+    async (_label, markers: Record<string, string>) => {
+      // It used to answer ok and null both columns: the typed value was
+      // thrown away without a word (#512).
+      const state = await updateEpisode(
+        EPISODE,
+        SEASON,
+        SHOW,
+        IDLE,
+        form({ ...VALID_EDIT, ...markers }),
+      );
+
+      expect(state).toEqual({ status: "error", code: "intro_markers_invalid" });
+      expect(h.writes).toEqual([]);
+    },
+  );
+
+  it("saves both columns as null when both fields are left empty", async () => {
     h.selects.push([{ id: EPISODE }]);
 
-    // The skip-intro chip needs both markers; a lone start is not a
-    // partial setting, it is no setting.
     const state = await updateEpisode(
       EPISODE,
       SEASON,
       SHOW,
       IDLE,
-      form({ ...VALID_EDIT, introStartSeconds: "5" }),
+      form({ ...VALID_EDIT, introStartSeconds: "", introEndSeconds: " " }),
     );
 
     expect(state).toEqual({ status: "ok" });
@@ -234,18 +298,91 @@ describe("updateEpisode — same contract on the edit form", () => {
     });
   });
 
-  it("answers episode_number_invalid on the edit form too", async () => {
+  it("takes the markers as a clock and stores seconds", async () => {
+    h.selects.push([{ id: EPISODE }]);
+
     const state = await updateEpisode(
       EPISODE,
       SEASON,
       SHOW,
       IDLE,
-      form({ ...VALID_EDIT, number: "0" }),
+      form({ ...VALID_EDIT, introStartSeconds: "0:05", introEndSeconds: "1:30" }),
     );
 
-    expect(state).toEqual({ status: "error", code: "episode_number_invalid" });
-    expect(h.writes).toEqual([]);
+    expect(state).toEqual({ status: "ok" });
+    expect(h.writes[0]?.values).toMatchObject({
+      introStartSeconds: 5,
+      introEndSeconds: 90,
+    });
   });
+
+  describe("against the video's length", () => {
+    it.each([
+      ["past the end", "900"],
+      // The stored length is rounded, so the last second counts as past.
+      ["exactly at the end", "2:00"],
+    ])("refuses an end marker %s", async (_label, end) => {
+      h.selects.push([{ id: EPISODE, durationSeconds: 120 }]);
+
+      // "Skip intro" seeks to the end marker: 900 typed for 90 would skip
+      // the whole two-minute episode.
+      const state = await updateEpisode(
+        EPISODE,
+        SEASON,
+        SHOW,
+        IDLE,
+        form({ ...VALID_EDIT, introStartSeconds: "5", introEndSeconds: end }),
+      );
+
+      expect(state).toEqual({ status: "error", code: "intro_markers_invalid" });
+      expect(h.writes).toEqual([]);
+    });
+
+    it("keeps an end marker before the last second", async () => {
+      h.selects.push([{ id: EPISODE, durationSeconds: 120 }]);
+
+      const state = await updateEpisode(
+        EPISODE,
+        SEASON,
+        SHOW,
+        IDLE,
+        form({ ...VALID_EDIT, introStartSeconds: "5", introEndSeconds: "119" }),
+      );
+
+      expect(state).toEqual({ status: "ok" });
+      expect(h.writes[0]?.values).toMatchObject({ introEndSeconds: 119 });
+    });
+
+    it("does not check while the length is unknown — no video yet, or still processing", async () => {
+      h.selects.push([{ id: EPISODE, durationSeconds: null }]);
+
+      const state = await updateEpisode(
+        EPISODE,
+        SEASON,
+        SHOW,
+        IDLE,
+        form({ ...VALID_EDIT, introStartSeconds: "5", introEndSeconds: "900" }),
+      );
+
+      expect(state).toEqual({ status: "ok" });
+    });
+  });
+
+  it.each(["0", "10000000000"])(
+    "answers episode_number_invalid on the edit form too (%s)",
+    async (number) => {
+      const state = await updateEpisode(
+        EPISODE,
+        SEASON,
+        SHOW,
+        IDLE,
+        form({ ...VALID_EDIT, number }),
+      );
+
+      expect(state).toEqual({ status: "error", code: "episode_number_invalid" });
+      expect(h.writes).toEqual([]);
+    },
+  );
 
   it("re-throws a database failure that is not a duplicate number", async () => {
     h.selects.push([{ id: EPISODE }]);
@@ -279,6 +416,8 @@ describe("updateEpisode — same contract on the edit form", () => {
     ["equal markers", { introStartSeconds: "30", introEndSeconds: "30" }],
     ["negative start", { introStartSeconds: "-1", introEndSeconds: "10" }],
     ["fractional end", { introStartSeconds: "1", introEndSeconds: "10.5" }],
+    ["not a time", { introStartSeconds: "soon", introEndSeconds: "10" }],
+    ["a clock with 75 seconds", { introStartSeconds: "0:05", introEndSeconds: "1:75" }],
   ])(
     "answers intro_markers_invalid for %s",
     async (_label, markers: Record<string, string>) => {
@@ -313,6 +452,28 @@ describe("updateEpisode — same contract on the edit form", () => {
     });
   });
 
+  it("answers title_required for a whitespace-only title on the edit form", async () => {
+    const state = await updateEpisode(
+      EPISODE,
+      SEASON,
+      SHOW,
+      IDLE,
+      form({ ...VALID_EDIT, title: "  " }),
+    );
+
+    expect(state).toEqual({ status: "error", code: "title_required" });
+    expect(h.writes).toEqual([]);
+  });
+
+  it("still throws when the (episode, season, show) chain does not hold — a forged post", async () => {
+    h.selects.push([]);
+
+    await expect(
+      updateEpisode(EPISODE, SEASON, "other-show", IDLE, form(VALID_EDIT)),
+    ).rejects.toThrow("Episode not in this season/show");
+    expect(h.writes).toEqual([]);
+  });
+
   it("still throws for a forged access tier", async () => {
     await expect(
       updateEpisode(
@@ -323,5 +484,58 @@ describe("updateEpisode — same contract on the edit form", () => {
         form({ ...VALID_EDIT, access: "vip" }),
       ),
     ).rejects.toThrow("Invalid access tier");
+  });
+});
+
+describe("updateEpisodeAccess — the paywall setting from the season page's row", () => {
+  it("writes the tier and refreshes both pages that print it", async () => {
+    h.selects.push([{ id: EPISODE }]);
+
+    const result = await updateEpisodeAccess(EPISODE, SEASON, SHOW, "free");
+
+    expect(result).toEqual({ ok: true });
+    expect(h.writes).toEqual([{ op: "update", values: { access: "free" } }]);
+    expect(h.revalidated).toEqual([
+      `/admin/shows/${SHOW}/seasons/${SEASON}`,
+      `/admin/shows/${SHOW}/seasons/${SEASON}/episodes/${EPISODE}`,
+    ]);
+  });
+
+  it("answers ok:false when the write fails — never a throw, and never the driver's text", async () => {
+    h.selects.push([{ id: EPISODE }]);
+    // A throw here used to replace the whole season page with the masked
+    // error screen (#512). The driver's message quotes the statement — the
+    // log line carries the id and the error's class only.
+    h.updateFails = Object.assign(new Error('update "episodes" set "access" failed'), {
+      name: "PostgresError",
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const result = await updateEpisodeAccess(EPISODE, SEASON, SHOW, "member");
+
+    expect(result).toEqual({ ok: false });
+    expect(h.revalidated).toEqual([]);
+    expect(logged).toHaveBeenCalledWith("updateEpisodeAccess failed", {
+      episodeId: EPISODE,
+      error: "PostgresError",
+    });
+    expect(JSON.stringify(logged.mock.calls)).not.toContain("set \"access\"");
+    logged.mockRestore();
+  });
+
+  it("still throws for a tier outside the enum — a forged call", async () => {
+    await expect(
+      updateEpisodeAccess(EPISODE, SEASON, SHOW, "vip" as never),
+    ).rejects.toThrow("Invalid access tier");
+    expect(h.writes).toEqual([]);
+  });
+
+  it("still throws when the (episode, season, show) chain does not hold", async () => {
+    h.selects.push([]);
+
+    await expect(
+      updateEpisodeAccess(EPISODE, SEASON, "other-show", "free"),
+    ).rejects.toThrow("Episode not in this season/show");
+    expect(h.writes).toEqual([]);
   });
 });

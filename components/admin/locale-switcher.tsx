@@ -38,11 +38,13 @@ export function AdminLocaleSwitcher() {
           onClick={() => setLocale(opt)}
           aria-pressed={locale === opt}
           title={t.language[opt]}
+          // h-8: a 32px target (it was ~19px — a mis-tap on a phone flips
+          // the whole panel's language).
           className={cn(
-            "rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.06em] transition-colors",
+            "inline-flex h-8 min-w-9 items-center justify-center rounded-full px-2.5 text-[11px] font-bold uppercase tracking-[0.06em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70",
             locale === opt
-              ? "bg-white/15 text-white"
-              : "text-white/55 hover:text-white",
+              ? "bg-white/15 text-cream"
+              : "text-cream/65 hover:text-cream",
           )}
         >
           {opt}

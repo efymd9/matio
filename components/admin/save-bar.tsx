@@ -56,7 +56,9 @@ export function SaveBar({
   const t = useAdminT();
   const label = saveBarLabel({ pending, dirty, status });
   return (
-    <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-espresso-2/95 px-4 py-3 shadow-dialog backdrop-blur-xl sm:px-5">
+    // bottom: at least 1rem, more on a notched iPhone — viewport-fit=cover
+    // (app/layout.tsx) puts the page under the home indicator.
+    <div className="sticky bottom-[max(1rem,env(safe-area-inset-bottom))] z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-espresso-2/95 px-4 py-3 shadow-dialog backdrop-blur-xl sm:px-5">
       {/* aria-live, not role="alert": "saved" is news, not an emergency. The
           region stays mounted while empty so the next label is announced. */}
       <p

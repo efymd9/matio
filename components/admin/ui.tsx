@@ -77,9 +77,11 @@ export function AdminPageHeader({
             {crumbs.map((crumb, i) => (
               <li key={`${i}-${crumb.label}`} className="flex items-center gap-1.5">
                 {crumb.href ? (
+                  // -m/p pair: a 32px tap target on a phone without
+                  // moving the trail's text by a pixel.
                   <Link
                     href={crumb.href}
-                    className="rounded-sm transition-colors hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70"
+                    className="-mx-1 -my-1.5 rounded-md px-1 py-1.5 transition-colors hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70"
                   >
                     {crumb.label}
                   </Link>
@@ -256,7 +258,7 @@ export function Badge({
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.06em]",
+        "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.06em]",
         BADGE_TONES[tone],
         className,
       )}

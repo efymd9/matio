@@ -1,31 +1,24 @@
-import Link from "next/link";
-import { Icon } from "@/components/site/icon";
+import type { Metadata } from "next";
 import { EMPTY_SHOW_FORM, ShowForm } from "@/components/admin/show-form";
+import { AdminPageHeader } from "@/components/admin/ui";
 import { createShow } from "@/app/admin/actions";
 import { getAdminDict } from "@/lib/i18n/admin-server";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getAdminDict();
+  return { title: t.pageTitle.showNew };
+}
 
 export default async function NewShowPage() {
   const { t } = await getAdminDict();
   return (
-    <div className="mx-auto max-w-3xl space-y-7">
-      <div>
-        <Link
-          href="/admin"
-          className="inline-flex items-center gap-1.5 text-sm text-cream/50 transition-colors hover:text-cream"
-        >
-          <Icon name="back" size={14} />
-          {t.showNew.backToShows}
-        </Link>
-        <p className="mt-4 text-[11px] font-bold uppercase tracking-[0.18em] text-gold">
-          {t.showNew.eyebrow}
-        </p>
-        <h1 className="mt-1 text-3xl font-extrabold tracking-tight text-cream">
-          {t.showNew.heading}
-        </h1>
-        <p className="mt-1 text-sm text-cream/55">
-          {t.showNew.subheading}
-        </p>
-      </div>
+    <div className="mx-auto max-w-4xl space-y-6">
+      <AdminPageHeader
+        crumbs={[{ label: t.nav.shows, href: "/admin" }]}
+        crumbsLabel={t.adminUi.breadcrumbs}
+        title={t.showNew.heading}
+        subtitle={t.showNew.subheading}
+      />
 
       <ShowForm
         action={createShow}

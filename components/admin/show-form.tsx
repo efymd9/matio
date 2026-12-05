@@ -1,15 +1,22 @@
 "use client";
 
-import Link from "next/link";
-import { startTransition, useActionState, useState } from "react";
+import {
+  startTransition,
+  useActionState,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useAdminT } from "@/lib/i18n/admin-client";
 import { Icon } from "@/components/site/icon";
 import { FormErrorBanner } from "@/components/admin/form-error-banner";
 import { ImageUploadField } from "@/components/admin/image-upload-field";
-import { StatusSelect } from "@/components/admin/status-select";
 import { OrientationSelect } from "@/components/admin/orientation-select";
+import { SaveBar } from "@/components/admin/save-bar";
+import { StatusSelect } from "@/components/admin/status-select";
+import { Field, Panel } from "@/components/admin/ui";
+import { UnsavedGuard } from "@/components/admin/unsaved-guard";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { SLUG_PATTERN, slugify } from "@/lib/slug";
 import type { AdminFormState } from "@/app/admin/actions";
@@ -39,6 +46,29 @@ export const EMPTY_SHOW_FORM: ShowFormValues = {
   justReleased: false,
   popularNow: false,
 };
+
+/** Anchor ids of the form's panels — the show page's section nav links to
+ *  them, so they are exported instead of typed twice. */
+export const SHOW_FORM_SECTIONS = {
+  details: "details",
+  artwork: "artwork",
+  visibility: "visibility",
+} as const;
+
+/** Is the admin about to move a LIVE show to another address? Keyed on the
+ *  SAVED status and slug (`saved`), never on what the form currently shows:
+ *  "unpublish and rename" in one save breaks the same links. */
+export function renamesPublishedShow(
+  mode: "create" | "edit",
+  saved: Pick<ShowFormValues, "status" | "slug">,
+  slug: string,
+): boolean {
+  return (
+    mode === "edit" &&
+    saved.status === "published" &&
+    slug.trim() !== saved.slug
+  );
+}
 
 // Unified create/edit form. Shared by /admin/shows/new and the details
 // card on /admin/shows/[id] so the two surfaces can't drift. The server
@@ -74,6 +104,46 @@ export function ShowForm({
   // deliberate.
   const [slug, setSlug] = useState(defaultValues.slug);
   const [slugTouched, setSlugTouched] = useState(mode === "edit");
+  // The two selects keep their own value; the form only needs to know
+  // whether a pick CHANGED it — Base UI reports a re-pick of the current
+  // option too, and that must not read as an edit.
+  const [status, setStatus] = useState(defaultValues.status);
+  const [orientation, setOrientation] = useState(defaultValues.orientation);
+  // Artwork uploads in flight (poster and cover can run at once) and
+  // whether a save was just refused because of them.
+  const [uploads, setUploads] = useState(0);
+  const [uploadBlocked, setUploadBlocked] = useState(false);
+  const slugRef = useRef<HTMLInputElement>(null);
+
+  // What the server said about the LAST save, while it still describes the
+  // form: a new save in flight or a fresh keystroke retires it (the save
+  // bar follows the same rule).
+  const errorCode =
+    state.status === "error" && !pending && !dirty ? state.code : null;
+  const slugTaken = errorCode === "slug_taken";
+
+  // A taken address is the one server error that belongs to a field the
+  // admin can fix on the spot: bring it into view and put the cursor in it.
+  // (`state` is a fresh object per submission, so a repeated refusal
+  // re-focuses too.) No field is focused for a publish-guard error — it
+  // runs on EVERY save of a published show, and pointing at "Status" would
+  // nudge the admin to unpublish a live show to save a title.
+  useEffect(() => {
+    if (state.status !== "error" || state.code !== "slug_taken") return;
+    const el = slugRef.current;
+    if (!el) return;
+    el.scrollIntoView?.({ block: "center" });
+    el.focus({ preventScroll: true });
+  }, [state]);
+
+  // Unsaved work: edits, an error return (dirty was cleared at submit, yet
+  // nothing was saved), or an upload still running.
+  const unsavedWork = dirty || uploads > 0 || state.status === "error";
+
+  const onUploadingChange = (uploading: boolean) => {
+    setUploads((n) => Math.max(0, n + (uploading ? 1 : -1)));
+    if (uploading) setUploadBlocked(false);
+  };
 
   return (
     <form
@@ -87,16 +157,28 @@ export function ShowForm({
       // pattern) still runs before the submit event fires.
       onSubmit={(e) => {
         e.preventDefault();
+        // An upload still running: saving now would store the OLD artwork
+        // (or, on a new show, none) and leave the file being uploaded
+        // attached to nothing. Say so and wait.
+        if (uploads > 0) {
+          setUploadBlocked(true);
+          return;
+        }
         const formData = new FormData(e.currentTarget);
         startTransition(() => formAction(formData));
+        // Cleared at submit, not on the "ok" answer: an edit typed while
+        // the save is in flight is not part of it and must stay "unsaved".
         setDirty(false);
       }}
       onInput={() => setDirty(true)}
-      className="space-y-5 pb-28"
+      className="space-y-5"
     >
+      <UnsavedGuard active={unsavedWork} />
       <Panel
+        id={SHOW_FORM_SECTIONS.details}
         kicker={t.showForm.identityKicker}
         title={t.showForm.identityTitle}
+        bodyClassName="space-y-5"
       >
         <div className="grid gap-5 sm:grid-cols-[1fr_auto]">
           <Field label={t.showForm.titleLabel} htmlFor="title" required>
@@ -120,8 +202,10 @@ export function ShowForm({
             htmlFor="slug"
             required
             hint={t.showForm.slugHint}
+            error={slugTaken ? t.formErrors.showSlugTaken : undefined}
           >
             <Input
+              ref={slugRef}
               id="slug"
               name="slug"
               value={slug}
@@ -135,10 +219,19 @@ export function ShowForm({
               pattern={SLUG_PATTERN}
               title={t.showForm.slugHint}
               placeholder={t.showForm.slugPlaceholder}
-              className="font-mono sm:w-64"
+              aria-invalid={slugTaken || undefined}
+              className="font-mono sm:w-72"
             />
           </Field>
         </div>
+        {renamesPublishedShow(mode, defaultValues, slug) ? (
+          <p
+            role="alert"
+            className="rounded-lg border border-admin-amber/35 bg-admin-amber/[0.08] px-3 py-2 text-sm text-admin-amber"
+          >
+            {t.showForm.slugChangeWarning(defaultValues.slug)}
+          </p>
+        ) : null}
         <Field label={t.showForm.descriptionLabel} htmlFor="description">
           <Textarea
             id="description"
@@ -163,11 +256,12 @@ export function ShowForm({
       </Panel>
 
       <Panel
+        id={SHOW_FORM_SECTIONS.artwork}
         kicker={t.showForm.artworkKicker}
         title={t.showForm.artworkTitle}
         hint={t.showForm.artworkHint}
       >
-        <div className="grid gap-6 sm:grid-cols-2">
+        <div className="grid gap-6 sm:grid-cols-[minmax(0,200px)_minmax(0,1fr)]">
           <ImageUploadField
             label={t.showForm.posterLabel}
             name="posterImageUrl"
@@ -176,6 +270,7 @@ export function ShowForm({
               setPoster(v);
               setDirty(true);
             }}
+            onUploadingChange={onUploadingChange}
             ratio="poster"
             hint={t.showForm.posterHint}
           />
@@ -187,6 +282,7 @@ export function ShowForm({
               setHero(v);
               setDirty(true);
             }}
+            onUploadingChange={onUploadingChange}
             ratio="hero"
             hint={t.showForm.heroHint}
           />
@@ -194,109 +290,107 @@ export function ShowForm({
       </Panel>
 
       <Panel
+        id={SHOW_FORM_SECTIONS.visibility}
         kicker={t.showForm.visibilityKicker}
         title={t.showForm.visibilityTitle}
+        bodyClassName="space-y-5"
       >
-        <div className="space-y-5">
-          <Field label={t.showForm.statusLabel} hint={t.showForm.statusHint}>
-            <StatusSelect name="status" defaultValue={defaultValues.status} />
+        <div className="grid gap-5 sm:grid-cols-2">
+          <Field
+            label={t.showForm.statusLabel}
+            htmlFor="status"
+            hint={t.showForm.statusHint}
+          >
+            <StatusSelect
+              id="status"
+              name="status"
+              defaultValue={defaultValues.status}
+              // A select fires no `input` event, so the form's onInput
+              // never hears it: without this, switching draft → published
+              // left the bar saying nothing was changed.
+              onValueChange={(next) => {
+                if (next === status) return;
+                setStatus(next);
+                setDirty(true);
+              }}
+            />
           </Field>
 
           <Field
             label={t.showForm.orientationLabel}
+            htmlFor="orientation"
             hint={t.showForm.orientationHint}
           >
             <OrientationSelect
+              id="orientation"
               name="orientation"
               defaultValue={defaultValues.orientation}
+              onValueChange={(next) => {
+                if (next === orientation) return;
+                setOrientation(next);
+                setDirty(true);
+              }}
             />
           </Field>
-
-          <div className="rounded-xl border border-white/[0.07] bg-black/20 p-4">
-            <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-cream/55">
-              {t.showForm.homepageRowsLabel}
-            </p>
-            <p className="mt-1 text-xs text-cream/45">
-              {t.showForm.homepageRowsHint}
-            </p>
-            <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
-              <CheckCard
-                name="justReleased"
-                label={t.showForm.justReleasedLabel}
-                defaultChecked={defaultValues.justReleased}
-              />
-              <CheckCard
-                name="popularNow"
-                label={t.showForm.popularNowLabel}
-                defaultChecked={defaultValues.popularNow}
-              />
-            </div>
-          </div>
         </div>
+
+        <fieldset className="min-w-0 rounded-xl border border-white/[0.08] bg-black/20 p-4">
+          <legend className="px-1 text-[11px] font-bold uppercase tracking-[0.14em] text-cream/70">
+            {t.showForm.homepageRowsLabel}
+          </legend>
+          <p className="text-xs text-cream/60">{t.showForm.homepageRowsHint}</p>
+          <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
+            <CheckCard
+              name="justReleased"
+              label={t.showForm.justReleasedLabel}
+              defaultChecked={defaultValues.justReleased}
+            />
+            <CheckCard
+              name="popularNow"
+              label={t.showForm.popularNowLabel}
+              defaultChecked={defaultValues.popularNow}
+            />
+          </div>
+        </fieldset>
       </Panel>
 
-      <FormErrorBanner state={state} />
-
-      <SaveBar
-        dirty={dirty}
-        error={state.status === "error"}
-        pending={pending}
-        mode={mode}
-        cancelHref={cancelHref}
-      />
-    </form>
-  );
-}
-
-function Panel({
-  kicker,
-  title,
-  hint,
-  children,
-}: {
-  kicker: string;
-  title: string;
-  hint?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <section className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 sm:p-6">
-      <div className="mb-5">
-        <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-gold">
-          {kicker}
-        </p>
-        <h2 className="mt-1 text-base font-bold tracking-tight text-cream">
-          {title}
-        </h2>
-        {hint ? <p className="mt-1 text-xs text-cream/45">{hint}</p> : null}
+      {/* The save bar and whatever stands in the way of a save, pinned
+          together at the bottom of the viewport: the error used to render
+          in the page flow under the last panel, off-screen for an admin who
+          pressed Save from the top of the form. The wrapper is the sticky
+          box (SaveBar's own `sticky` is inert inside a parent of exactly
+          its height); its opaque backing keeps the message legible over
+          the fields scrolling beneath. */}
+      <div className="sticky bottom-[max(1rem,env(safe-area-inset-bottom))] z-20 space-y-2">
+        {uploadBlocked && uploads > 0 ? (
+          <div className="rounded-lg bg-espresso-2/95 shadow-dialog backdrop-blur-xl">
+            <p
+              role="alert"
+              className="rounded-lg border border-admin-amber/35 bg-admin-amber/[0.08] px-3 py-2 text-sm text-admin-amber"
+            >
+              {t.showForm.uploadInProgress}
+            </p>
+          </div>
+        ) : null}
+        {/* A taken address is said at the field itself (focused and
+            scrolled into view above); everything else is said here. */}
+        {errorCode && !slugTaken && state.status === "error" ? (
+          <div className="rounded-lg bg-espresso-2/95 shadow-dialog backdrop-blur-xl">
+            <FormErrorBanner state={state} />
+          </div>
+        ) : null}
+        <SaveBar
+          dirty={dirty}
+          status={state.status}
+          pending={pending}
+          submitLabel={
+            mode === "create" ? t.showForm.createShow : t.showForm.saveChanges
+          }
+          icon={mode === "create" ? "plus" : "check"}
+          cancelHref={cancelHref}
+        />
       </div>
-      <div className="space-y-5">{children}</div>
-    </section>
-  );
-}
-
-function Field({
-  label,
-  htmlFor,
-  required,
-  hint,
-  children,
-}: {
-  label: string;
-  htmlFor?: string;
-  required?: boolean;
-  hint?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="space-y-1.5">
-      <Label htmlFor={htmlFor} className="text-cream/80">
-        {label}
-        {required ? <span className="ml-0.5 text-rust">*</span> : null}
-      </Label>
-      {children}
-      {hint ? <p className="text-[11px] text-cream/40">{hint}</p> : null}
-    </div>
+    </form>
   );
 }
 
@@ -323,105 +417,15 @@ function CheckCard({
         defaultChecked={defaultChecked}
         className="peer sr-only"
       />
-      <div className="flex items-center gap-2.5 rounded-lg border border-white/10 bg-white/[0.03] px-3.5 py-3 pr-9 transition-colors hover:border-white/20 hover:bg-white/[0.06] peer-checked:border-gold/60 peer-checked:bg-gold/[0.08] peer-focus-visible:ring-2 peer-focus-visible:ring-gold/60">
+      <div className="flex items-center gap-2.5 rounded-lg border border-white/10 bg-white/[0.03] px-3.5 py-3 pr-9 transition-colors hover:border-white/20 hover:bg-white/[0.06] peer-checked:border-gold/60 peer-checked:bg-gold/[0.08] peer-focus-visible:ring-2 peer-focus-visible:ring-gold/70">
         <span className="text-sm font-medium text-cream/85">{label}</span>
       </div>
       <span
         aria-hidden
-        className="pointer-events-none absolute right-3 top-1/2 flex size-5 -translate-y-1/2 scale-50 items-center justify-center rounded-full bg-gold opacity-0 transition-all duration-150 peer-checked:scale-100 peer-checked:opacity-100"
+        className="pointer-events-none absolute right-3 top-1/2 flex size-5 -translate-y-1/2 scale-50 items-center justify-center rounded-full bg-gold text-gold-deep opacity-0 transition-all duration-150 peer-checked:scale-100 peer-checked:opacity-100"
       >
-        <Icon name="check" size={12} color="#241205" />
+        <Icon name="check" size={12} />
       </span>
     </label>
-  );
-}
-
-function SaveBar({
-  dirty,
-  error,
-  pending,
-  mode,
-  cancelHref,
-}: {
-  dirty: boolean;
-  error: boolean;
-  pending: boolean;
-  mode: "create" | "edit";
-  cancelHref?: string;
-}) {
-  const t = useAdminT();
-  // Priority: editing again ("unsaved") beats a stale error label.
-  const statusLabel = dirty
-    ? t.showForm.unsavedChanges
-    : error
-      ? t.formErrors.notSaved
-      : t.showForm.allChangesSaved;
-  return (
-    <div className="sticky bottom-4 z-20 flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-espresso-2/90 px-4 py-3 shadow-[0_12px_40px_rgba(0,0,0,0.55)] backdrop-blur-xl sm:px-5">
-      <span className="flex items-center gap-2 text-xs text-cream/50">
-        <span
-          className={`inline-block size-1.5 rounded-full ${
-            dirty ? "bg-gold" : error ? "bg-rust" : "bg-white/25"
-          }`}
-        />
-        {statusLabel}
-      </span>
-      <div className="flex items-center gap-2">
-        {cancelHref ? (
-          <Link
-            href={cancelHref}
-            className="inline-flex h-10 items-center rounded-md border border-white/15 px-4 text-sm font-semibold text-cream/80 transition-colors hover:bg-white/[0.06] hover:text-cream"
-          >
-            {t.showForm.cancel}
-          </Link>
-        ) : null}
-        <SaveButton mode={mode} pending={pending} />
-      </div>
-    </div>
-  );
-}
-
-// pending comes from useActionState's isPending — useFormStatus can't see
-// the manual dispatch (there is no <form action>), it would always be false.
-function SaveButton({
-  mode,
-  pending,
-}: {
-  mode: "create" | "edit";
-  pending: boolean;
-}) {
-  const t = useAdminT();
-  return (
-    <button
-      type="submit"
-      disabled={pending}
-      aria-busy={pending}
-      className="inline-flex h-10 items-center justify-center gap-2 rounded-full bg-gold-cta px-5 text-sm font-bold text-gold-deep shadow-[0_16px_40px_-14px_rgba(230,179,102,0.5)] transition-[transform,filter] duration-150 hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70 focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-[0.98] disabled:cursor-wait disabled:opacity-80"
-    >
-      {pending ? (
-        <>
-          <Spinner />
-          <span>{t.showForm.saving}</span>
-        </>
-      ) : (
-        <>
-          <Icon name={mode === "create" ? "plus" : "check"} size={15} color="#241205" />
-          <span>
-            {mode === "create"
-              ? t.showForm.createShow
-              : t.showForm.saveChanges}
-          </span>
-        </>
-      )}
-    </button>
-  );
-}
-
-function Spinner() {
-  return (
-    <svg className="size-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden>
-      <circle cx="12" cy="12" r="10" stroke="currentColor" strokeOpacity="0.25" strokeWidth="3" />
-      <path d="M22 12a10 10 0 0 0-10-10" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
-    </svg>
   );
 }

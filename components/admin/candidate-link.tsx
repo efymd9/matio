@@ -11,7 +11,7 @@ export function CandidateLink({ value }: { value: string }) {
       href={value}
       target="_blank"
       rel="noopener noreferrer nofollow ugc"
-      className="break-all font-mono text-xs text-gold underline underline-offset-2"
+      className="break-all rounded-sm font-mono text-xs text-gold underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70"
     >
       {value}
     </a>

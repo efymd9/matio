@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import type { Metadata } from "next";
 import Link from "next/link";
 import {
   loadContentTable,
@@ -17,12 +18,29 @@ import {
   type SpecFilters,
 } from "@/lib/admin-analytics-v2";
 import {
+  BLOCK_FILTER_SCOPE,
+  describeFilterScope,
   SOURCE_BUCKETS,
-  SOURCE_BUCKET_LABELS,
+  sourceBucketLabel,
+  type BlockKey,
 } from "@/lib/analytics-spec-shared";
+import {
+  countryNameResolver,
+  curveSummary,
+  formatPercentValue,
+  formatShortDay,
+  pulseSummary,
+  rateCell,
+  SMALL_SAMPLE_MIN,
+  specFiltersNarrowed,
+  trailingDays,
+  type RateCell,
+} from "@/lib/admin-analytics-rules";
+import { formatAdminDate, formatAdminNumber } from "@/lib/admin-format";
 import { paymentsEnabled } from "@/lib/free-mode";
 import { resolveAnalyticsView } from "@/lib/admin-analytics-view";
 import { getAdminDict } from "@/lib/i18n/admin-server";
+import type { AdminDict, AdminLocale } from "@/lib/i18n/admin-dictionaries";
 import { FunnelChart, KpiTile } from "@/components/admin/charts";
 import {
   DurationCompletionPlot,
@@ -30,32 +48,41 @@ import {
   RetentionCurveChart,
 } from "@/components/admin/spec-charts";
 import { AnalyticsTabs } from "@/components/admin/analytics-tabs";
-import { SpecAnalyticsFilters } from "@/components/admin/spec-filters";
+import {
+  SpecAnalyticsFilters,
+  SpecFiltersProvider,
+  SpecPendingRegion,
+  SpecWindowToggle,
+} from "@/components/admin/spec-filters";
+import BlockErrorBoundary from "@/components/admin/block-error-boundary";
 import { WorldMap } from "@/components/admin/world-map";
+import { AdminPageHeader, adminButton, EmptyState, Panel } from "@/components/admin/ui";
 import { WORLD_TILE_GRID } from "@/lib/world-map-grid";
 import { LegacyDashboard } from "./legacy-dashboard";
 
 type SearchParams = Record<string, string | string[] | undefined>;
+type SpecDict = AdminDict["analyticsSpec"];
 
 export const dynamic = "force-dynamic";
 
-const COUNTRY_NAMES: Record<string, string> = Object.fromEntries(
-  Object.entries(WORLD_TILE_GRID).map(([iso, t]) => [iso, t.name]),
+// Static label only — no DB read for a tab title.
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getAdminDict();
+  return { title: t.pageTitle.analytics };
+}
+
+// English names from the tile grid — the fallback when Intl does not know a
+// code. The displayed names come from Intl.DisplayNames in the admin locale.
+const GRID_NAMES: Record<string, string> = Object.fromEntries(
+  Object.entries(WORLD_TILE_GRID).map(([iso, tile]) => [iso, tile.name]),
 );
 
-function countryName(iso: string | null | undefined, unknownLabel: string) {
-  if (!iso) return unknownLabel;
-  return COUNTRY_NAMES[iso] ?? iso;
-}
-
-function fmtPctOrDash(v: number | null, dash: string): string {
-  return v == null ? dash : `${v < 10 ? v.toFixed(1) : Math.round(v)}%`;
-}
-
-function fmtMmSs(totalSeconds: number): string {
-  const m = Math.floor(totalSeconds / 60);
-  const s = Math.floor(totalSeconds % 60);
-  return `${m}:${String(s).padStart(2, "0")}`;
+function countryLabel(
+  iso: string | null | undefined,
+  name: (iso: string) => string,
+  unknownLabel: string,
+): string {
+  return iso ? name(iso) : unknownLabel;
 }
 
 // Serialize the current filter state back into a query string, with a
@@ -78,180 +105,318 @@ function qs(f: SpecFilters, patch: Record<string, string | null>): string {
   return s ? `?${s}` : "?";
 }
 
+function scopeLine(block: BlockKey, ts: SpecDict): string {
+  return describeFilterScope(BLOCK_FILTER_SCOPE[block], {
+    period: ts.scopePeriod,
+    source: ts.scopeSource,
+    country: ts.scopeCountry,
+    applies: ts.scopeApplies,
+    ignores: ts.scopeIgnores,
+  });
+}
+
 export default async function AnalyticsPage({
   searchParams,
 }: {
   searchParams: Promise<SearchParams>;
 }) {
+  const sp = await searchParams;
   // The retention dashboard below is THE dashboard in both modes; the
   // pre-2026-07-18 legacy page (MRR, subscription mix, paid funnels) stays
   // reachable in paid mode via ?view=legacy — see lib/admin-analytics-view.
-  if (resolveAnalyticsView(paymentsEnabled(), (await searchParams).view) === "legacy") {
+  if (resolveAnalyticsView(paymentsEnabled(), sp.view) === "legacy") {
     return <LegacyDashboard searchParams={searchParams} />;
   }
 
-  const { t } = await getAdminDict();
+  // The country list only feeds the filter dropdown: a failure there must
+  // not take the page down (it used to, being awaited outside every block).
+  // Started first so it runs alongside the dictionary read.
+  const countriesPromise = loadCountryOptions().catch(() => [] as string[]);
+  const { t, locale } = await getAdminDict();
   const ts = t.analyticsSpec;
-  const sp = await searchParams;
   const f = parseSpecFilters(sp, new Date());
-  const countries = await loadCountryOptions();
+  const countries = await countriesPromise;
+  const countryName = countryNameResolver(locale, GRID_NAMES);
+  const countryNames = Object.fromEntries(countries.map((c) => [c, countryName(c)]));
+  const sourceWords = { direct: ts.sourceDirect, other: ts.sourceOther };
+
+  const selection = [
+    ts.selectionSummary(formatAdminDate(f.from, locale), formatAdminDate(f.to, locale)),
+    f.source !== "all" ? sourceBucketLabel(f.source, sourceWords) : null,
+    f.country !== "all" ? countryName(f.country) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-gold">
-            {ts.eyebrow}
-          </p>
-          <h1 className="mt-1 text-3xl font-extrabold tracking-tight text-cream">
-            {ts.heading}
-          </h1>
-          <p className="mt-1 text-sm text-cream/55">
-            {`${f.from.toISOString().slice(0, 10)} → ${f.to.toISOString().slice(0, 10)}`}
-            {f.source !== "all" ? ` · ${f.source}` : ""}
-            {f.country !== "all"
-              ? ` · ${countryName(f.country, ts.geoUnknown)}`
-              : ""}
-          </p>
-        </div>
-        <p className="max-w-xs text-right text-[11px] leading-snug text-cream/40">
-          {ts.ledgerNote}
-        </p>
-      </div>
+      <AdminPageHeader
+        kicker={ts.eyebrow}
+        title={ts.heading}
+        subtitle={
+          <>
+            <p className="text-cream/80">{selection}</p>
+            <p className="mt-1 text-xs text-cream/60">{ts.ledgerNote}</p>
+          </>
+        }
+      />
 
       <AnalyticsTabs active="overview" />
 
-      <SpecAnalyticsFilters
-        filters={f}
-        countries={countries}
-        countryNames={COUNTRY_NAMES}
-      />
+      <SpecFiltersProvider>
+        <div className="space-y-6">
+          <SpecAnalyticsFilters
+            filters={f}
+            countries={countries}
+            countryNames={countryNames}
+          />
 
-      <Suspense fallback={<RowSkeleton n={4} />}>
-        <KpiRow f={f} />
-      </Suspense>
+          <SpecPendingRegion>
+            <Block title={ts.kpiRowTitle} ts={ts}>
+              <Suspense fallback={<RowSkeleton n={4} />}>
+                <KpiRow f={f} />
+              </Suspense>
+            </Block>
 
-      <Suspense fallback={<SectionSkeleton title={ts.sectionPulse} />}>
-        <PulseSection f={f} />
-      </Suspense>
+            <Block title={ts.sectionPulse} ts={ts}>
+              <Suspense fallback={<SectionSkeleton title={ts.sectionPulse} />}>
+                <PulseSection f={f} />
+              </Suspense>
+            </Block>
 
-      <Suspense fallback={<SectionSkeleton title={ts.sectionFunnel} />}>
-        <FunnelSection f={f} />
-      </Suspense>
+            <Block title={ts.sectionFunnel} ts={ts}>
+              <Suspense fallback={<SectionSkeleton title={ts.sectionFunnel} />}>
+                <FunnelSection f={f} />
+              </Suspense>
+            </Block>
 
-      <Suspense fallback={<SectionSkeleton title={ts.sectionGeo} />}>
-        <GeoSection f={f} />
-      </Suspense>
+            <Block title={ts.sectionGeo} ts={ts}>
+              <Suspense fallback={<SectionSkeleton title={ts.sectionGeo} />}>
+                <GeoSection f={f} />
+              </Suspense>
+            </Block>
 
-      <Suspense fallback={<SectionSkeleton title={ts.sectionMatrix} />}>
-        <MatrixSection f={f} />
-      </Suspense>
+            <Block title={ts.sectionMatrix} ts={ts}>
+              <Suspense fallback={<SectionSkeleton title={ts.sectionMatrix} />}>
+                <MatrixSection f={f} />
+              </Suspense>
+            </Block>
 
-      <Suspense fallback={<SectionSkeleton title={ts.sectionContent} />}>
-        <ContentSection f={f} />
-      </Suspense>
+            <Block title={ts.sectionContent} ts={ts}>
+              <Suspense fallback={<SectionSkeleton title={ts.sectionContent} />}>
+                <ContentSection f={f} />
+              </Suspense>
+            </Block>
 
-      <Suspense fallback={<SectionSkeleton title={ts.sectionRelease} />}>
-        <ReleaseSection f={f} />
-      </Suspense>
+            <Block title={ts.sectionRelease} ts={ts}>
+              <Suspense fallback={<SectionSkeleton title={ts.sectionRelease} />}>
+                <ReleaseSection f={f} />
+              </Suspense>
+            </Block>
+          </SpecPendingRegion>
+        </div>
+      </SpecFiltersProvider>
     </div>
+  );
+}
+
+// One block = its own error boundary around its own Suspense island: a
+// failing loader shows a small retry card in place of THAT block only.
+function Block({
+  title,
+  ts,
+  children,
+}: {
+  title: string;
+  ts: SpecDict;
+  children: React.ReactNode;
+}) {
+  return (
+    <BlockErrorBoundary
+      title={title}
+      message={ts.blockError}
+      retryLabel={ts.blockRetry}
+    >
+      {children}
+    </BlockErrorBoundary>
+  );
+}
+
+// ---- Presentation helpers --------------------------------------------------
+
+function pct(v: number | null, locale: AdminLocale, ts: SpecDict): string {
+  return formatPercentValue(v, locale) ?? ts.na;
+}
+
+/** A rate that knows its sample size: "—" with nothing to divide by, the
+ *  raw fraction under SMALL_SAMPLE_MIN, the percentage above it. */
+function RateText({
+  cell,
+  locale,
+  ts,
+}: {
+  cell: RateCell;
+  locale: AdminLocale;
+  ts: SpecDict;
+}) {
+  if (cell.kind === "none") return <>{ts.na}</>;
+  if (cell.kind === "small") {
+    const title = ts.smallSampleTitle(cell.part, cell.whole);
+    return (
+      <span className="text-cream/55" title={title}>
+        <span aria-hidden>{`${cell.part}/${cell.whole}`}</span>
+        <span className="sr-only">{title}</span>
+      </span>
+    );
+  }
+  return <>{pct(cell.percent, locale, ts)}</>;
+}
+
+/** "No data for the selected period and filters" — with a reset offer when
+ *  a source/country filter may be the reason. */
+function NoData({ f, ts }: { f: SpecFilters; ts: SpecDict }) {
+  return (
+    <EmptyState
+      title={ts.freshNote}
+      action={
+        specFiltersNarrowed(f) ? (
+          <Link
+            href="/admin/analytics"
+            className={adminButton({ variant: "secondary", size: "sm" })}
+          >
+            {ts.resetFilters}
+          </Link>
+        ) : undefined
+      }
+    />
   );
 }
 
 // ---- Block 1: KPI row ------------------------------------------------------
 
 async function KpiRow({ f }: { f: SpecFilters }) {
-  const { t } = await getAdminDict();
+  const { t, locale } = await getAdminDict();
   const ts = t.analyticsSpec;
   const k = await loadSpecKpis(f);
   return (
-    <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-      <KpiTile
-        label={ts.kpiVisits}
-        value={k.visits.current.toLocaleString()}
-        current={k.visits.current}
-        prev={k.visits.previous}
-      />
-      <KpiTile
-        label={ts.kpiRegistrations}
-        value={k.registrations.current.toLocaleString()}
-        current={k.registrations.current}
-        prev={k.registrations.previous}
-        sub={
-          k.registrations.conversion != null
-            ? ts.kpiConversion(fmtPctOrDash(k.registrations.conversion, ts.na))
-            : undefined
-        }
-      />
-      <KpiTile
-        label={ts.kpiNorthStar}
-        value={fmtPctOrDash(k.northStar.current, ts.na)}
-        current={k.northStar.current ?? 0}
-        prev={k.northStar.previous ?? 0}
-        sub={ts.kpiNorthStarSub(k.northStar.deepWatchers, k.northStar.newUsers)}
-      />
-      <KpiTile
-        label={ts.kpiReleaseRetention}
-        value={fmtPctOrDash(k.releaseRetention.current, ts.na)}
-        current={k.releaseRetention.current ?? 0}
-        prev={k.releaseRetention.previous ?? 0}
-        sub={ts.kpiReleaseRetentionSub(
-          k.releaseRetention.returned,
-          k.releaseRetention.finishers,
-        )}
-      />
-    </div>
+    <section aria-label={ts.kpiRowTitle} className="space-y-2">
+      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+        <KpiTile
+          label={ts.kpiVisits}
+          value={formatAdminNumber(k.visits.current, locale)}
+          current={k.visits.current}
+          prev={k.visits.previous}
+          hint={ts.kpiVisitsHint}
+        />
+        <KpiTile
+          label={ts.kpiRegistrations}
+          value={formatAdminNumber(k.registrations.current, locale)}
+          current={k.registrations.current}
+          prev={k.registrations.previous}
+          sub={
+            k.registrations.conversion != null
+              ? ts.kpiConversion(pct(k.registrations.conversion, locale, ts))
+              : undefined
+          }
+          hint={ts.kpiRegistrationsHint}
+        />
+        <KpiTile
+          label={ts.kpiNorthStar}
+          value={pct(k.northStar.current, locale, ts)}
+          current={k.northStar.current}
+          prev={k.northStar.previous}
+          deltaKind="rate"
+          sub={ts.kpiNorthStarSub(k.northStar.deepWatchers, k.northStar.newUsers)}
+          hint={ts.kpiNorthStarHint}
+        />
+        <KpiTile
+          label={ts.kpiReleaseRetention}
+          value={pct(k.releaseRetention.current, locale, ts)}
+          current={k.releaseRetention.current}
+          prev={k.releaseRetention.previous}
+          deltaKind="rate"
+          sub={ts.kpiReleaseRetentionSub(
+            k.releaseRetention.returned,
+            k.releaseRetention.finishers,
+          )}
+          hint={ts.kpiReleaseRetentionHint}
+        />
+      </div>
+      <p className="text-xs text-cream/55">{scopeLine("kpis", ts)}</p>
+    </section>
   );
 }
 
-// ---- Block 2: pulse --------------------------------------------------------
+// ---- Block 2: active audience ----------------------------------------------
 
 async function PulseSection({ f }: { f: SpecFilters }) {
-  const { t } = await getAdminDict();
+  const { t, locale } = await getAdminDict();
   const ts = t.analyticsSpec;
   const pulse = await loadPulse(f);
   const net = pulse.netWeek.new - pulse.netWeek.lost;
   const hasData = pulse.points.some(
     (p) => p.wau > 0 || p.newUsers > 0 || p.lost > 0,
   );
+  const sum = pulseSummary(pulse.points);
+  const day = (d: string | null) => (d ? formatShortDay(d, locale) : ts.na);
   return (
-    <Section title={ts.sectionPulse} hint={ts.pulseHint(pulse.windowDays)}>
-      <div className="mb-3 flex items-baseline gap-3">
-        <p className="text-2xl font-extrabold tracking-tight text-cream">
-          {net > 0 ? `+${net}` : net}
-        </p>
-        <p className="text-sm text-cream/55">
-          {ts.pulseNetWeek(pulse.netWeek.new, pulse.netWeek.lost)}
-        </p>
-      </div>
+    <Section
+      title={ts.sectionPulse}
+      hint={ts.pulseHint(pulse.windowDays)}
+      scope={scopeLine("pulse", ts)}
+      right={<SpecWindowToggle days={f.window} />}
+    >
       {hasData ? (
-        <PulseChart
-          data={pulse}
-          labels={{
-            wau: ts.pulseWau(pulse.windowDays),
-            newUsers: ts.pulseNew,
-            returning: ts.pulseReturning,
-            lost: ts.pulseLost,
-            release: ts.pulseRelease,
-          }}
-        />
+        <>
+          <div className="mb-3 flex items-baseline gap-3">
+            <p className="text-2xl font-extrabold tracking-tight text-cream">
+              {net > 0 ? `+${net}` : net}
+            </p>
+            <p className="text-sm text-cream/65">
+              {ts.pulseNetWeek(
+                pulse.netWeek.new,
+                pulse.netWeek.lost,
+                trailingDays(pulse.points.length),
+              )}
+            </p>
+          </div>
+          <PulseChart
+            data={pulse}
+            formatDay={(d) => formatShortDay(d, locale)}
+            labels={{
+              wau: ts.pulseWau(pulse.windowDays),
+              newUsers: ts.pulseNew,
+              returning: ts.pulseReturning,
+              lost: ts.pulseLost,
+              release: ts.pulseRelease,
+              summary: ts.pulseAria(
+                day(sum.firstDay),
+                day(sum.lastDay),
+                sum.peakWau,
+                day(sum.peakDay),
+                sum.newTotal,
+                sum.lostTotal,
+              ),
+            }}
+          />
+        </>
       ) : (
-        <p className="py-8 text-center text-sm text-cream/55">{ts.freshNote}</p>
+        <NoData f={f} ts={ts} />
       )}
     </Section>
   );
 }
 
-// ---- Block 3: full funnel --------------------------------------------------
+// ---- Block 3: funnel -------------------------------------------------------
 
 async function FunnelSection({ f }: { f: SpecFilters }) {
   const { t } = await getAdminDict();
   const ts = t.analyticsSpec;
   const fu = await loadSpecFunnel(f);
   return (
-    <Section title={ts.sectionFunnel} hint={ts.funnelHint}>
+    <Section title={ts.sectionFunnel} hint={ts.funnelHint} scope={scopeLine("funnel", ts)}>
       {fu.cohort === 0 ? (
-        <p className="py-8 text-center text-sm text-cream/55">{ts.freshNote}</p>
+        <NoData f={f} ts={ts} />
       ) : (
         <FunnelChart
           steps={[
@@ -278,61 +443,86 @@ async function FunnelSection({ f }: { f: SpecFilters }) {
 // ---- Block 4: geo ----------------------------------------------------------
 
 async function GeoSection({ f }: { f: SpecFilters }) {
-  const { t } = await getAdminDict();
+  const { t, locale } = await getAdminDict();
   const ts = t.analyticsSpec;
   const geo = await loadSpecGeo(f);
+  const name = countryNameResolver(locale, GRID_NAMES);
   const rows = geo.rows.filter((r) => r.visits > 0 || r.registrations > 0);
+  const shown = rows.slice(0, 12);
+  const mapCount = Object.values(geo.mapData).filter((v) => v > 0).length;
   return (
-    <Section title={ts.sectionGeo} hint={ts.geoHint}>
+    <Section title={ts.sectionGeo} hint={ts.geoHint} scope={scopeLine("geo", ts)}>
       <div className="grid gap-5 lg:grid-cols-2">
         <WorldMap
           data={geo.mapData}
           emptyLabel={ts.geoEmpty}
           formatValue={(n) => ts.geoMapValue(n)}
+          countryName={name}
+          ariaLabel={
+            mapCount > 0
+              ? ts.worldMapAria(ts.worldMapTitle, mapCount)
+              : ts.worldMapEmptyAria(ts.worldMapTitle)
+          }
         />
-        <div className="overflow-x-auto">
+        <div className="min-w-0">
           {rows.length === 0 ? (
-            <p className="py-8 text-center text-sm text-cream/55">
-              {ts.freshNote}
-            </p>
+            <NoData f={f} ts={ts} />
           ) : (
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="border-b border-white/10 text-[10px] uppercase tracking-wide text-cream/45">
-                  <th className="py-2 pr-3">{ts.thCountry}</th>
-                  <th className="py-2 pr-3 text-right">{ts.thVisits}</th>
-                  <th className="py-2 pr-3 text-right">{ts.thConversion}</th>
-                  <th className="py-2 pr-3 text-right">{ts.thCompletion}</th>
-                  <th className="py-2 text-right">{ts.thReleaseRet}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.slice(0, 12).map((r) => (
-                  <tr
-                    key={r.country || "unknown"}
-                    className="border-b border-white/[0.04]"
-                  >
-                    <td className="py-2 pr-3 font-semibold text-cream">
-                      {countryName(r.country || null, ts.geoUnknown)}
-                    </td>
-                    <td className="py-2 pr-3 text-right font-mono text-cream/70">
-                      {r.visits.toLocaleString()}
-                    </td>
-                    <td className="py-2 pr-3 text-right font-mono text-cream/70">
-                      {r.visits > 0
-                        ? fmtPctOrDash((r.registrations / r.visits) * 100, ts.na)
-                        : ts.na}
-                    </td>
-                    <td className="py-2 pr-3 text-right font-mono text-cream/70">
-                      {fmtPctOrDash(r.completionRate, ts.na)}
-                    </td>
-                    <td className="py-2 text-right font-mono text-cream/70">
-                      {fmtPctOrDash(r.releaseRetention, ts.na)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-white/10 text-[11px] uppercase tracking-wide text-cream/60">
+                      <th scope="col" className="py-2 pr-3 font-semibold">{ts.thCountry}</th>
+                      <th scope="col" className="py-2 pr-3 text-right font-semibold">{ts.thVisits}</th>
+                      <th scope="col" className="py-2 pr-3 text-right font-semibold" title={ts.thConversionHint}>
+                        {ts.thConversion}
+                      </th>
+                      <th scope="col" className="py-2 pr-3 text-right font-semibold" title={ts.thCompletionHint}>
+                        {ts.thCompletion}
+                      </th>
+                      <th scope="col" className="py-2 text-right font-semibold" title={ts.thReleaseRetHint}>
+                        {ts.thReleaseRet}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {shown.map((r) => (
+                      <tr key={r.country || "unknown"} className="border-b border-white/[0.04]">
+                        <th scope="row" className="py-2 pr-3 text-left font-semibold text-cream">
+                          {countryLabel(r.country || null, name, ts.geoUnknown)}
+                        </th>
+                        <td className="py-2 pr-3 text-right font-mono text-cream/80">
+                          {formatAdminNumber(r.visits, locale)}
+                        </td>
+                        <td className="py-2 pr-3 text-right font-mono text-cream/80">
+                          <RateText cell={rateCell(r.registrations, r.visits)} locale={locale} ts={ts} />
+                        </td>
+                        <td className="py-2 pr-3 text-right font-mono text-cream/80">
+                          <RateText cell={rateCell(r.finished, r.started)} locale={locale} ts={ts} />
+                        </td>
+                        <td className="py-2 text-right font-mono text-cream/80">
+                          <RateText cell={rateCell(r.rrReturned, r.rrFinishers)} locale={locale} ts={ts} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <ul className="mt-3 space-y-1 text-xs text-cream/60">
+                <li>
+                  <span className="font-semibold text-cream/75">{ts.thConversion}</span> — {ts.thConversionHint}
+                </li>
+                <li>
+                  <span className="font-semibold text-cream/75">{ts.thCompletion}</span> — {ts.thCompletionHint}
+                </li>
+                <li>
+                  <span className="font-semibold text-cream/75">{ts.thReleaseRet}</span> — {ts.thReleaseRetHint}
+                </li>
+                <li>{ts.smallSampleNote(SMALL_SAMPLE_MIN)}</li>
+                {shown.some((r) => !r.country) ? <li>{ts.geoUnknownNote}</li> : null}
+              </ul>
+            </>
           )}
         </div>
       </div>
@@ -343,82 +533,92 @@ async function GeoSection({ f }: { f: SpecFilters }) {
 // ---- Block 5: source × geo matrix ------------------------------------------
 
 async function MatrixSection({ f }: { f: SpecFilters }) {
-  const { t } = await getAdminDict();
+  const { t, locale } = await getAdminDict();
   const ts = t.analyticsSpec;
   const m = await loadSourceGeoMatrix(f);
+  const name = countryNameResolver(locale, GRID_NAMES);
   const cellByKey = new Map(m.cells.map((c) => [`${c.source}|${c.country}`, c]));
-  const sources = SOURCE_BUCKETS;
-  const SOURCE_LABELS: Record<string, string> = {
-    ...SOURCE_BUCKET_LABELS,
-    other: ts.sourceOther,
-  };
+  const sourceWords = { direct: ts.sourceDirect, other: ts.sourceOther };
   return (
-    <Section title={ts.sectionMatrix} hint={ts.matrixHint}>
+    <Section title={ts.sectionMatrix} hint={ts.matrixHint} scope={scopeLine("matrix", ts)}>
       {m.countries.length === 0 ? (
-        <p className="py-8 text-center text-sm text-cream/55">{ts.freshNote}</p>
+        <NoData f={f} ts={ts} />
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="border-b border-white/10 text-[10px] uppercase tracking-wide text-cream/45">
-                <th className="py-2 pr-3">{ts.thSource}</th>
-                {m.countries.map((c) => (
-                  <th key={c} className="px-2 py-2 text-right">
-                    {countryName(c, ts.geoUnknown)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {sources.map((s) => (
-                <tr key={s} className="border-b border-white/[0.04]">
-                  <td className="py-2 pr-3 font-semibold text-cream">
-                    {SOURCE_LABELS[s]}
-                  </td>
-                  {m.countries.map((c) => {
-                    const cell = cellByKey.get(`${s}|${c}`);
-                    const deep = cell?.deepWatch ?? null;
-                    // Heat encodes the QUALITY signal (deep watch), the
-                    // numbers carry both values — color is redundant.
-                    const heat =
-                      deep == null ? 0 : Math.min(0.38, (deep / 100) * 0.45);
-                    return (
-                      <td
-                        key={c}
-                        className="px-2 py-2 text-right font-mono"
-                        style={{
-                          background:
-                            heat > 0
-                              ? `rgba(230, 179, 102, ${heat})`
-                              : undefined,
-                        }}
-                        title={
-                          cell
-                            ? `${SOURCE_LABELS[s]} · ${countryName(c, ts.geoUnknown)}: ${ts.matrixCellTitle(
-                                cell.visits,
-                                cell.registrations,
-                              )}`
-                            : undefined
-                        }
-                      >
-                        {cell && cell.visits > 0 ? (
-                          <span className="text-cream/85">
-                            {fmtPctOrDash(cell.regConversion, ts.na)}
-                            <span className="text-cream/40"> · </span>
-                            {fmtPctOrDash(deep, ts.na)}
-                          </span>
-                        ) : (
-                          <span className="text-cream/25">{ts.na}</span>
-                        )}
-                      </td>
-                    );
-                  })}
+        <>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-white/10 text-[11px] uppercase tracking-wide text-cream/60">
+                  <th scope="col" className="py-2 pr-3 font-semibold">{ts.thSource}</th>
+                  {m.countries.map((c) => (
+                    <th key={c} scope="col" className="px-2 py-2 text-right font-semibold">
+                      {name(c)}
+                    </th>
+                  ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-          <p className="mt-2 text-[11px] text-cream/40">{ts.matrixCellHint}</p>
-        </div>
+              </thead>
+              <tbody>
+                {SOURCE_BUCKETS.map((s) => {
+                  const sourceName = sourceBucketLabel(s, sourceWords);
+                  return (
+                    <tr key={s} className="border-b border-white/[0.04]">
+                      <th scope="row" className="py-2 pr-3 text-left font-semibold text-cream">
+                        {sourceName}
+                      </th>
+                      {m.countries.map((c) => {
+                        const cell = cellByKey.get(`${s}|${c}`);
+                        // Heat encodes the QUALITY signal (deep watch) — only
+                        // once the cell has visitors AND enough registrations
+                        // that one deep-watcher can't paint the brightest cell.
+                        const heat =
+                          cell &&
+                          cell.deepWatch != null &&
+                          cell.visits > 0 &&
+                          cell.registrations >= SMALL_SAMPLE_MIN
+                            ? Math.min(0.38, (cell.deepWatch / 100) * 0.45)
+                            : 0;
+                        return (
+                          <td
+                            key={c}
+                            className="px-2 py-2 text-right font-mono"
+                            style={{
+                              background: heat > 0 ? `rgba(230, 179, 102, ${heat})` : undefined,
+                            }}
+                            title={
+                              cell
+                                ? `${sourceName} · ${name(c)}: ${ts.matrixCellTitle(cell.visits, cell.registrations)}`
+                                : undefined
+                            }
+                          >
+                            {cell && cell.visits > 0 ? (
+                              <span className="text-cream/85">
+                                <RateText
+                                  cell={rateCell(cell.registrations, cell.visits)}
+                                  locale={locale}
+                                  ts={ts}
+                                />
+                                <span aria-hidden className="text-cream/55"> · </span>
+                                <RateText
+                                  cell={rateCell(cell.deepWatchers, cell.registrations)}
+                                  locale={locale}
+                                  ts={ts}
+                                />
+                              </span>
+                            ) : (
+                              <span className="text-cream/55">{ts.na}</span>
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-3 text-xs text-cream/60">{ts.matrixCellHint}</p>
+          <p className="mt-1 text-xs text-cream/60">{ts.smallSampleNote(SMALL_SAMPLE_MIN)}</p>
+        </>
       )}
     </Section>
   );
@@ -427,7 +627,7 @@ async function MatrixSection({ f }: { f: SpecFilters }) {
 // ---- Block 6: content ------------------------------------------------------
 
 async function ContentSection({ f }: { f: SpecFilters }) {
-  const { t } = await getAdminDict();
+  const { t, locale } = await getAdminDict();
   const ts = t.analyticsSpec;
   const [rows, widget] = await Promise.all([
     loadContentTable(f),
@@ -448,11 +648,13 @@ async function ContentSection({ f }: { f: SpecFilters }) {
       durationMinutes: r.durationSeconds! / 60,
       completionRate: r.completionRate!,
     }));
+  const curveSum = curve ? curveSummary(curve.buckets, curve.bucketSeconds) : null;
+  const hours = Math.round(widget.totalWatchedSeconds / 360) / 10;
 
   return (
-    <Section title={ts.sectionContent} hint={ts.contentHint}>
-      {/* watch-time argument widget */}
-      <div className="mb-4 grid grid-cols-3 gap-3">
+    <Section title={ts.sectionContent} hint={ts.contentHint} scope={scopeLine("content", ts)}>
+      {/* watch-time widget — all viewers, no source/country lens */}
+      <div className="mb-2 grid grid-cols-1 gap-3 sm:grid-cols-3">
         <MiniStat
           label={ts.widgetAvgPerDay}
           value={
@@ -463,68 +665,87 @@ async function ContentSection({ f }: { f: SpecFilters }) {
         />
         <MiniStat
           label={ts.widgetTotal}
-          value={`${(widget.totalWatchedSeconds / 3600).toFixed(1)}${ts.hoursSuffix}`}
+          value={`${formatAdminNumber(hours, locale)}${ts.hoursSuffix}`}
         />
         <MiniStat
           label={ts.widgetViewerDays}
-          value={widget.viewerDays.toLocaleString()}
+          value={formatAdminNumber(widget.viewerDays, locale)}
         />
       </div>
+      <p className="mb-4 text-xs text-cream/60">{ts.widgetScope}</p>
 
       {rows.length === 0 ? (
-        <p className="py-8 text-center text-sm text-cream/55">{ts.freshNote}</p>
+        <NoData f={f} ts={ts} />
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="border-b border-white/10 text-[10px] uppercase tracking-wide text-cream/45">
-                <th className="py-2 pr-3">{ts.thEpisode}</th>
-                <th className="py-2 pr-3 text-right">{ts.thStarts}</th>
-                <th className="py-2 pr-3 text-right">{ts.thCompletionRate}</th>
-                <th className="py-2 pr-3 text-right">{ts.thAvgWatched}</th>
-                <th className="py-2 text-right">{ts.thRewatches}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => {
-                const selected = r.episodeId === selectedId;
-                return (
-                  <tr
-                    key={r.episodeId}
-                    className={`border-b border-white/[0.04] ${
-                      selected ? "bg-gold/[0.08]" : ""
-                    }`}
-                  >
-                    <td className="py-2 pr-3">
-                      <Link
-                        href={qs(f, { ep: r.episodeId })}
-                        scroll={false}
-                        className={`font-semibold transition-colors hover:text-gold ${
-                          selected ? "text-gold" : "text-cream"
-                        }`}
-                      >
-                        {r.showTitle} · S{r.seasonNumber}E{r.episodeNumber}{" "}
-                        <span className="text-cream/45">{r.title}</span>
-                      </Link>
-                    </td>
-                    <td className="py-2 pr-3 text-right font-mono text-cream/70">
-                      {r.starts.toLocaleString()}
-                    </td>
-                    <td className="py-2 pr-3 text-right font-mono text-cream/70">
-                      {fmtPctOrDash(r.completionRate, ts.na)}
-                    </td>
-                    <td className="py-2 pr-3 text-right font-mono text-cream/70">
-                      {fmtPctOrDash(r.avgWatchedPct, ts.na)}
-                    </td>
-                    <td className="py-2 text-right font-mono text-cream/70">
-                      {r.rewatchers.toLocaleString()}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-white/10 text-[11px] uppercase tracking-wide text-cream/60">
+                  <th scope="col" className="py-2 pr-3 font-semibold">{ts.thEpisode}</th>
+                  <th scope="col" className="py-2 pr-3 text-right font-semibold" title={ts.thStartsHint}>
+                    {ts.thStarts}
+                  </th>
+                  <th scope="col" className="py-2 pr-3 text-right font-semibold" title={ts.thCompletionHint}>
+                    {ts.thCompletionRate}
+                  </th>
+                  <th scope="col" className="hidden py-2 pr-3 text-right font-semibold md:table-cell">
+                    {ts.thAvgWatched}
+                  </th>
+                  <th scope="col" className="py-2 text-right font-semibold" title={ts.thRewatchesHint}>
+                    {ts.thRewatches}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => {
+                  const selected = r.episodeId === selectedId;
+                  return (
+                    <tr
+                      key={r.episodeId}
+                      className={`border-b border-white/[0.04] ${selected ? "bg-gold/[0.08]" : ""}`}
+                    >
+                      <td className="py-2 pr-3">
+                        <Link
+                          href={qs(f, { ep: r.episodeId })}
+                          scroll={false}
+                          aria-current={selected ? "true" : undefined}
+                          className={`rounded-sm font-semibold transition-colors hover:text-gold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70 ${
+                            selected ? "text-gold" : "text-cream"
+                          }`}
+                        >
+                          {r.showTitle} · S{r.seasonNumber}E{r.episodeNumber}{" "}
+                          <span className="text-cream/60">{r.title}</span>
+                        </Link>
+                      </td>
+                      <td className="py-2 pr-3 text-right font-mono text-cream/80">
+                        {formatAdminNumber(r.starts, locale)}
+                      </td>
+                      <td className="py-2 pr-3 text-right font-mono text-cream/80">
+                        <RateText cell={rateCell(r.finished, r.starts)} locale={locale} ts={ts} />
+                      </td>
+                      <td className="hidden py-2 pr-3 text-right font-mono text-cream/80 md:table-cell">
+                        {pct(r.avgWatchedPct, locale, ts)}
+                      </td>
+                      <td className="py-2 text-right font-mono text-cream/80">
+                        {formatAdminNumber(r.rewatchers, locale)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <ul className="mt-3 space-y-1 text-xs text-cream/60">
+            <li>
+              <span className="font-semibold text-cream/75">{ts.thStarts}</span> — {ts.thStartsHint}
+            </li>
+            <li>
+              <span className="font-semibold text-cream/75">{ts.thRewatches}</span> — {ts.thRewatchesHint}
+            </li>
+            <li>{ts.smallSampleNote(SMALL_SAMPLE_MIN)}</li>
+          </ul>
+        </>
       )}
 
       {curve ? (
@@ -541,6 +762,13 @@ async function ContentSection({ f }: { f: SpecFilters }) {
                 yAxis: ts.curveYAxis,
                 views: ts.curveViews,
                 noData: ts.curveNoData,
+                summary: curveSum
+                  ? ts.curveAria(
+                      curveSum.starts,
+                      pct(curveSum.midPercent, locale, ts),
+                      pct(curveSum.endPercent, locale, ts),
+                    )
+                  : ts.curveNoData,
               }}
             />
           </div>
@@ -551,6 +779,7 @@ async function ContentSection({ f }: { f: SpecFilters }) {
             <DurationCompletionPlot
               items={plotItems}
               emptyLabel={ts.freshNote}
+              ariaLabel={ts.durationPlotAria(plotItems.length)}
             />
           </div>
         </div>
@@ -559,53 +788,60 @@ async function ContentSection({ f }: { f: SpecFilters }) {
   );
 }
 
-// ---- Block 7: release retention per show -----------------------------------
+function fmtMmSs(totalSeconds: number): string {
+  const m = Math.floor(totalSeconds / 60);
+  const s = Math.floor(totalSeconds % 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+// ---- Block 7: return to new episodes per show ------------------------------
 
 async function ReleaseSection({ f }: { f: SpecFilters }) {
-  const { t } = await getAdminDict();
+  const { t, locale } = await getAdminDict();
   const ts = t.analyticsSpec;
   const stats = await loadReleaseStats();
   const showsData = shapeReleaseRetention(stats, f);
   const withPairs = showsData.filter((s) => s.pairs.length > 0);
   return (
-    <Section title={ts.sectionRelease} hint={ts.releaseHint}>
+    <Section title={ts.sectionRelease} hint={ts.releaseHint} scope={scopeLine("release", ts)}>
       {withPairs.length === 0 ? (
-        <p className="py-8 text-center text-sm text-cream/55">
-          {ts.releaseEmpty}
-        </p>
+        <EmptyState title={ts.releaseEmpty} />
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
           {withPairs.map((s) => (
             <div
               key={s.showId}
-              className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-4"
+              className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4"
             >
               <p className="mb-2 text-sm font-bold text-cream">{s.showTitle}</p>
               <ul className="space-y-2">
-                {s.pairs.map((p) => (
-                  <li key={p.label} className="text-xs">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="font-mono text-cream/70">{p.label}</span>
-                      <span className="font-mono text-cream/55">
-                        {p.pct != null
-                          ? `${Math.round(p.pct)}% (${p.returned}/${p.finishers})`
-                          : ts.na}
-                      </span>
-                    </div>
-                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
-                      <div
-                        className="h-full rounded-full bg-gold"
-                        style={{ width: `${Math.min(p.pct ?? 0, 100)}%` }}
-                      />
-                    </div>
-                    <p className="mt-0.5 text-[10px] text-cream/35">
-                      {p.nextTitle}
-                      {p.release
-                        ? ` · ${p.release.toISOString().slice(0, 10)}`
-                        : ""}
-                    </p>
-                  </li>
-                ))}
+                {s.pairs.map((p) => {
+                  const cell = rateCell(p.returned, p.finishers);
+                  return (
+                    <li key={p.label} className="text-xs">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="font-mono text-cream/80">{p.label}</span>
+                        <span className="font-mono text-cream/70">
+                          {cell.kind === "rate" ? (
+                            `${pct(cell.percent, locale, ts)} (${p.returned}/${p.finishers})`
+                          ) : (
+                            <RateText cell={cell} locale={locale} ts={ts} />
+                          )}
+                        </span>
+                      </div>
+                      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+                        <div
+                          className={`h-full rounded-full ${cell.kind === "rate" ? "bg-gold" : "bg-gold/40"}`}
+                          style={{ width: `${Math.min(p.pct ?? 0, 100)}%` }}
+                        />
+                      </div>
+                      <p className="mt-0.5 text-xs text-cream/60">
+                        {p.nextTitle}
+                        {p.release ? ` · ${formatAdminDate(p.release, locale)}` : ""}
+                      </p>
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           ))}
@@ -619,8 +855,8 @@ async function ReleaseSection({ f }: { f: SpecFilters }) {
 
 function MiniStat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-lg border border-white/[0.06] bg-white/[0.03] p-3">
-      <p className="text-[10px] uppercase tracking-[0.08em] text-cream/50">
+    <div className="rounded-lg border border-white/[0.08] bg-white/[0.03] p-3">
+      <p className="text-[11px] uppercase tracking-[0.08em] text-cream/65">
         {label}
       </p>
       <p className="mt-1 text-lg font-extrabold tracking-tight text-cream">
@@ -630,33 +866,44 @@ function MiniStat({ label, value }: { label: string; value: string }) {
   );
 }
 
+/** The admin Panel plus the line every block now carries: which filters it
+ *  honours (BLOCK_FILTER_SCOPE). */
 function Section({
   title,
   hint,
+  scope,
+  right,
   children,
 }: {
   title: string;
   hint?: string;
+  scope?: string;
+  right?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
-    <section className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-5">
-      <div className="mb-4 flex items-baseline justify-between gap-3">
-        <h2 className="text-sm font-bold text-white">{title}</h2>
-        {hint ? (
-          <span className="text-right text-[11px] text-white/45">{hint}</span>
-        ) : null}
-      </div>
+    <Panel
+      title={title}
+      hint={hint}
+      right={
+        right || scope ? (
+          <div className="flex max-w-xs shrink-0 flex-col items-end gap-2 text-right">
+            {right}
+            {scope ? <p className="text-xs text-cream/55">{scope}</p> : null}
+          </div>
+        ) : undefined
+      }
+    >
       {children}
-    </section>
+    </Panel>
   );
 }
 
 function SectionSkeleton({ title }: { title: string }) {
   return (
-    <Section title={title}>
+    <Panel title={title}>
       <div className="h-40 animate-pulse rounded-lg bg-white/[0.03]" />
-    </Section>
+    </Panel>
   );
 }
 
@@ -666,7 +913,7 @@ function RowSkeleton({ n }: { n: number }) {
       {Array.from({ length: n }, (_, i) => (
         <div
           key={i}
-          className="h-24 animate-pulse rounded-xl border border-white/[0.06] bg-white/[0.03]"
+          className="h-24 animate-pulse rounded-xl border border-white/[0.08] bg-white/[0.03]"
         />
       ))}
     </div>

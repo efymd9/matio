@@ -33,7 +33,6 @@ function ruPlural(
 
 export const ru = {
   language: {
-    label: "Язык",
     ru: "Русский",
     en: "English",
     switchAria: "Переключить язык админ-панели",
@@ -84,18 +83,22 @@ export const ru = {
     createFirstActor: "Добавить первого актёра",
     showCount: (n: number) =>
       `${n} ${ruPlural(n, ["сериал", "сериала", "сериалов"])}`,
-    edit: "Редактировать",
+    edit: "Изменить",
     delete: "Удалить",
     deleteConfirm: (name: string) =>
       `Удалить актёра «${name}»? Он исчезнет со всех страниц сериалов. Это действие необратимо.`,
+    searchLabel: "Поиск по актёрам",
+    searchPlaceholder: "Имя, адрес страницы или амплуа",
+    searchEmpty: "Ни один актёр не подходит под запрос.",
   },
   actorForm: {
     identityKicker: "Основное",
-    identityTitle: "Имя, slug и биография",
+    identityTitle: "Имя, адрес страницы и биография",
     nameLabel: "Имя",
     namePlaceholder: "NOVA",
-    slugLabel: "Slug",
-    slugHint: "строчные-латиницей-через-дефис",
+    slugLabel: "Адрес страницы (slug)",
+    slugHint:
+      "Строчные латинские буквы, цифры и дефисы. Страница актёра на сайте: /actors/…",
     slugPlaceholder: "nova",
     taglineLabel: "Амплуа",
     taglineHint:
@@ -111,6 +114,15 @@ export const ru = {
     avatarHint:
       "Квадрат 1:1 · от 512×512. Кружок в разделе актёров, попап и страница актёра.",
     createActor: "Создать актёра",
+    // Только предупреждение (#512): переадресаций для актёров нет, старый
+    // адрес после сохранения просто перестаёт открываться.
+    slugChangeWarning: (oldPath: string, indexed: boolean) =>
+      `Адрес изменится: ${oldPath} перестанет открываться, переадресации на новый адрес нет.${
+        indexed
+          ? " Старый адрес есть в карте сайта для поисковиков и в ссылках со страниц сериалов."
+          : ""
+      }`,
+    saveChanges: "Сохранить изменения",
   },
   actorEdit: {
     backToActors: "Актёры",
@@ -125,6 +137,7 @@ export const ru = {
     deleteConfirm: (name: string) =>
       `Удалить актёра «${name}»? Это действие необратимо.`,
     deleteThisActor: "Удалить актёра",
+    showDeleted: "удалён",
   },
   showsList: {
     eyebrow: "Каталог",
@@ -134,18 +147,56 @@ export const ru = {
     newShow: "Новый сериал",
     noShowsYet: "Сериалов пока нет.",
     createFirstShow: "Создать первый сериал",
-    featured: "В hero-баннере",
+    featured: "На главном баннере",
     justReleased: "Только вышло",
     popular: "Популярное",
     seasonCount: (n: number) =>
       `${n} ${ruPlural(n, ["сезон", "сезона", "сезонов"])}`,
     updatedDate: (date: string) => `обновлено ${date}`,
-    edit: "Редактировать",
     delete: "Удалить",
-    deleteConfirm: (title: string) =>
-      `Удалить «${title}»? Это действие необратимо.`,
+    // Удаление сериала — МЯГКОЕ (softDeleteShow ставит deleted_at): строки
+    // остаются в базе, но вернуть сериал из панели нельзя, а адрес занят.
+    deleteConfirm: (p: {
+      title: string;
+      slug: string;
+      seasons: number;
+      episodes: number;
+      published: boolean;
+      onBanner: boolean;
+    }) =>
+      [
+        `Сериал «${p.title}» исчезнет из каталога и из админ-панели.` +
+          (p.published
+            ? " Он сейчас опубликован — его страница перестанет открываться."
+            : "") +
+          (p.onBanner ? " Главный баннер освободится." : ""),
+        p.seasons > 0
+          ? `${p.seasons} ${ruPlural(p.seasons, ["сезон", "сезона", "сезонов"])} и ${p.episodes} ${ruPlural(p.episodes, ["эпизод", "эпизода", "эпизодов"])} останутся в базе вместе с прогрессом зрителей, но открыть их будет нельзя.`
+          : null,
+        `Вернуть сериал можно только через базу данных. Адрес страницы /shows/${p.slug} останется занят: новый сериал с этим адресом создать не получится.`,
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
     statusDraft: "черновик",
     statusPublished: "опубликован",
+    deleteTitle: "Удалить сериал?",
+    deleteConfirmLabel: "Удалить сериал",
+    filterAria: "Фильтр по статусу",
+    filterAll: "Все",
+    filterPublished: "Опубликованные",
+    filterDraft: "Черновики",
+    searchLabel: "Поиск по названию или адресу страницы",
+    searchPlaceholder: "Найти сериал…",
+    searchEmpty: "По этому запросу сериалов нет.",
+    episodeSummary: (total: number, ready: number) =>
+      total === 0
+        ? "эпизодов нет"
+        : `${total} ${ruPlural(total, ["эпизод", "эпизода", "эпизодов"])} · ${ready} готово`,
+    noShowsHint:
+      "Создайте первый сериал — сезоны и эпизоды добавляются на его странице.",
+    noPublished: "Опубликованных сериалов пока нет.",
+    noDrafts: "Черновиков нет — все сериалы опубликованы.",
+    showAll: "Показать все",
   },
   errorBoundary: {
     title: "Что-то пошло не так",
@@ -195,8 +246,8 @@ export const ru = {
     // «по дате обновления» — у строки нет canceled_at; окно считается по
     // updated_at (последнее зеркалирование вебхука), это приближение.
     kpiCancellationsSub: (range: string) => `${range} · по дате обновления`,
-    kpiActiveSub: (n: number) =>
-      `${n} ${ruPlural(n, ["активная подписка", "активные подписки", "активных подписок"])} × $38`,
+    kpiActiveSub: (n: number, price: number) =>
+      `${n} ${ruPlural(n, ["активная подписка", "активные подписки", "активных подписок"])} × $${price}`,
     // "serviced" = access-granting (active/trialing/past_due) — matches the
     // filter's «С доступом» terminology; «оплачивается» would be wrong for
     // past_due rows mid-retry.
@@ -263,7 +314,7 @@ export const ru = {
     topShowsEmpty: "Прогресс просмотра подписчиков пока не зафиксирован.",
     sectionWatchTimeMux: "Время просмотра · Mux Data",
     sectionWatchTimeMuxHint: (window: string) =>
-      `реальное воспроизведение · ${window} · без hero · только зрители с согласием`,
+      `реальное воспроизведение · ${window} · без ролика на главном баннере · только зрители с согласием`,
     muxClampedNotice:
       "Mux Data ограничен 30-дневным окном — показаны последние 30 дней, хотя выбранный период шире.",
     muxNotConnectedPrefix:
@@ -280,7 +331,7 @@ export const ru = {
     kpiAvgView: "Средний просмотр",
     kpiAvgViewSub: "за просмотр",
     muxByShowViews: (n: number) =>
-      `${n.toLocaleString()} ${ruPlural(n, ["просмотр", "просмотра", "просмотров"])}`,
+      `${n.toLocaleString("ru-RU")} ${ruPlural(n, ["просмотр", "просмотра", "просмотров"])}`,
     campaignTableEmpty:
       "Нет данных по кампаниям за этот период. Размечайте посадочные URL параметрами utm_source / utm_medium / utm_campaign для атрибуции.",
     campaignSessionsNote:
@@ -325,7 +376,7 @@ export const ru = {
     efMemberEpisodesLabel: "Эпизоды по аккаунту · привязанные пользователи",
     efCompleted: (n: number | string) => `досмотрели: ${n}`,
     efViewers: (n: number) =>
-      `${n.toLocaleString()} ${ruPlural(n, ["зритель", "зрителя", "зрителей"])}`,
+      `${n.toLocaleString("ru-RU")} ${ruPlural(n, ["зритель", "зрителя", "зрителей"])}`,
     efNoMemberViews: "Просмотров эпизодов по аккаунту пока нет.",
     efDepthLabel: "Глубина бесплатного уровня · сессии, дошедшие до эпизода N",
     efDepthNote:
@@ -336,7 +387,7 @@ export const ru = {
     // «браузеров» — уникальные trial-cookie за период (одна кука может
     // открыть несколько сериалов → сессий больше, чем браузеров).
     kpiFreeSessionsSub: (viewers: number) =>
-      `${viewers.toLocaleString()} ${ruPlural(viewers, ["браузер", "браузера", "браузеров"])}`,
+      `${viewers.toLocaleString("ru-RU")} ${ruPlural(viewers, ["браузер", "браузера", "браузеров"])}`,
     kpiPlayed: "Начали смотреть",
     kpiPctOfSessions: (pct: number | string) => `${pct}% сессий`,
     kpiEngaged2: "2+ эпизода",
@@ -357,13 +408,12 @@ export const ru = {
     organicDepthNote: (avg: number | string) =>
       `В среднем ${avg} эп. на сессию среди начавших смотреть. Число сессий — нижняя граница: лимит 10 минтов на (IP, сериал) в час молча отбрасывает трекинг в горячих сетях (CGNAT, webview), а без согласия на cookies (с 19.10.2026 его спрашивают во всех странах) метки не пишутся.`,
     sectionSources: "Источники трафика",
-    sourcesBySourceLabel: "Сессии по источникам",
     sourcesEmpty:
       "Размеченного трафика пока нет — создайте отслеживаемую ссылку и поделитесь ею.",
     sourceSessionsCount: (n: number) =>
-      `${n.toLocaleString()} ${ruPlural(n, ["сессия", "сессии", "сессий"])}`,
+      `${n.toLocaleString("ru-RU")} ${ruPlural(n, ["сессия", "сессии", "сессий"])}`,
     sourceRowSub: (viewers: number) =>
-      `${viewers.toLocaleString()} ${ruPlural(viewers, ["браузер", "браузера", "браузеров"])}`,
+      `${viewers.toLocaleString("ru-RU")} ${ruPlural(viewers, ["браузер", "браузера", "браузеров"])}`,
     tableColSessions: "Сессии",
     tableColPlayedPct: "Начали",
     tableColAvgEps: "Эп./сессия",
@@ -383,7 +433,7 @@ export const ru = {
     tlColAllTime: "Всё время",
     showDepthTitle: (title: string) => `Глубина · ${title}`,
     showDepthHint: (started: number, range: string) =>
-      `${started.toLocaleString()} ${ruPlural(started, ["сессия", "сессии", "сессий"])} · ${range}`,
+      `${started.toLocaleString("ru-RU")} ${ruPlural(started, ["сессия", "сессии", "сессий"])} · ${range}`,
     showDepthPlayed: (n: number | string) => `начали смотреть: ${n}`,
     showDepthBarsNote:
       "Сессии, дошедшие до эпизода N (кумулятивно, по самому дальнему начатому эпизоду).",
@@ -406,9 +456,9 @@ export const ru = {
     sfBySourceLabel: "Посетители по источникам (PostHog)",
     sfBySourceEmpty: "Нет просмотров страниц за период.",
     sfSourceRowSub: (wall: number) =>
-      `стену увидели: ${wall.toLocaleString()}`,
+      `стену увидели: ${wall.toLocaleString("ru-RU")}`,
     sfVisitorsCount: (n: number) =>
-      `${n.toLocaleString()} ${ruPlural(n, ["посетитель", "посетителя", "посетителей"])}`,
+      `${n.toLocaleString("ru-RU")} ${ruPlural(n, ["посетитель", "посетителя", "посетителей"])}`,
     sfConsentNote:
       "«Посетители» и «Стена» — персоны PostHog: считаются только браузеры с согласием на маркетинговые cookies (с 19.10.2026 его спрашивают во всех странах), поэтому это нижняя граница. «Зарегистрировались» и «Смотрели» — данные из нашей БД.",
     sfNotConnected1:
@@ -419,48 +469,51 @@ export const ru = {
       "С 16.07.2026 включена обязательная регистрация (REQUIRE_SIGNUP): анонимные сессии больше не создаются, и эта воронка не пополняется. Живой верх воронки — в «Воронке регистраций» выше.",
   },
   showNew: {
-    backToShows: "Сериалы",
-    eyebrow: "Новый сериал",
     heading: "Создать сериал",
     subheading: "Сезоны и эпизоды можно добавить после создания.",
   },
   showEdit: {
-    backToShows: "Сериалы",
     viewOnSite: "Открыть на сайте",
-    homeHeroKicker: "Hero на главной",
-    featuredShowTitle: "Сериал в hero-баннере",
+    homeHeroKicker: "Главная страница",
+    featuredShowTitle: "Главный баннер",
     heroCurrentDescription:
-      "Этот сериал сейчас в hero-баннере на главной. Одновременно в hero может быть только один сериал.",
-    removeFromHero: "Убрать из hero",
+      "Этот сериал сейчас на главном баннере главной страницы. Там может быть только один сериал.",
+    removeFromHero: "Снять с баннера",
     heroPromoteDescription:
-      "Поместить этот сериал в hero-баннер на главной. Текущий hero-сериал будет убран.",
+      "Поставить этот сериал на главный баннер главной страницы. Сериал, который стоит там сейчас, будет снят.",
     heroPublishFirstDescription:
-      "Сначала опубликуйте сериал — в hero попадают только опубликованные.",
-    featureOnHome: "Поставить в hero",
+      "Сначала опубликуйте сериал — на главный баннер попадают только опубликованные.",
+    featureOnHome: "Поставить на баннер",
     contentKicker: "Контент",
-    seasonsTitle: "Сезоны",
+    seasonsTitle: "Сезоны и эпизоды",
     seasonCount: (n: number) =>
       `${n} ${ruPlural(n, ["сезон", "сезона", "сезонов"])}`,
-    noSeasonsEmptyState: "Сезонов пока нет. Добавьте первый ниже.",
     seasonLabel: (n: number) => `Сезон ${n}`,
-    episodes: "Эпизоды",
-    deleteSeasonConfirm: (n: number) =>
-      `Удалить сезон ${n}? Все его эпизоды тоже будут удалены.`,
-    delete: "Удалить",
-    seasonNumberPlaceholder: "#",
+    // Удаление сезона — НАСТОЯЩЕЕ: каскад уносит эпизоды, а с ними
+    // watch_progress и watch_segments зрителей. Видео в Mux остаются.
+    deleteSeasonConfirm: (n: number, p: { episodes: number; branches: number }) =>
+      p.episodes + p.branches === 0
+        ? `Сезон ${n} пуст — в нём нет эпизодов. Он будет удалён безвозвратно.`
+        : [
+            `Сезон ${n} будет удалён безвозвратно вместе с ${p.episodes} ${ruPlural(p.episodes, ["эпизодом", "эпизодами", "эпизодами"])}` +
+              (p.branches > 0
+                ? ` и ${p.branches} ${ruPlural(p.branches, ["веткой", "ветками", "ветками"])}`
+                : "") +
+              ".",
+            "С эпизодами сотрутся прогресс просмотра зрителей и статистика просмотров по ним, а развилки, которые ведут в эти эпизоды, исчезнут. Сами видео в Mux останутся.",
+            "Отменить удаление нельзя.",
+          ].join("\n\n"),
+    seasonNumberPlaceholder: "№",
     seasonNumberAria: "Номер сезона",
     seasonTitlePlaceholder: "Название (необязательно)",
     seasonTitleAria: "Название сезона",
     add: "Добавить",
-    dangerZone: "Опасная зона",
     deleteShowDescription:
-      "Удаление убирает сериал из каталога. Вместе с ним удаляются сезоны и эпизоды.",
-    deleteShowConfirm: (title: string) =>
-      `Удалить «${title}»? Это действие необратимо.`,
+      "Сериал исчезнет из каталога и из админ-панели. Сезоны, эпизоды и прогресс зрителей останутся в базе, но вернуть сериал можно только через базу данных, а адрес его страницы останется занят.",
     deleteThisShow: "Удалить сериал",
     statusDraft: "черновик",
     statusPublished: "опубликован",
-    featured: "В hero-баннере",
+    featured: "На главном баннере",
     castKicker: "Состав",
     castTitle: "Виртуальные актёры",
     castCount: (n: number) =>
@@ -481,17 +534,38 @@ export const ru = {
     allActorsAdded: "Все существующие актёры уже в составе.",
     noActorsExistHint: "Актёров пока нет — сначала создайте их.",
     manageActorsLink: "Управление актёрами →",
+    sectionNavAria: "Разделы страницы сериала",
+    navEpisodes: "Эпизоды",
+    navDetails: "Основное",
+    navArtwork: "Обложки",
+    navCast: "Актёры",
+    navReminders: "Рассылка",
+    seasonSummary: (c: { total: number; ready: number; branches: number }) =>
+      (c.total === 0
+        ? "эпизодов нет"
+        : `${c.total} ${ruPlural(c.total, ["эпизод", "эпизода", "эпизодов"])} · ${c.ready} готово`) +
+      (c.branches > 0
+        ? ` · ${c.branches} ${ruPlural(c.branches, ["ветка", "ветки", "веток"])}`
+        : ""),
+    noSeasonsTitle: "Сезонов пока нет",
+    noSeasonsHint:
+      "Добавьте первый сезон ниже — эпизоды добавляются внутри сезона.",
+    noEpisodesInSeason: "В этом сезоне пока нет эпизодов.",
+    addEpisode: "Добавить эпизод",
+    newSeasonLabel: "Новый сезон",
+    deleteSeasonTitle: (n: number) => `Удалить сезон ${n}?`,
+    deleteSeasonLabel: "Удалить сезон",
+    heroDraftDescription:
+      "Сериал отмечен для главного баннера, но сейчас он не опубликован, поэтому баннер его не показывает. После публикации он вернётся на баннер.",
+    newTabHint: "откроется в новой вкладке",
   },
   season: {
     seasonN: (n: number) => `Сезон ${n}`,
-    episodeCountReady: (count: number, ready: number) =>
-      `${count} ${ruPlural(count, ["эпизод", "эпизода", "эпизодов"])} · ${ready} готово`,
     panelKickerContent: "Контент",
     panelTitleEpisodes: "Эпизоды",
-    emptyEpisodes: "Эпизодов пока нет. Добавьте первый ниже.",
-    edit: "Редактировать",
+    edit: "Изменить",
     deleteEpisodeConfirm: (number: number, title: string) =>
-      `Удалить эпизод ${number} «${title}»? Это действие необратимо.`,
+      `Удалить эпизод ${number} «${title}»?\n\nВместе с ним удалятся прогресс просмотра зрителей и статистика досмотра этого эпизода. Видеофайл в Mux останется. Отменить удаление нельзя.`,
     delete: "Удалить",
     addAnEpisode: "Новый эпизод",
     fieldNumber: "Номер",
@@ -499,24 +573,44 @@ export const ru = {
     episodeTitlePlaceholder: "Название эпизода",
     fieldDescription: "Описание",
     descriptionPlaceholder: "Краткое описание (необязательно).",
-    addEpisodeButton: "Добавить эпизод",
+    // Страница сезона после переделки (#512).
+    emptyEpisodesTitle: "В сезоне пока нет эпизодов",
+    emptyEpisodesHint:
+      "Добавьте первый в форме ниже — после этого откроется его страница, где загружается видео.",
+    deleteEpisodeTitle: (number: number) => `Удалить эпизод ${number}?`,
+    accessHint:
+      "Список «Кто может смотреть» в строке эпизода сохраняется сразу, без кнопки, и сразу действует на сайте.",
+    episodeLinkAria: (number: number, title: string) =>
+      `Открыть эпизод ${number} «${title}»`,
+    editKicker: "Сезон",
+    editTitle: "Номер и название сезона",
+    editHint:
+      "Название видно зрителям на странице сериала, когда сезонов больше одного. Номер задаёт порядок сезонов на сайте.",
+    seasonNumberLabel: "Номер сезона",
+    seasonTitleLabel: "Название сезона",
+    seasonTitlePlaceholder: "Необязательно",
+    saveSeason: "Сохранить сезон",
+    numberHint: (floor: number) =>
+      `Подставлен следующий свободный. Ветки нумеруйте с ${floor}.`,
+    addAndUpload: "Добавить и перейти к загрузке видео",
+    addAnother: "Добавить и остаться здесь",
+    addPending: "Добавляем…",
+    addedStay: "Эпизод добавлен — он в списке выше.",
   },
   episode: {
-    backLabelSeason: (showTitle: string, n: number) =>
-      `${showTitle} · Сезон ${n}`,
     kickerSeasonEpisode: (s: number, e: number) =>
       `Сезон ${s} · Эпизод ${e}`,
     videoKicker: "Видео",
     replaceVideo: "Заменить видео",
     uploadVideo: "Загрузить видео",
     videoUploadHint:
-      "Файлы загружаются напрямую в Mux. После загрузки Mux транскодирует видео, и статус автоматически меняется на «Готово».",
-    noPreviewYet: "Превью пока нет",
+      "Файл уходит напрямую в видеохостинг Mux. После загрузки Mux обрабатывает видео — обычно несколько минут, — и статус сам меняется на «Готово».",
+    noPreviewYet: "Кадра пока нет",
     noVideo: "Нет видео",
     metaStatus: "Статус",
     metaDuration: "Длительность",
-    metaAssetId: "Asset ID",
-    metaPlaybackId: "Playback ID",
+    metaAssetId: "ID видео в Mux",
+    metaPlaybackId: "ID воспроизведения",
     detailsKicker: "Сведения",
     episodeInfo: "Информация об эпизоде",
     fieldNumber: "Номер",
@@ -526,19 +620,31 @@ export const ru = {
     skipIntroBlankHint: "Оставьте оба поля пустыми, чтобы скрыть кнопку",
     fieldStart: "Начало",
     fieldEnd: "Конец",
-    secondsHint: "секунды",
-    skipIntroPlaceholderStart: "напр. 5",
-    skipIntroPlaceholderEnd: "напр. 60",
-    introRangeError: "«Конец» должен быть больше «Начала».",
+    secondsHint: "секунды или м:сс",
+    skipIntroPlaceholderStart: "напр. 0:05",
+    skipIntroPlaceholderEnd: "напр. 1:00",
+    introRangeError: "«Конец» должен быть позже «Начала».",
     skipIntroExplain:
       "Пока воспроизведение в этом промежутке, плеер показывает кнопку «Пропустить заставку», а по нажатию перематывает к точке «Конец».",
     savingPending: "Сохранение…",
     saveChanges: "Сохранить изменения",
     deleteDescription:
-      "Удаление сотрёт эпизод и привязку к видео. Это действие необратимо.",
+      "Удалится эпизод вместе с прогрессом просмотра зрителей и статистикой досмотра. Видеофайл в Mux останется. Отменить удаление нельзя.",
     deleteConfirm: (n: number, title: string) =>
-      `Удалить эпизод ${n} «${title}»? Это действие необратимо.`,
+      `Удалить эпизод ${n} «${title}»?\n\nВместе с ним удалятся прогресс просмотра зрителей и статистика досмотра этого эпизода. Видеофайл в Mux останется. Отменить удаление нельзя.`,
     deleteThisEpisode: "Удалить этот эпизод",
+    // Страница эпизода после переделки (#512).
+    deleteTitle: (n: number) => `Удалить эпизод ${n}?`,
+    introIncomplete: "Заполните оба поля — или оставьте оба пустыми.",
+    introNotATime: "Введите время: секунды (90) или минуты:секунды (1:30).",
+    introPastDuration: (clock: string) =>
+      `«Конец» должен быть раньше конца видео (${clock}).`,
+    introDurationNote: (clock: string) => `Длительность видео — ${clock}.`,
+    neighboursAria: "Соседние эпизоды",
+    neighbourLabel: (n: number) => `Эпизод ${n}`,
+    notOnSiteDraft: "На сайте эпизода пока нет: сериал не опубликован.",
+    notOnSiteNoVideo: "На сайте эпизода пока нет: видео не готово.",
+    techDetails: "Технические данные",
   },
   // Ветвящееся видео (#143): панель «Ветвление» на странице эпизода. Здесь
   // только копия админки — вопрос и подписи, которые видит ЗРИТЕЛЬ, вводятся
@@ -573,7 +679,6 @@ export const ru = {
     defaultChoice: "По умолчанию, если зритель не выбрал",
     addChoice: "Добавить вариант",
     removeChoice: "Убрать",
-    removePending: "Убираем…",
     previewTitle: "Как увидит зритель",
     previewLocaleAria: "Язык превью",
     previewTimer: (s: number) => `${s} с`,
@@ -592,6 +697,16 @@ export const ru = {
     branchOfBadge: (n: number) => `ветка E${n}`,
     deleteBlockedByChoices:
       "Этот эпизод — цель развилки или перехода другого эпизода. Сначала уберите его из вариантов там, потом удаляйте.",
+    // Панель после переделки (#512).
+    unsaved: "Есть несохранённые изменения",
+    removeChoiceAria: (n: number) => `Убрать вариант ${n}`,
+    collapsedHint:
+      "У этого эпизода нет ни ветки, ни развилки — он идёт по порядку, как обычный.",
+    openPanel: "Настроить ветвление",
+    becomesBranchWarning:
+      "После сохранения эпизод станет веткой: он исчезнет из списка эпизодов на сайте, и зритель попадёт в него только через развилку.",
+    targetNotBranchOfThis: "не ветка этого эпизода",
+    targetTaken: "уже выбран в другом варианте",
   },
   // Спецификация «Аналитика» 18.07.2026 — free-mode дашборд: «цепляет ли
   // контент настолько, что люди возвращаются?». Собственный first-party
@@ -600,95 +715,160 @@ export const ru = {
     eyebrow: "Аналитика",
     heading: "Возвращаются ли зрители",
     ledgerNote:
-      "Визиты, гео и источники считаются собственным счётчиком (без сторонних сервисов); данные копятся с момента деплоя панели — старые периоды пустые.",
+      "Посетителей, страны и источники считает наш собственный счётчик, без сторонних сервисов. Он работает с июля 2026 года — более ранние периоды пустые. Даты — по UTC.",
     na: "—",
-    freshNote: "Данных за период пока нет — леджер наполняется с деплоя.",
+    freshNote: "Нет данных за выбранный период и фильтры.",
     // фильтры
-    filterCustom: "Свой",
-    filterFrom: "с",
-    filterTo: "по",
+    filterCustom: "Свои даты",
+    filterFrom: "Дата начала",
+    filterTo: "Дата окончания",
     filterSource: "Источник",
     filterAllSources: "Все источники",
     filterCountry: "Страна",
     filterAllCountries: "Все страны",
-    filterWindow: "окно «живости»",
+    filterWindow: "Активные зрители за",
     // KPI
-    kpiVisits: "Визиты",
+    kpiVisits: "Посетители",
     kpiRegistrations: "Регистрации",
-    kpiConversion: (pct: string) => `${pct} из визитов`,
-    kpiNorthStar: "Глубокий досмотр ≥80%",
+    kpiConversion: (pct: string) => `${pct} от посетителей`,
+    kpiNorthStar: "Глубокий досмотр (≥80%)",
     kpiNorthStarSub: (deep: number, total: number) =>
-      `${deep} из ${total} новых`,
-    kpiReleaseRetention: "Release retention",
+      `${deep} из ${total} ${ruPlural(total, ["нового аккаунта", "новых аккаунтов", "новых аккаунтов"])}`,
+    kpiReleaseRetention: "Возврат к новому эпизоду",
     kpiReleaseRetentionSub: (ret: number, fin: number) =>
       `${ret} из ${fin} досмотревших`,
-    // блок 2 — пульс
-    sectionPulse: "Пульс проекта",
+    // блок 2 — активная аудитория
+    sectionPulse: "Активная аудитория по дням",
     pulseHint: (w: number) =>
-      `живая аудитория = уникальные зрители за скользящие ${w} дней`,
-    pulseNetWeek: (added: number, lost: number) =>
-      `за неделю (+${added} новых · −${lost} потерянных)`,
-    pulseWau: (w: number) => `Живая аудитория (${w}д)`,
+      `линия — зрители с аккаунтом, смотревшие хоть что-то за последние ${w} ${ruPlural(w, ["день", "дня", "дней"])}; столбцы — новые и вернувшиеся за день, вниз — потерянные (7 дней без просмотра)`,
+    pulseNetWeek: (added: number, lost: number, days: number) =>
+      `за последние ${days} ${ruPlural(days, ["день", "дня", "дней"])} периода: +${added} ${ruPlural(added, ["новый", "новых", "новых"])} · −${lost} ${ruPlural(lost, ["потерянный", "потерянных", "потерянных"])}`,
+    pulseWau: (w: number) =>
+      `Активные за ${w} ${ruPlural(w, ["день", "дня", "дней"])}`,
     pulseNew: "Новые",
     pulseReturning: "Вернувшиеся",
     pulseLost: "Потерянные",
-    pulseRelease: "Релиз",
+    pulseRelease: "Выход эпизода",
     // блок 3 — воронка
-    sectionFunnel: "Полная воронка",
-    funnelHint: "когорта: посетители, впервые пришедшие в период",
-    fVisited: "Зашли на сайт",
+    sectionFunnel: "Воронка новых посетителей",
+    funnelHint:
+      "кто впервые зашёл за период и как далеко прошёл; доли просмотра — по первому начатому эпизоду",
+    fVisited: "Впервые зашли на сайт",
     fVisitedHint: (home: number) => `из них на главную: ${home}`,
-    fShow: "Перешли к сериалу",
-    fWall: "Упёрлись в рег-гейт",
+    fShow: "Открыли страницу сериала",
+    fWall: "Увидели стену регистрации",
     fRegistered: "Зарегистрировались",
-    fStarted: "Начали эпизод",
+    fStarted: "Начали смотреть",
     f25: "Досмотрели 25%",
     f50: "Досмотрели 50%",
     f80: "Досмотрели 80%",
     f100: "Досмотрели до конца",
     // блок 4 — гео
     sectionGeo: "География",
-    geoHint: "не «откуда трафик», а какие страны реально смотрят",
-    geoEmpty: "Регистраций за период пока нет",
+    geoHint:
+      "карта — регистрации по странам; таблица — посетители, регистрации и досмотр",
+    geoEmpty: "Регистраций за период нет",
     geoUnknown: "Не определена",
     geoMapValue: (n: number) => `регистраций: ${n}`,
     thCountry: "Страна",
-    thVisits: "Визиты",
-    thConversion: "Конв. в рег.",
-    thCompletion: "Completion",
-    thReleaseRet: "Release ret.",
+    thVisits: "Посетители",
+    thConversion: "Регистрации, %",
+    thCompletion: "Досмотрели, %",
+    thReleaseRet: "Возврат, %",
     // блок 5 — матрица
-    sectionMatrix: "Источники × гео",
-    matrixHint: "качество, не объёмы",
+    sectionMatrix: "Источники × страны",
+    matrixHint: "качество трафика, а не объём: топ-5 стран по посетителям",
     thSource: "Источник",
     sourceOther: "Прочее",
     matrixCellTitle: (visits: number, regs: number) =>
-      `визитов: ${visits}, регистраций: ${regs}`,
+      `посетителей: ${visits}, регистраций: ${regs}`,
     matrixCellHint:
-      "в ячейке: конверсия в регистрацию · глубокий досмотр (≥80% первого эпизода); подсветка — по досмотру",
+      "В ячейке: регистрации от посетителей · глубокий досмотр первого эпизода (≥80%). Подсветка — по досмотру и только от 5 регистраций.",
     // блок 6 — контент
-    sectionContent: "Контент: эпизоды и удержание",
-    contentHint: "старты и досмотры — по зарегистрированным зрителям",
+    sectionContent: "Эпизоды и удержание",
+    contentHint:
+      "старты и досмотры — зрители с аккаунтом, впервые начавшие эпизод за период",
     widgetAvgPerDay: "Ср. просмотр на зрителя в день",
     widgetTotal: "Всего часов просмотра",
-    widgetViewerDays: "Зрителе-дней",
+    widgetViewerDays: "Дни просмотра (зритель × день)",
     hoursSuffix: "ч",
     thEpisode: "Эпизод",
     thStarts: "Старты",
-    thCompletionRate: "Completion",
+    thCompletionRate: "Досмотрели, %",
     thAvgWatched: "Ср. % досмотра",
-    thRewatches: "Пересмотры",
+    thRewatches: "Пересмотрели",
     curveTitle: (label: string) => `Кривая удержания — ${label}`,
     curveYAxis: "% от начавших",
     curveViews: "просмотров",
     curveNoData:
-      "Кривая появится после первых просмотров — посекундный трекинг включён с деплоя панели.",
-    durationPlotTitle: "Досмотр × длина эпизода",
-    // блок 7 — release retention
-    sectionRelease: "Release retention по сериалам",
-    releaseHint: "досмотрели эп. N → начали эп. N+1 за 7 дней после релиза",
+      "Кривая появится, когда у эпизода будут просмотры за выбранный период (считаем 10-секундные отрезки).",
+    durationPlotTitle: "Досмотр и длина эпизода",
+    // блок 7 — возврат к новым эпизодам
+    sectionRelease: "Возврат к новым эпизодам по сериалам",
+    releaseHint:
+      "досмотрели эпизод N → начали N+1 в первые 7 дней после его выхода",
     releaseEmpty:
-      "Заполнится, когда у сериала будет ≥2 вышедших эпизода и первые досмотры.",
+      "Заполнится, когда у сериала будут два вышедших эпизода и первые досмотры.",
+    // #512: подписи фильтров, подсказки к метрикам, размеры выборки, ошибки блоков
+    presetLabel: (p: string) =>
+      ({ "24h": "24 часа", "7d": "7 дней", "30d": "30 дней", "90d": "90 дней" })[
+        p
+      ] ?? p,
+    rangeGroupAria: "Период",
+    windowGroupAria: "Окно активной аудитории (график по дням)",
+    windowOption: (w: number) => `${w} дн.`,
+    applyRange: "Применить",
+    resetFilters: "Сбросить фильтры",
+    refreshing: "Обновляем данные…",
+    kpiRowTitle: "Ключевые показатели",
+    kpiVisitsHint: "Уникальные браузеры, открывавшие сайт за период",
+    kpiRegistrationsHint:
+      "Новые аккаунты за период, кроме созданных при гостевой оплате",
+    kpiNorthStarHint:
+      "Доля новых аккаунтов периода, чей первый начатый эпизод просмотрен на 80% и больше",
+    kpiReleaseRetentionHint:
+      "Досмотревшие эпизод N, начавшие N+1 в первые 7 дней после выхода; эпизоды, вышедшие за период",
+    scopeApplies: (list: string) => `Учитывает: ${list}`,
+    scopeIgnores: (list: string) => `не учитывает: ${list}`,
+    scopePeriod: "период",
+    scopeSource: "источник",
+    scopeCountry: "страну",
+    sourceDirect: "Прямые заходы",
+    smallSampleNote: (min: number) =>
+      `Если людей меньше ${min}, вместо процента показана дробь «сколько из скольких»: на такой выборке процент ничего не значит.`,
+    smallSampleTitle: (part: number, whole: number) =>
+      `${part} из ${whole} — слишком мало для процента`,
+    thConversionHint: "Регистрации от посетителей из этой страны за период",
+    thCompletionHint: "Доля эпизодов, начатых за период и досмотренных до конца",
+    thReleaseRetHint:
+      "Досмотрели эпизод N и начали N+1 в первые 7 дней после выхода — за всё время",
+    geoUnknownNote:
+      "Страна аккаунта записывается, когда зритель с аккаунтом открывает плеер на сайте. У регистраций, которые ещё не смотрели на сайте (например, из приложения), её нет — поэтому в строке «Не определена» доля регистраций может быть больше 100%.",
+    thStartsHint: "Зрители с аккаунтом, впервые начавшие эпизод за период",
+    thRewatchesHint:
+      "Зрители, суммарно посмотревшие эпизод на 130% его длины и больше",
+    widgetScope:
+      "Время просмотра и кривая удержания — по всем зрителям: фильтры источника и страны к ним не применяются.",
+    blockError: "Этот блок не загрузился. Остальные цифры на странице актуальны.",
+    blockRetry: "Повторить",
+    worldMapTitle: "Карта регистраций",
+    worldMapAria: (title: string, n: number) =>
+      `${title}: стран с регистрациями — ${n}`,
+    worldMapEmptyAria: (title: string) => `${title}: регистраций за период нет`,
+    pulseAria: (
+      from: string,
+      to: string,
+      peak: number,
+      peakDay: string,
+      added: number,
+      lost: number,
+    ) =>
+      `График активной аудитории с ${from} по ${to}: максимум ${peak} — ${peakDay}; новых за период ${added}, потерянных ${lost}`,
+    curveAria: (starts: number, mid: string, end: string) =>
+      `Кривая удержания: начали ${starts}; к середине эпизода смотрят ${mid}, к концу — ${end}`,
+    durationPlotAria: (n: number) =>
+      `Точечный график досмотра и длины для ${n} ${ruPlural(n, ["эпизода", "эпизодов", "эпизодов"])}`,
+    selectionSummary: (from: string, to: string) => `${from} — ${to}`,
   },
   analyticsSessions: {
     eyebrow: "Аналитика",
@@ -700,8 +880,6 @@ export const ru = {
     coverageNote:
       "Источник — PostHog: видны только визиты с согласием на куки (посетители без согласия — с 19.10.2026 его спрашивают во всех странах — и часть трафика с блокировщиками сюда не попадают). Время — UTC.",
     listTitle: "Сессии",
-    sessionsCount: (n: number) =>
-      `${n} ${ruPlural(n, ["сессия", "сессии", "сессий"])}`,
     notConfiguredTitle: "PostHog не подключён",
     notConfiguredBody:
       "Страница читает сессии через HogQL API. Задайте POSTHOG_PERSONAL_API_KEY (personal API key со scope query:read) и POSTHOG_PROJECT_ID в окружении и передеплойте.",
@@ -713,10 +891,6 @@ export const ru = {
       `${n} ${ruPlural(n, ["событие", "события", "событий"])}`,
     durationSec: (n: number) => `${n} сек`,
     durationMin: (n: number) => `${n} мин`,
-    timeAgoNow: "только что",
-    timeAgoMin: (n: number) => `${n} мин назад`,
-    timeAgoHr: (n: number) => `${n} ч назад`,
-    timeAgoDay: (n: number) => `${n} дн назад`,
     endedOn: (path: string) => `Завершено на ${path}`,
     replay: "Запись сессии ↗",
     showMore: "Показать ещё",
@@ -745,6 +919,9 @@ export const ru = {
       welcome_signin_failed: "не смог(ла) войти после оплаты",
       welcome_fallback_shown: "показан резервный вход",
     },
+    // #512: «вошёл» читается из Clerk-id событий сессии (после #466 почты нет).
+    signedIn: "Вошёл в аккаунт",
+    signedInTitle: (id: string) => `Аккаунт ${id}`,
   },
   analyticsFilters: {
     presetAll: "Все",
@@ -770,6 +947,8 @@ export const ru = {
     firstTouch: "Первое касание",
     lastTouch: "Последнее касание",
     reset: "Сбросить",
+    apply: "Применить",
+    presetsAria: "Период",
   },
   charts: {
     approxBadge: "ПРИБЛ.",
@@ -783,6 +962,11 @@ export const ru = {
     ofPrev: (pct: string) => `${pct} от пред. шага`,
     noSubscriptionsYet: "Подписок пока нет.",
     subs: "подписок",
+    // #512: нет данных за прошлый период — это не «с нуля»
+    noPrevious: "в прошлом периоде нет данных",
+    deltaPoints: (v: string) => `${v} п.п.`,
+    deltaUpAria: "рост",
+    deltaDownAria: "снижение",
   },
   formSubmit: {
     savingDefault: "Сохранение…",
@@ -804,25 +988,29 @@ export const ru = {
     cancel: "Отмена",
   },
   imageUpload: {
-    notAnImage: "Это не похоже на файл изображения.",
-    uploadFailed: "Не удалось загрузить",
+    uploadFailed:
+      "Не удалось загрузить файл. Обновите страницу и, если понадобится, войдите заново. Если ошибка повторится — сообщите разработчику.",
     altPreview: (label: string) => `${label} — превью`,
     dropOrClickToReplace: "Перетащите или нажмите, чтобы заменить",
-    couldntLoadUrl: "Не удалось загрузить этот URL",
+    couldntLoadUrl: "Картинка по этой ссылке не открывается",
     dropImage: "Перетащите изображение",
     orBrowse: "или выберите файл",
-    formatHint: "PNG, JPG, WebP · загрузка в Blob",
+    formatHint: "PNG, JPG, WebP, AVIF или GIF · до 15 МБ",
     uploadingPercent: (percent: string) => `Загрузка · ${percent}%`,
-    urlPlaceholder: "/shows/my-show-poster.png — или перетащите файл выше",
+    urlPlaceholder: "Ссылка на картинку — появится сама после загрузки",
     dismiss: "Закрыть",
+    unsupportedType:
+      "Этот формат не подходит. Загрузите PNG, JPG, WebP, AVIF или GIF.",
+    tooLarge: "Файл больше 15 МБ. Сожмите изображение и загрузите снова.",
+    urlAria: (label: string) => `${label}: ссылка на картинку`,
   },
   showForm: {
     identityKicker: "Основное",
-    identityTitle: "Название, slug и описание",
+    identityTitle: "Название, адрес страницы и описание",
     titleLabel: "Название",
     titlePlaceholder: "QUÉDATE CONMIGO",
-    slugLabel: "Slug",
-    slugHint: "строчные-латиницей-через-дефис",
+    slugLabel: "Адрес страницы (slug)",
+    slugHint: "matio.tv/shows/… — строчная латиница, цифры, дефисы",
     slugPlaceholder: "quedate-conmigo",
     descriptionLabel: "Описание",
     descriptionPlaceholder: "Одно-два предложения, которые продают сериал.",
@@ -830,14 +1018,15 @@ export const ru = {
     genreHint: "Через запятую. Показываются тегами в каталоге.",
     genrePlaceholder: "romance, thriller, drama",
     artworkKicker: "Обложки",
-    artworkTitle: "Постер и hero",
+    artworkTitle: "Постер и большая обложка",
     artworkHint:
       "Перетащите файл для загрузки — превью показывает точный кадр, который отрисует сайт.",
     posterLabel: "Постер",
-    posterHint: "Портрет 2:3 · 1024×1536. Карточки каталога + запасной OG.",
-    heroLabel: "Hero",
+    posterHint:
+      "Портрет 2:3 · 1024×1536. Карточки каталога; запасной фон картинки для соцсетей, если нет большой обложки.",
+    heroLabel: "Большая обложка",
     heroHint:
-      "Широкий ≈21:9 · 2560×1080, без впечатанного названия. Страница сериала + hero на главной. Ключевые объекты — в центральных 60%.",
+      "Широкая ≈21:9 · 2560×1080, без впечатанного названия. Страница сериала, главный баннер, картинка для соцсетей и приложение. Ключевые объекты — в центральных 60%.",
     visibilityKicker: "Видимость",
     visibilityTitle: "Статус и размещение",
     statusLabel: "Статус",
@@ -850,12 +1039,20 @@ export const ru = {
       "В каких рядах на главной появляется этот сериал. Может быть в обоих, в одном или ни в одном (страница всё равно доступна по URL).",
     justReleasedLabel: "Только вышло",
     popularNowLabel: "Популярное сейчас",
-    unsavedChanges: "Несохранённые изменения",
-    allChangesSaved: "Все изменения сохранены",
-    cancel: "Отмена",
-    saving: "Сохранение…",
     createShow: "Создать сериал",
     saveChanges: "Сохранить изменения",
+    slugChangeWarning: (oldSlug: string) =>
+      `Сериал опубликован. После сохранения старые ссылки на /shows/${oldSlug} и /watch/${oldSlug} перестанут открываться: в YouTube и рекламе, в разделе «Ссылки», в уже отправленных письмах. Отдельного перенаправления со старого адреса нет.`,
+    uploadInProgress:
+      "Обложка ещё загружается. Дождитесь конца загрузки и сохраните ещё раз.",
+  },
+  // Вопрос формы, когда ссылка уводит от несохранённых правок
+  // (components/admin/unsaved-guard.tsx).
+  leaveGuard: {
+    title: "Уйти без сохранения?",
+    message: "На странице есть несохранённые изменения. Если уйти, они пропадут.",
+    stay: "Остаться",
+    leave: "Уйти без сохранения",
   },
   // Копия для типизированных кодов ошибок AdminFormState (createShow /
   // updateShow / createActor / updateActor в app/admin/actions.ts) — тот же
@@ -864,15 +1061,15 @@ export const ru = {
   formErrors: {
     titleRequired: "Укажите название.",
     nameRequired: "Укажите имя.",
-    slugRequired: "Укажите slug.",
+    slugRequired: "Укажите адрес страницы (slug).",
     slugInvalid:
-      "Slug — только строчные латинские буквы, цифры и дефисы.",
-    slugTaken: "Такой slug уже занят — выберите другой.",
+      "Адрес страницы (slug) — только строчные латинские буквы, цифры и дефисы.",
+    slugTaken: "Этот адрес страницы уже занят — выберите другой.",
     episodeNumberInvalid: "Номер эпизода — целое число от 1.",
     episodeNumberTaken:
       "Этот номер в сезоне уже занят — выберите другой.",
     introMarkersInvalid:
-      "Маркеры интро: целые секунды, конец позже начала.",
+      "Пропуск заставки: время в секундах или м:сс, заполните оба поля или ни одного; «Конец» позже «Начала» и раньше конца видео.",
     // Сезоны и удаление эпизода (#195). Причина отказа удалить — та же, что
     // fork.deleteBlockedByChoices, но как ответ формы: на странице сезона
     // рёбер не видно, и кнопку там не спрятать.
@@ -908,6 +1105,10 @@ export const ru = {
       "Публикация заблокирована: вариант развилки ведёт в эпизод, который больше не ветка своего родителя.",
     publishBranchCycle:
       "Публикация заблокирована: переходы между эпизодами образуют цикл.",
+    // Форма сериала показывает это вместо общего slugTaken: адрес может
+    // держать УДАЛЁННЫЙ сериал, которого нет ни в одном списке (#512).
+    showSlugTaken:
+      "Этот адрес страницы уже занят другим сериалом — возможно, удалённым. Выберите другой.",
   },
   statusSelect: {
     draft: "Черновик",
@@ -924,6 +1125,10 @@ export const ru = {
     whoCanWatch: "Кто может смотреть",
     whoCanWatchHint:
       "Бесплатно — все, без аккаунта. С аккаунтом — любой вошедший пользователь. По подписке — только платные подписчики.",
+    // Список в строке эпизода на странице сезона (#512): сохраняется сразу.
+    rowAria: (number: number) => `Кто может смотреть эпизод ${number}`,
+    saved: "Сохранено",
+    notSaved: "Не сохранено — доступ остался прежним. Попробуйте ещё раз.",
   },
   timeSeriesChart: {
     metricTrials: "Превью",
@@ -937,13 +1142,21 @@ export const ru = {
     total: (n: number | string) => `всего ${n}`,
     noData: "Нет данных за этот период.",
     peak: (n: number | string) => `пик ${n}`,
+    chartAria: (
+      metric: string,
+      from: string,
+      to: string,
+      total: string,
+      peak: string,
+    ) => `${metric} с ${from} по ${to}: всего ${total}, пик ${peak}`,
   },
   uploadWidget: {
-    invalidVideoFile: "Это не похоже на видеофайл.",
-    failedToStartUpload: "Не удалось начать загрузку",
+    invalidVideoFile:
+      "Это не видеофайл. Подойдут MP4, MOV, MKV, WebM и другие видеоформаты.",
+    failedToStartUpload: "Не удалось начать загрузку. Попробуйте ещё раз.",
     uploadFailed: "Загрузка не удалась",
     uploadFinishedButMarkFailed:
-      "Загрузка завершена, но сервер не смог отметить эпизод как обрабатываемый",
+      "Файл загружен, но привязать его к эпизоду не удалось.",
     dropVideoPrefix: "Перетащите видео сюда или ",
     browse: "выберите файл",
     acceptedFormatsHint:
@@ -952,7 +1165,6 @@ export const ru = {
     remove: "Убрать",
     preparingUpload: "Подготовка загрузки…",
     uploadingProgress: (percent: string) => `Загрузка · ${percent}%`,
-    transcodingNotice: "Транскодирование на Mux — страница обновится сама",
     startUpload: "Начать загрузку",
     dismiss: "Закрыть",
     // Обрыв связи — штатная часть многогигабайтной загрузки, а не поломка:
@@ -966,12 +1178,22 @@ export const ru = {
     // Пост-загрузочные состояния (#136): «обрабатывается» — не ошибка, и это
     // надо говорить прямым текстом, иначе человек перезаливает готовый файл.
     transcodingWait:
-      "Видео загружено ✓ Идёт обработка на Mux — обычно несколько минут. Страницу можно закрыть: серия появится сама.",
+      "Видео загружено ✓ Идёт обработка на Mux — обычно несколько минут. Страницу можно закрыть: эпизод появится сам.",
     transcodingDone: "Готово — видео обработано и привязано к эпизоду.",
     processingBanner:
       "Видео уже загружено и обрабатывается на Mux — это не ошибка. Обычно занимает несколько минут; страница обновится сама.",
     erroredBanner:
       "Mux не смог обработать загруженное видео. Попробуйте перекодировать файл (MP4, H.264) и загрузить заново.",
+    // Ошибки и предупреждения после переделки (#512).
+    muxUnavailable:
+      "Не удалось начать загрузку: видеохостинг Mux не принял запрос. Попробуйте ещё раз через минуту.",
+    markFailedHint:
+      "Файл уже в Mux целиком. Нажмите «Попробовать снова» — повторим только последний шаг, загружать заново не нужно.",
+    replaceLiveWarning:
+      "Эпизод сейчас опубликован. Как только новый файл загрузится, прежнее видео отключится, и эпизод пропадёт с сайта до конца обработки — обычно на несколько минут. Вернуть прежнее видео из админки нельзя.",
+    replaceReadyWarning:
+      "У эпизода уже есть готовое видео. Как только новый файл загрузится, прежнее отключится, и до конца обработки у эпизода не будет видео. Вернуть прежнее видео из админки нельзя.",
+    replaceVideo: "Заменить видео",
   },
   adminUi: {
     dangerZone: "Опасная зона",
@@ -981,6 +1203,10 @@ export const ru = {
     processing: "Обработка",
     breadcrumbs: "Путь к странице",
     loading: "Загрузка…",
+  },
+  // Поиск по строкам списка (RowFilter): счётчик один на все списки.
+  rowFilter: {
+    count: (shown: number, total: number) => `найдено ${shown} из ${total}`,
   },
   links: {
     eyebrow: "Маркетинг",
@@ -1039,13 +1265,27 @@ export const ru = {
     colCreated: "Создана",
     copy: "Копировать",
     copied: "Скопировано",
-    copyAria: (name: string) => `Скопировать ссылку «${name}»`,
+    copyAria: (name: string) => `Копировать ссылку «${name}»`,
     archive: "В архив",
     archiveConfirm: (name: string) =>
       `Убрать «${name}» в архив? Сессии по её меткам останутся в аналитике; комбинацию меток можно будет использовать снова.`,
     empty: "Ссылок пока нет — создайте первую выше.",
     consentNote:
       "Метки пишутся только после согласия на cookies (с 19.10.2026 — во всех странах), поэтому часть кликов оседает в «(direct)».",
+    copyFailed:
+      "Не удалось скопировать — выделите ссылку в поле и скопируйте вручную.",
+    copyManualLabel: (name: string) => `Ссылка «${name}» — выделите и скопируйте`,
+    // Черновик и удалённый сериал не открываются публично (#512): такие цели
+    // не прячем (ссылку можно готовить заранее), но помечаем.
+    targetGroupPublished: "Опубликованные сериалы",
+    targetGroupUnpublished: "Не опубликованы — ссылка пока не откроется",
+    targetUnpublishedWarning:
+      "Сериал ещё не опубликован: пока его не опубликуют, ссылка не откроется. Создать её заранее можно.",
+    healthUnpublished: "не опубликован",
+    healthMissing: "сериала нет",
+    healthHint:
+      "Пометка у адреса — ссылка ведёт на сериал, который сейчас не открывается: он не опубликован или удалён.",
+    archivePending: "Убираем…",
   },
   reminders: {
     kicker: "Рассылка",
@@ -1054,18 +1294,17 @@ export const ru = {
       `${n} ${ruPlural(n, ["адрес ждёт", "адреса ждут", "адресов ждут"])}`,
     description:
       "Зрители, оставившие почту после финала. Выберите вышедший эпизод — каждому уйдёт письмо со ссылкой на него.",
-    episodeAria: "Эпизод для рассылки",
     episodeOption: (s: number, e: number, title: string | null) =>
       `S${s} · E${e}${title ? ` — ${title}` : ""}`,
-    confirmSend: (n: number) =>
-      `Отправить письмо ${n} ${ruPlural(n, ["адресу", "адресам", "адресам"])}?`,
-    sendCta: "Отправить",
+    confirmSend: (p: { count: number; episode: string; show: string }) =>
+      `Письмо о новом эпизоде сериала «${p.show}» (${p.episode}) уйдёт ${p.count} ${ruPlural(p.count, ["адресу", "адресам", "адресам"])}.\n\nОтменить отправку нельзя: письма уходят сразу, а эти адреса перестают ждать письма.`,
+    sendCta: "Разослать письма",
     sendPending: "Отправляем…",
     sentOk: (n: number) =>
       `Отправлено ${n} ${ruPlural(n, ["письмо", "письма", "писем"])}.`,
     noPending:
       "Пока никто не ждёт письма. Форма показывается зрителям после финального эпизода сериала.",
-    sentSoFar: (n: number) => `Всего отправлено: ${n}`,
+    sentSoFar: (n: number) => `Уже уведомлено адресов: ${n}`,
     notConfigured:
       "Resend не подключён — задайте RESEND_API_KEY, чтобы отправлять письма. Адреса при этом продолжают сохраняться.",
     publishFirst:
@@ -1076,6 +1315,16 @@ export const ru = {
     errorSendFailed:
       "Resend вернул ошибку — часть писем могла не уйти. Проверьте дашборд Resend и попробуйте ещё раз.",
     errorUnknown: "Что-то пошло не так. Попробуйте ещё раз.",
+    episodeLabel: "Эпизод, о котором письмо",
+    summary: (p: { count: number; episode: string }) =>
+      `${p.count} ${ruPlural(p.count, ["адрес получит", "адреса получат", "адресов получат"])} письмо про ${p.episode}.`,
+    capNote: (cap: number, left: number) =>
+      `За одну рассылку уходит не больше ${cap} писем. Ещё ${left} ${ruPlural(left, ["адрес останется", "адреса останутся", "адресов останутся"])} ждать — разошлите ещё раз.`,
+    confirmTitle: "Разослать письма?",
+    confirmCta: "Разослать",
+    rejected: (n: number) =>
+      `${n} ${ruPlural(n, ["адрес отклонён", "адреса отклонены", "адресов отклонено"])} почтовым сервисом: письмо на них не ушло, и повторно они в рассылку не попадут.`,
+    allSent: "Все адреса, ждавшие письма, обработаны.",
   },
   // Story ideas sent through the public /ideas landing (#297). Read-only:
   // the panel lists and deletes (spam, a fan's request) and never edits.
@@ -1089,24 +1338,26 @@ export const ru = {
     },
     empty: "Идей пока нет. Форма живёт на странице /ideas.",
     colReceived: "Получена",
-    colSeries: "Сериал",
-    colWorkingTitle: "Рабочее название",
-    colLogline: "Логлайн",
-    colName: "Имя",
-    colEmail: "Email",
-    colLocale: "Язык",
-    colMarketing: "Письма",
     colSource: "Источник · кампания",
     continuation: "Продолжение",
     newSeries: "Новый сериал",
     showGone: "сериал удалён",
     yes: "да",
     no: "нет",
-    open: "Открыть",
     delete: "Удалить",
-    deleteConfirm: "Удалить эту идею? Это действие необратимо.",
+    deleteConfirm: (title: string) =>
+      `Удалить идею «${title}»? Будут стёрты текст истории, имя и адрес автора. Это действие необратимо.`,
     retentionNote:
       "Каждая идея удаляется автоматически через 24 месяца после отправки. «Источник · кампания» — первое касание; пусто, если у автора не было маркетингового согласия.",
+    colPitch: "Идея",
+    colAuthor: "Автор",
+    // Поиск только по строкам на странице (#512): в адрес и в логи ничего
+    // не уходит.
+    searchLabel: "Поиск по идеям",
+    searchPlaceholder: "Название, логлайн, автор или email",
+    searchEmpty:
+      "Среди показанных идей ничего не нашлось. Поиск не заглядывает в текст истории.",
+    deleteFailed: "Не удалось удалить идею. Попробуйте ещё раз.",
   },
   ideaDetail: {
     back: "Идеи",
@@ -1138,8 +1389,13 @@ export const ru = {
     lastTouch: "Последнее касание",
     deleteDescription:
       "Удаление стирает идею целиком. Для спама и по просьбе автора (письмо на maksym@matio.tv) — тогда запишите id в реестр заявок. Это действие необратимо.",
-    deleteConfirm: "Удалить эту идею? Это действие необратимо.",
+    deleteConfirm: (title: string) =>
+      `Удалить идею «${title}»? Будут стёрты текст истории, имя и адрес автора. Это действие необратимо.`,
     deleteThisIdea: "Удалить идею",
+    deleteFailed: "Не удалось удалить идею. Попробуйте ещё раз.",
+    pagerLabel: "Соседние идеи",
+    newer: "Новее",
+    older: "Старее",
   },
   // Job applications sent through the public /careers page (#376). Read and
   // delete only — no edit, no candidate statuses (registry).
@@ -1158,11 +1414,12 @@ export const ru = {
     colReceived: "Получена",
     colName: "Имя",
     colPosition: "Вакансия",
-    colLocation: "Город",
     colEmail: "Email",
-    open: "Открыть",
     retentionNote:
       `Каждая заявка удаляется автоматически через ${JOB_APPLICATION_RETENTION_MONTHS} ${ruPlural(JOB_APPLICATION_RETENTION_MONTHS, ["месяц", "месяца", "месяцев"])} после отправки.`,
+    searchLabel: "Поиск по заявкам",
+    searchPlaceholder: "Имя, город или email",
+    searchEmpty: "Среди показанных заявок ничего не нашлось.",
   },
   careerDetail: {
     back: "Заявки",
@@ -1188,10 +1445,14 @@ export const ru = {
     idLabel: "Id",
     deleteDescription:
       "Удаление стирает заявку целиком. Для спама и по просьбе кандидата (письмо на maksym@matio.tv) — тогда запишите id в реестр заявок. Это действие необратимо.",
-    deleteConfirm: "Удалить эту заявку? Это действие необратимо.",
+    deleteConfirm: (name: string, role: string) =>
+      `Удалить заявку: ${name}, ${role}? Будут стёрты контакты, ссылки и текст кандидата. Это действие необратимо.`,
     deleteThis: "Удалить заявку",
     delete: "Удалить",
     deleteFailed: "Не удалось удалить заявку. Попробуйте ещё раз.",
+    pagerLabel: "Соседние заявки",
+    newer: "Новее",
+    older: "Старее",
   },
 };
 
@@ -1199,7 +1460,6 @@ export type AdminDict = typeof ru;
 
 export const en: AdminDict = {
   language: {
-    label: "Language",
     ru: "Русский",
     en: "English",
     switchAria: "Switch admin language",
@@ -1253,14 +1513,18 @@ export const en: AdminDict = {
     delete: "Delete",
     deleteConfirm: (name: string) =>
       `Delete actor "${name}"? They will disappear from every show page. This cannot be undone.`,
+    searchLabel: "Search actors",
+    searchPlaceholder: "Name, page address or archetype",
+    searchEmpty: "No actor matches the search.",
   },
   actorForm: {
     identityKicker: "Identity",
-    identityTitle: "Name, slug & bio",
+    identityTitle: "Name, page address & bio",
     nameLabel: "Name",
     namePlaceholder: "NOVA",
-    slugLabel: "Slug",
-    slugHint: "lowercase-letters-and-hyphens",
+    slugLabel: "Page address (slug)",
+    slugHint:
+      "Lowercase letters, digits and hyphens. The actor's page on the site: /actors/…",
     slugPlaceholder: "nova",
     taglineLabel: "Archetype",
     taglineHint: "One line under the name — e.g. the character archetype.",
@@ -1275,6 +1539,13 @@ export const en: AdminDict = {
     avatarHint:
       "Square 1:1 · 512×512 or larger. Used for the cast circle, hover card, and actor page.",
     createActor: "Create actor",
+    slugChangeWarning: (oldPath: string, indexed: boolean) =>
+      `The address will change: ${oldPath} will stop opening, and there is no redirect to the new one.${
+        indexed
+          ? " The old address is in the sitemap for search engines and linked from show pages."
+          : ""
+      }`,
+    saveChanges: "Save changes",
   },
   actorEdit: {
     backToActors: "Actors",
@@ -1289,6 +1560,7 @@ export const en: AdminDict = {
     deleteConfirm: (name: string) =>
       `Delete actor "${name}"? This cannot be undone.`,
     deleteThisActor: "Delete actor",
+    showDeleted: "deleted",
   },
   showsList: {
     eyebrow: "Catalog",
@@ -1298,17 +1570,56 @@ export const en: AdminDict = {
     newShow: "New show",
     noShowsYet: "No shows yet.",
     createFirstShow: "Create the first show",
-    featured: "Featured",
+    featured: "On the home banner",
     justReleased: "Just released",
     popular: "Popular",
     seasonCount: (n: number) => `${n} ${n === 1 ? "season" : "seasons"}`,
     updatedDate: (date: string) => `updated ${date}`,
-    edit: "Edit",
     delete: "Delete",
-    deleteConfirm: (title: string) =>
-      `Delete "${title}"? This cannot be undone.`,
+    // Deleting a show is a SOFT delete (softDeleteShow stamps deleted_at):
+    // the rows stay, but the panel cannot bring it back and the address
+    // stays taken.
+    deleteConfirm: (p: {
+      title: string;
+      slug: string;
+      seasons: number;
+      episodes: number;
+      published: boolean;
+      onBanner: boolean;
+    }) =>
+      [
+        `"${p.title}" will disappear from the catalog and from the admin panel.` +
+          (p.published
+            ? " It is published right now — its page will stop opening."
+            : "") +
+          (p.onBanner ? " The home banner will be left empty." : ""),
+        p.seasons > 0
+          ? `${p.seasons} ${p.seasons === 1 ? "season" : "seasons"} and ${p.episodes} ${p.episodes === 1 ? "episode" : "episodes"} stay in the database with viewers' progress, but nothing will be able to open them.`
+          : null,
+        `The show can only be brought back through the database. The page address /shows/${p.slug} stays taken: a new show cannot be created with it.`,
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
     statusDraft: "draft",
     statusPublished: "published",
+    deleteTitle: "Delete this show?",
+    deleteConfirmLabel: "Delete show",
+    filterAria: "Filter by status",
+    filterAll: "All",
+    filterPublished: "Published",
+    filterDraft: "Drafts",
+    searchLabel: "Search by title or page address",
+    searchPlaceholder: "Find a show…",
+    searchEmpty: "No shows match this search.",
+    episodeSummary: (total: number, ready: number) =>
+      total === 0
+        ? "no episodes"
+        : `${total} ${total === 1 ? "episode" : "episodes"} · ${ready} ready`,
+    noShowsHint:
+      "Create the first show — seasons and episodes are added on its page.",
+    noPublished: "No published shows yet.",
+    noDrafts: "No drafts — every show is published.",
+    showAll: "Show all",
   },
   errorBoundary: {
     title: "Something went wrong",
@@ -1347,7 +1658,7 @@ export const en: AdminDict = {
     // "by last update" — no canceled_at column; the window keys on
     // updated_at (last webhook mirror), so this is an approximation.
     kpiCancellationsSub: (range: string) => `${range} · by last update`,
-    kpiActiveSub: (n: number) => `${n} active × $38`,
+    kpiActiveSub: (n: number, price: number) => `${n} active × $${price}`,
     kpiServicedSub: (n: number | string) => `${n} serviced`,
     kpiNewSubs: "New subs",
     // How many of the new subs came via the pay-first guest checkout
@@ -1408,7 +1719,7 @@ export const en: AdminDict = {
     topShowsEmpty: "No subscriber watch progress recorded yet.",
     sectionWatchTimeMux: "Watch time · Mux Data",
     sectionWatchTimeMuxHint: (window: string) =>
-      `real playback · ${window} · hero excluded · consenting viewers only`,
+      `real playback · ${window} · home banner video excluded · consenting viewers only`,
     muxClampedNotice:
       "Mux Data caps at a 30-day window — showing the last 30 days even though the dashboard range is wider.",
     muxNotConnectedPrefix: "Not connected. Add a Mux access token with",
@@ -1424,7 +1735,7 @@ export const en: AdminDict = {
     kpiAvgView: "Avg view",
     kpiAvgViewSub: "per view",
     muxByShowViews: (n: number) =>
-      `${n.toLocaleString()} view${n === 1 ? "" : "s"}`,
+      `${n.toLocaleString("en-GB")} view${n === 1 ? "" : "s"}`,
     campaignTableEmpty:
       "No campaign data in this range. Tag landing URLs with utm_source / utm_medium / utm_campaign to attribute.",
     campaignSessionsNote:
@@ -1468,7 +1779,7 @@ export const en: AdminDict = {
     efMemberEpisodesLabel: "Member episodes · linked users",
     efCompleted: (n: number | string) => `${n} completed`,
     efViewers: (n: number) =>
-      `${n.toLocaleString()} viewer${n === 1 ? "" : "s"}`,
+      `${n.toLocaleString("en-GB")} viewer${n === 1 ? "" : "s"}`,
     efNoMemberViews: "No member-episode views yet.",
     efDepthLabel: "Free-tier depth · sessions reaching episode N",
     efDepthNote:
@@ -1479,7 +1790,7 @@ export const en: AdminDict = {
     // “browsers” = distinct trial cookies in range (one cookie can open
     // several shows → sessions exceed browsers).
     kpiFreeSessionsSub: (viewers: number) =>
-      `${viewers.toLocaleString()} browser${viewers === 1 ? "" : "s"}`,
+      `${viewers.toLocaleString("en-GB")} browser${viewers === 1 ? "" : "s"}`,
     kpiPlayed: "Started watching",
     kpiPctOfSessions: (pct: number | string) => `${pct}% of sessions`,
     kpiEngaged2: "2+ episodes",
@@ -1500,13 +1811,12 @@ export const en: AdminDict = {
     organicDepthNote: (avg: number | string) =>
       `Avg ${avg} episodes per session among those that played. Session counts are a floor: the 10-mints-per-(IP, show)-hour cap silently drops tracking on hot networks (CGNAT, webviews), and visitors without cookie consent (asked in every country since 2026-10-19) carry no UTM cookies.`,
     sectionSources: "Traffic sources",
-    sourcesBySourceLabel: "Sessions by source",
     sourcesEmpty:
       "No tagged traffic yet — create a tracked link and share it.",
     sourceSessionsCount: (n: number) =>
-      `${n.toLocaleString()} session${n === 1 ? "" : "s"}`,
+      `${n.toLocaleString("en-GB")} session${n === 1 ? "" : "s"}`,
     sourceRowSub: (viewers: number) =>
-      `${viewers.toLocaleString()} browser${viewers === 1 ? "" : "s"}`,
+      `${viewers.toLocaleString("en-GB")} browser${viewers === 1 ? "" : "s"}`,
     tableColSessions: "Sessions",
     tableColPlayedPct: "Played",
     tableColAvgEps: "Eps/session",
@@ -1526,7 +1836,7 @@ export const en: AdminDict = {
     tlColAllTime: "All time",
     showDepthTitle: (title: string) => `Depth · ${title}`,
     showDepthHint: (started: number, range: string) =>
-      `${started.toLocaleString()} session${started === 1 ? "" : "s"} · ${range}`,
+      `${started.toLocaleString("en-GB")} session${started === 1 ? "" : "s"} · ${range}`,
     showDepthPlayed: (n: number | string) => `started watching: ${n}`,
     showDepthBarsNote:
       "Sessions that reached episode N (cumulative, by furthest episode started).",
@@ -1548,9 +1858,9 @@ export const en: AdminDict = {
       "Of the in-range signups — saved watch progress (watch_progress, DB)",
     sfBySourceLabel: "Visitors by source (PostHog)",
     sfBySourceEmpty: "No pageviews in range.",
-    sfSourceRowSub: (wall: number) => `saw the wall: ${wall.toLocaleString()}`,
+    sfSourceRowSub: (wall: number) => `saw the wall: ${wall.toLocaleString("en-GB")}`,
     sfVisitorsCount: (n: number) =>
-      `${n.toLocaleString()} visitor${n === 1 ? "" : "s"}`,
+      `${n.toLocaleString("en-GB")} visitor${n === 1 ? "" : "s"}`,
     sfConsentNote:
       "Visitors and Wall are PostHog persons: only browsers that consented to marketing cookies are counted (asked in every country since 2026-10-19), so they are a floor. Signed up and Watched come from our own DB.",
     sfNotConnected1:
@@ -1561,47 +1871,51 @@ export const en: AdminDict = {
       "Mandatory signup (REQUIRE_SIGNUP) has been on since 2026-07-16: anonymous sessions are no longer minted and this funnel stops filling. The live top of funnel is in “Signup funnel” above.",
   },
   showNew: {
-    backToShows: "Shows",
-    eyebrow: "New show",
     heading: "Create a show",
     subheading: "You can add seasons and episodes after it’s created.",
   },
   showEdit: {
-    backToShows: "Shows",
     viewOnSite: "View on site",
-    homeHeroKicker: "Home hero",
-    featuredShowTitle: "Featured show",
+    homeHeroKicker: "Home page",
+    featuredShowTitle: "Home banner",
     heroCurrentDescription:
-      "This show is the home-page hero. Only one show can hold the hero at a time.",
-    removeFromHero: "Remove from hero",
+      "This show is on the home page's main banner right now. Only one show can be there.",
+    removeFromHero: "Take off the banner",
     heroPromoteDescription:
-      "Promote this show to the home-page hero. The current hero will be unfeatured.",
+      "Put this show on the home page's main banner. The show that is there now will be taken off.",
     heroPublishFirstDescription:
-      "Publish the show first — only published shows can be featured.",
-    featureOnHome: "Feature on home",
+      "Publish the show first — only published shows can go on the home banner.",
+    featureOnHome: "Put on the banner",
     contentKicker: "Content",
-    seasonsTitle: "Seasons",
+    seasonsTitle: "Seasons and episodes",
     seasonCount: (n: number) => `${n} ${n === 1 ? "season" : "seasons"}`,
-    noSeasonsEmptyState: "No seasons yet. Add the first one below.",
     seasonLabel: (n: number) => `Season ${n}`,
-    episodes: "Episodes",
-    deleteSeasonConfirm: (n: number) =>
-      `Delete Season ${n}? All its episodes will also be removed.`,
-    delete: "Delete",
-    seasonNumberPlaceholder: "#",
+    // Deleting a season is a REAL delete: the cascade takes the episodes and,
+    // with them, viewers' watch_progress and watch_segments. Mux keeps the
+    // videos.
+    deleteSeasonConfirm: (n: number, p: { episodes: number; branches: number }) =>
+      p.episodes + p.branches === 0
+        ? `Season ${n} is empty — it has no episodes. It will be deleted for good.`
+        : [
+            `Season ${n} will be deleted for good, together with ${p.episodes} ${p.episodes === 1 ? "episode" : "episodes"}` +
+              (p.branches > 0
+                ? ` and ${p.branches} ${p.branches === 1 ? "branch" : "branches"}`
+                : "") +
+              ".",
+            "Viewers' watch progress and the viewing statistics for those episodes are erased with them, and the forks leading into those episodes disappear. The videos themselves stay in Mux.",
+            "This cannot be undone.",
+          ].join("\n\n"),
+    seasonNumberPlaceholder: "No.",
     seasonNumberAria: "Season number",
     seasonTitlePlaceholder: "Title (optional)",
     seasonTitleAria: "Season title",
     add: "Add",
-    dangerZone: "Danger zone",
     deleteShowDescription:
-      "Deleting removes this show from the catalog. Seasons and episodes go with it.",
-    deleteShowConfirm: (title: string) =>
-      `Delete "${title}"? This cannot be undone.`,
+      "The show disappears from the catalog and from the admin panel. Its seasons, episodes and viewers' progress stay in the database, but the show can only be brought back through the database, and its page address stays taken.",
     deleteThisShow: "Delete this show",
     statusDraft: "draft",
     statusPublished: "published",
-    featured: "Featured",
+    featured: "On the home banner",
     castKicker: "Cast",
     castTitle: "Virtual actors",
     castCount: (n: number) => `${n} ${n === 1 ? "actor" : "actors"}`,
@@ -1621,41 +1935,81 @@ export const en: AdminDict = {
     allActorsAdded: "Every existing actor is already in the cast.",
     noActorsExistHint: "No actors exist yet — create them first.",
     manageActorsLink: "Manage actors →",
+    sectionNavAria: "Sections of the show page",
+    navEpisodes: "Episodes",
+    navDetails: "Details",
+    navArtwork: "Artwork",
+    navCast: "Cast",
+    navReminders: "Email",
+    seasonSummary: (c: { total: number; ready: number; branches: number }) =>
+      (c.total === 0
+        ? "no episodes"
+        : `${c.total} ${c.total === 1 ? "episode" : "episodes"} · ${c.ready} ready`) +
+      (c.branches > 0
+        ? ` · ${c.branches} ${c.branches === 1 ? "branch" : "branches"}`
+        : ""),
+    noSeasonsTitle: "No seasons yet",
+    noSeasonsHint:
+      "Add the first season below — episodes are added inside a season.",
+    noEpisodesInSeason: "This season has no episodes yet.",
+    addEpisode: "Add an episode",
+    newSeasonLabel: "New season",
+    deleteSeasonTitle: (n: number) => `Delete Season ${n}?`,
+    deleteSeasonLabel: "Delete season",
+    heroDraftDescription:
+      "This show is marked for the home banner, but it is not published right now, so the banner does not show it. Once published, it goes back on the banner.",
+    newTabHint: "opens in a new tab",
   },
   season: {
     seasonN: (n: number) => `Season ${n}`,
-    episodeCountReady: (count: number, ready: number) =>
-      `${count} ${count === 1 ? "episode" : "episodes"} · ${ready} ready`,
     panelKickerContent: "Content",
     panelTitleEpisodes: "Episodes",
-    emptyEpisodes: "No episodes yet. Add the first one below.",
     edit: "Edit",
     deleteEpisodeConfirm: (number: number, title: string) =>
-      `Delete episode ${number} "${title}"? This cannot be undone.`,
+      `Delete episode ${number} "${title}"?\n\nViewers' watch progress and the watch statistics of this episode go with it. The video file stays in Mux. This cannot be undone.`,
     delete: "Delete",
-    addAnEpisode: "Add an episode",
+    addAnEpisode: "New episode",
     fieldNumber: "Number",
     fieldTitle: "Title",
     episodeTitlePlaceholder: "Episode title",
     fieldDescription: "Description",
     descriptionPlaceholder: "Optional synopsis.",
-    addEpisodeButton: "Add episode",
+    emptyEpisodesTitle: "This season has no episodes yet",
+    emptyEpisodesHint:
+      "Add the first one in the form below — its page opens next, and that is where the video is uploaded.",
+    deleteEpisodeTitle: (number: number) => `Delete episode ${number}?`,
+    accessHint:
+      "The “Who can watch” list in an episode's row is saved at once, with no button, and takes effect on the site immediately.",
+    episodeLinkAria: (number: number, title: string) =>
+      `Open episode ${number} "${title}"`,
+    editKicker: "Season",
+    editTitle: "Season number and title",
+    editHint:
+      "Viewers see the title on the show page when the show has more than one season. The number sets the order of seasons on the site.",
+    seasonNumberLabel: "Season number",
+    seasonTitleLabel: "Season title",
+    seasonTitlePlaceholder: "Optional",
+    saveSeason: "Save season",
+    numberHint: (floor: number) =>
+      `The next free number is filled in. Number branches from ${floor}.`,
+    addAndUpload: "Add and go to the video upload",
+    addAnother: "Add and stay here",
+    addPending: "Adding…",
+    addedStay: "Episode added — it is in the list above.",
   },
   episode: {
-    backLabelSeason: (showTitle: string, n: number) =>
-      `${showTitle} · Season ${n}`,
     kickerSeasonEpisode: (s: number, e: number) =>
       `Season ${s} · Episode ${e}`,
     videoKicker: "Video",
     replaceVideo: "Replace video",
     uploadVideo: "Upload video",
     videoUploadHint:
-      "Files upload directly to Mux. After upload, Mux transcodes and the status flips to Ready automatically.",
-    noPreviewYet: "No preview yet",
+      "The file goes straight to the video host, Mux. After the upload Mux processes the video — usually a few minutes — and the status changes to Ready by itself.",
+    noPreviewYet: "No frame yet",
     noVideo: "No video",
     metaStatus: "Status",
     metaDuration: "Duration",
-    metaAssetId: "Asset ID",
+    metaAssetId: "Video ID in Mux",
     metaPlaybackId: "Playback ID",
     detailsKicker: "Details",
     episodeInfo: "Episode info",
@@ -1666,19 +2020,30 @@ export const en: AdminDict = {
     skipIntroBlankHint: "Leave both blank to hide the chip",
     fieldStart: "Start",
     fieldEnd: "End",
-    secondsHint: "seconds",
-    skipIntroPlaceholderStart: "e.g. 5",
-    skipIntroPlaceholderEnd: "e.g. 60",
-    introRangeError: "Intro end must be after intro start.",
+    secondsHint: "seconds or m:ss",
+    skipIntroPlaceholderStart: "e.g. 0:05",
+    skipIntroPlaceholderEnd: "e.g. 1:00",
+    introRangeError: "End must be later than Start.",
     skipIntroExplain:
       "The player shows a “Skip intro” pill while playback is in this window and seeks to End on click.",
     savingPending: "Saving…",
     saveChanges: "Save changes",
     deleteDescription:
-      "Deleting removes this episode and its video link. This cannot be undone.",
+      "The episode is deleted together with viewers' watch progress and its watch statistics. The video file stays in Mux. This cannot be undone.",
     deleteConfirm: (n: number, title: string) =>
-      `Delete episode ${n} "${title}"? This cannot be undone.`,
+      `Delete episode ${n} "${title}"?\n\nViewers' watch progress and the watch statistics of this episode go with it. The video file stays in Mux. This cannot be undone.`,
     deleteThisEpisode: "Delete this episode",
+    deleteTitle: (n: number) => `Delete episode ${n}?`,
+    introIncomplete: "Fill in both fields — or leave both empty.",
+    introNotATime: "Enter a time: seconds (90) or minutes:seconds (1:30).",
+    introPastDuration: (clock: string) =>
+      `End must be before the end of the video (${clock}).`,
+    introDurationNote: (clock: string) => `The video is ${clock} long.`,
+    neighboursAria: "Neighbouring episodes",
+    neighbourLabel: (n: number) => `Episode ${n}`,
+    notOnSiteDraft: "Not on the site yet: the show is not published.",
+    notOnSiteNoVideo: "Not on the site yet: the video is not ready.",
+    techDetails: "Technical details",
   },
   fork: {
     panelKicker: "Branching",
@@ -1710,7 +2075,6 @@ export const en: AdminDict = {
     defaultChoice: "Default when the viewer doesn't pick",
     addChoice: "Add option",
     removeChoice: "Remove",
-    removePending: "Removing…",
     previewTitle: "What the viewer sees",
     previewLocaleAria: "Preview language",
     previewTimer: (s: number) => `${s}s`,
@@ -1729,92 +2093,161 @@ export const en: AdminDict = {
     branchOfBadge: (n: number) => `branch of E${n}`,
     deleteBlockedByChoices:
       "This episode is the target of another episode's fork or transition. Remove it from the options there first, then delete.",
+    unsaved: "There are unsaved changes",
+    removeChoiceAria: (n: number) => `Remove option ${n}`,
+    collapsedHint:
+      "This episode is neither a branch nor a fork — it plays in order, like any other.",
+    openPanel: "Set up branching",
+    becomesBranchWarning:
+      "After saving, this episode becomes a branch: it leaves the episode list on the site, and a viewer reaches it only through a fork.",
+    targetNotBranchOfThis: "not a branch of this episode",
+    targetTaken: "already picked in another option",
   },
   analyticsSpec: {
     eyebrow: "Analytics",
     heading: "Do viewers come back",
     ledgerNote:
-      "Visits, geo and sources come from our own first-party counter (no third-party services); data accrues from the panel's deploy — older periods are empty.",
+      "Visitors, countries and sources come from our own counter, no third-party services. It has been running since July 2026 — earlier periods are empty. Dates are UTC.",
     na: "—",
-    freshNote: "No data for this period yet — the ledger fills from deploy.",
-    filterCustom: "Custom",
-    filterFrom: "from",
-    filterTo: "to",
+    freshNote: "No data for the selected period and filters.",
+    filterCustom: "Custom dates",
+    filterFrom: "Start date",
+    filterTo: "End date",
     filterSource: "Source",
     filterAllSources: "All sources",
     filterCountry: "Country",
     filterAllCountries: "All countries",
-    filterWindow: "liveness window",
-    kpiVisits: "Visits",
+    filterWindow: "Active viewers over",
+    kpiVisits: "Visitors",
     kpiRegistrations: "Registrations",
-    kpiConversion: (pct: string) => `${pct} of visits`,
-    kpiNorthStar: "Deep watch ≥80%",
+    kpiConversion: (pct: string) => `${pct} of visitors`,
+    kpiNorthStar: "Deep watch (≥80%)",
     kpiNorthStarSub: (deep: number, total: number) =>
-      `${deep} of ${total} new users`,
-    kpiReleaseRetention: "Release retention",
+      `${deep} of ${total} new ${total === 1 ? "account" : "accounts"}`,
+    kpiReleaseRetention: "Return to the next episode",
     kpiReleaseRetentionSub: (ret: number, fin: number) =>
       `${ret} of ${fin} finishers`,
-    sectionPulse: "Project pulse",
+    sectionPulse: "Active audience by day",
     pulseHint: (w: number) =>
-      `living audience = unique viewers over a rolling ${w} days`,
-    pulseNetWeek: (added: number, lost: number) =>
-      `this week (+${added} new · −${lost} lost)`,
-    pulseWau: (w: number) => `Living audience (${w}d)`,
+      `line — signed-in viewers who watched anything in the last ${w} days; bars — new and returning that day, below — lost (7 days without watching)`,
+    pulseNetWeek: (added: number, lost: number, days: number) =>
+      `last ${days} ${days === 1 ? "day" : "days"} of the range: +${added} new · −${lost} lost`,
+    pulseWau: (w: number) => `Active over ${w} days`,
     pulseNew: "New",
     pulseReturning: "Returning",
     pulseLost: "Lost",
-    pulseRelease: "Release",
-    sectionFunnel: "Full funnel",
-    funnelHint: "cohort: visitors first seen in the period",
-    fVisited: "Visited the site",
+    pulseRelease: "Episode release",
+    sectionFunnel: "New-visitor funnel",
+    funnelHint:
+      "who first visited in the period and how far they got; watch depth is for the first episode started",
+    fVisited: "First visited the site",
     fVisitedHint: (home: number) => `of which the homepage: ${home}`,
-    fShow: "Opened a show",
-    fWall: "Hit the sign-up gate",
+    fShow: "Opened a show page",
+    fWall: "Saw the sign-up wall",
     fRegistered: "Registered",
-    fStarted: "Started an episode",
+    fStarted: "Started watching",
     f25: "Reached 25%",
     f50: "Reached 50%",
     f80: "Reached 80%",
     f100: "Finished",
     sectionGeo: "Geography",
-    geoHint: "not “where traffic comes from” but which countries actually watch",
-    geoEmpty: "No registrations in this period yet",
+    geoHint:
+      "map — registrations by country; table — visitors, registrations and completion",
+    geoEmpty: "No registrations in this period",
     geoUnknown: "Unknown",
     geoMapValue: (n: number) => `registrations: ${n}`,
     thCountry: "Country",
-    thVisits: "Visits",
-    thConversion: "Reg. conv.",
-    thCompletion: "Completion",
-    thReleaseRet: "Release ret.",
-    sectionMatrix: "Sources × geo",
-    matrixHint: "quality, not volume",
+    thVisits: "Visitors",
+    thConversion: "Registered, %",
+    thCompletion: "Finished, %",
+    thReleaseRet: "Returned, %",
+    sectionMatrix: "Sources × countries",
+    matrixHint: "traffic quality, not volume: top 5 countries by visitors",
     thSource: "Source",
     sourceOther: "Other",
     matrixCellTitle: (visits: number, regs: number) =>
-      `visits: ${visits}, registrations: ${regs}`,
+      `visitors: ${visits}, registrations: ${regs}`,
     matrixCellHint:
-      "per cell: registration conversion · deep watch (≥80% of the first episode); highlight follows deep watch",
-    sectionContent: "Content: episodes and retention",
-    contentHint: "starts and completions are for registered viewers",
+      "Per cell: registrations of visitors · deep watch of the first episode (≥80%). The highlight follows deep watch, from 5 registrations only.",
+    sectionContent: "Episodes and retention",
+    contentHint:
+      "starts and completions — signed-in viewers who first started the episode in the period",
     widgetAvgPerDay: "Avg watch per viewer-day",
     widgetTotal: "Total hours watched",
     widgetViewerDays: "Viewer-days",
     hoursSuffix: "h",
     thEpisode: "Episode",
     thStarts: "Starts",
-    thCompletionRate: "Completion",
+    thCompletionRate: "Finished, %",
     thAvgWatched: "Avg % watched",
-    thRewatches: "Rewatches",
+    thRewatches: "Rewatchers",
     curveTitle: (label: string) => `Retention curve — ${label}`,
     curveYAxis: "% of starts",
     curveViews: "views",
     curveNoData:
-      "The curve appears after the first views — per-second tracking is live since the panel's deploy.",
-    durationPlotTitle: "Completion × episode length",
-    sectionRelease: "Release retention by show",
+      "The curve appears once the episode has views in the selected period (counted in 10-second segments).",
+    durationPlotTitle: "Completion and episode length",
+    sectionRelease: "Return to new episodes by show",
     releaseHint: "finished ep N → started ep N+1 within 7 days of its release",
     releaseEmpty:
-      "Fills in once a show has ≥2 released episodes and first completions.",
+      "Fills in once a show has two released episodes and first completions.",
+    presetLabel: (p: string) => p,
+    rangeGroupAria: "Period",
+    windowGroupAria: "Active-audience window (daily chart)",
+    windowOption: (w: number) => `${w} days`,
+    applyRange: "Apply",
+    resetFilters: "Reset filters",
+    refreshing: "Refreshing…",
+    kpiRowTitle: "Key figures",
+    kpiVisitsHint: "Unique browsers that opened the site in the period",
+    kpiRegistrationsHint:
+      "New accounts in the period, excluding ones created at guest checkout",
+    kpiNorthStarHint:
+      "Share of the period's new accounts whose first started episode reached 80% or more",
+    kpiReleaseRetentionHint:
+      "Finishers of ep N who started ep N+1 within 7 days of its release; episodes released in the period",
+    scopeApplies: (list: string) => `Uses: ${list}`,
+    scopeIgnores: (list: string) => `ignores: ${list}`,
+    scopePeriod: "period",
+    scopeSource: "source",
+    scopeCountry: "country",
+    sourceDirect: "Direct",
+    smallSampleNote: (min: number) =>
+      `Fewer than ${min} people show as a fraction ("how many of how many") instead of a percentage: on a sample that small a percentage means nothing.`,
+    smallSampleTitle: (part: number, whole: number) =>
+      `${part} of ${whole} — too few for a percentage`,
+    thConversionHint: "Registrations of visitors from this country in the period",
+    thCompletionHint:
+      "Share of the episodes started in the period that were finished",
+    thReleaseRetHint:
+      "Finished ep N and started ep N+1 within 7 days of its release — all time",
+    geoUnknownNote:
+      "An account's country is recorded when a signed-in viewer opens the player on the site. Registrations that have not watched on the site yet (for example, from the app) have none — so the “Unknown” row's registration share can exceed 100%.",
+    thStartsHint: "Signed-in viewers who first started the episode in the period",
+    thRewatchesHint: "Viewers whose total watch time reached 130% of the episode's length",
+    widgetScope:
+      "Watch time and the retention curve cover all viewers: the source and country filters do not apply to them.",
+    blockError: "This block could not load. The other figures on the page are current.",
+    blockRetry: "Try again",
+    worldMapTitle: "Registrations map",
+    worldMapAria: (title: string, n: number) =>
+      `${title}: ${n} ${n === 1 ? "country" : "countries"} with registrations`,
+    worldMapEmptyAria: (title: string) =>
+      `${title}: no registrations in this period`,
+    pulseAria: (
+      from: string,
+      to: string,
+      peak: number,
+      peakDay: string,
+      added: number,
+      lost: number,
+    ) =>
+      `Active-audience chart from ${from} to ${to}: peak ${peak} on ${peakDay}; ${added} new and ${lost} lost in the period`,
+    curveAria: (starts: number, mid: string, end: string) =>
+      `Retention curve: ${starts} started; ${mid} still watching at the middle, ${end} at the end`,
+    durationPlotAria: (n: number) =>
+      `Scatter plot of completion and length for ${n} ${n === 1 ? "episode" : "episodes"}`,
+    selectionSummary: (from: string, to: string) => `${from} — ${to}`,
   },
   analyticsSessions: {
     eyebrow: "Analytics",
@@ -1826,7 +2259,6 @@ export const en: AdminDict = {
     coverageNote:
       "Source — PostHog: only cookie-consented visits appear (visitors without cookie consent — asked in every country since 2026-10-19 — and some ad-blocked traffic are invisible here). Times are UTC.",
     listTitle: "Sessions",
-    sessionsCount: (n: number) => `${n} ${n === 1 ? "session" : "sessions"}`,
     notConfiguredTitle: "PostHog is not connected",
     notConfiguredBody:
       "This page reads sessions via the HogQL API. Set POSTHOG_PERSONAL_API_KEY (a personal API key with the query:read scope) and POSTHOG_PROJECT_ID in the environment and redeploy.",
@@ -1837,10 +2269,6 @@ export const en: AdminDict = {
     eventsCount: (n: number) => `${n} ${n === 1 ? "event" : "events"}`,
     durationSec: (n: number) => `${n} sec`,
     durationMin: (n: number) => `${n} min`,
-    timeAgoNow: "just now",
-    timeAgoMin: (n: number) => `${n} min ago`,
-    timeAgoHr: (n: number) => `${n} h ago`,
-    timeAgoDay: (n: number) => `${n} d ago`,
     endedOn: (path: string) => `Ended on ${path}`,
     replay: "Session replay ↗",
     showMore: "Show more",
@@ -1869,6 +2297,8 @@ export const en: AdminDict = {
       welcome_signin_failed: "failed to sign in after purchase",
       welcome_fallback_shown: "fallback sign-in shown",
     },
+    signedIn: "Signed in",
+    signedInTitle: (id: string) => `Account ${id}`,
   },
   analyticsFilters: {
     presetAll: "All",
@@ -1894,6 +2324,8 @@ export const en: AdminDict = {
     firstTouch: "First-touch",
     lastTouch: "Last-touch",
     reset: "Reset",
+    apply: "Apply",
+    presetsAria: "Period",
   },
   charts: {
     approxBadge: "APPROX",
@@ -1907,6 +2339,10 @@ export const en: AdminDict = {
     ofPrev: (pct: string) => `${pct} of prev`,
     noSubscriptionsYet: "No subscriptions yet.",
     subs: "subs",
+    noPrevious: "no data last period",
+    deltaPoints: (v: string) => `${v} pp`,
+    deltaUpAria: "up",
+    deltaDownAria: "down",
   },
   formSubmit: {
     savingDefault: "Saving…",
@@ -1928,25 +2364,29 @@ export const en: AdminDict = {
     cancel: "Cancel",
   },
   imageUpload: {
-    notAnImage: "That doesn’t look like an image file.",
-    uploadFailed: "Upload failed",
+    uploadFailed:
+      "The file could not be uploaded. Reload the page and sign in again if asked. If it keeps failing, tell the developer.",
     altPreview: (label: string) => `${label} preview`,
     dropOrClickToReplace: "Drop or click to replace",
-    couldntLoadUrl: "Couldn’t load this URL",
+    couldntLoadUrl: "The picture at this link does not open",
     dropImage: "Drop image",
     orBrowse: "or browse",
-    formatHint: "PNG, JPG, WebP · uploaded to Blob",
+    formatHint: "PNG, JPG, WebP, AVIF or GIF · up to 15 MB",
     uploadingPercent: (percent: string) => `Uploading · ${percent}%`,
-    urlPlaceholder: "/shows/my-show-poster.png — or drop a file above",
+    urlPlaceholder: "Link to the picture — filled in after an upload",
     dismiss: "Dismiss",
+    unsupportedType:
+      "This format is not accepted. Upload a PNG, JPG, WebP, AVIF or GIF.",
+    tooLarge: "The file is over 15 MB. Compress the image and upload it again.",
+    urlAria: (label: string) => `${label}: link to the picture`,
   },
   showForm: {
     identityKicker: "Identity",
-    identityTitle: "Title, slug & story",
+    identityTitle: "Title, page address and description",
     titleLabel: "Title",
     titlePlaceholder: "QUÉDATE CONMIGO",
-    slugLabel: "Slug",
-    slugHint: "lowercase-with-hyphens",
+    slugLabel: "Page address (slug)",
+    slugHint: "matio.tv/shows/… — lowercase letters, digits, hyphens",
     slugPlaceholder: "quedate-conmigo",
     descriptionLabel: "Description",
     descriptionPlaceholder: "One or two sentences that sell the show.",
@@ -1954,14 +2394,15 @@ export const en: AdminDict = {
     genreHint: "Comma-separated. Shown as tags on the catalog.",
     genrePlaceholder: "romance, thriller, drama",
     artworkKicker: "Artwork",
-    artworkTitle: "Poster & hero",
+    artworkTitle: "Poster and wide cover",
     artworkHint:
       "Drop a file to upload — the preview shows the exact crop the site will render.",
     posterLabel: "Poster",
-    posterHint: "Portrait 2:3 · 1024×1536. Catalog cards + OG fallback.",
-    heroLabel: "Hero",
+    posterHint:
+      "Portrait 2:3 · 1024×1536. Catalog cards; the fallback background of the social-media picture when there is no wide cover.",
+    heroLabel: "Wide cover",
     heroHint:
-      "Wide ≈21:9 · 2560×1080, no baked title. Detail page + home hero. Keep subjects in the centre 60%.",
+      "Wide ≈21:9 · 2560×1080, no baked title. The show page, the home banner, the social-media picture and the app. Keep subjects in the centre 60%.",
     visibilityKicker: "Visibility",
     visibilityTitle: "Status & placement",
     statusLabel: "Status",
@@ -1974,12 +2415,18 @@ export const en: AdminDict = {
       "Which rows this show appears in on the home page. It can be in both, either, or neither (still reachable via its URL).",
     justReleasedLabel: "Just released",
     popularNowLabel: "Popular now",
-    unsavedChanges: "Unsaved changes",
-    allChangesSaved: "All changes saved",
-    cancel: "Cancel",
-    saving: "Saving…",
     createShow: "Create show",
     saveChanges: "Save changes",
+    slugChangeWarning: (oldSlug: string) =>
+      `This show is published. Once saved, the old links to /shows/${oldSlug} and /watch/${oldSlug} stop opening: on YouTube and in ads, in the Links section, in emails already sent. There is no separate redirect from the old address.`,
+    uploadInProgress:
+      "The artwork is still uploading. Wait for it to finish, then save again.",
+  },
+  leaveGuard: {
+    title: "Leave without saving?",
+    message: "This page has unsaved changes. If you leave, they are lost.",
+    stay: "Stay",
+    leave: "Leave without saving",
   },
   // Copy for the typed AdminFormState error codes (createShow / updateShow /
   // createActor / updateActor in app/admin/actions.ts) — same pattern as
@@ -1987,14 +2434,15 @@ export const en: AdminDict = {
   formErrors: {
     titleRequired: "Title is required.",
     nameRequired: "Name is required.",
-    slugRequired: "Slug is required.",
-    slugInvalid: "Slug must be lowercase letters, numbers, and hyphens.",
-    slugTaken: "That slug is already taken — pick another.",
+    slugRequired: "Enter the page address (slug).",
+    slugInvalid:
+      "The page address (slug) takes lowercase letters, numbers and hyphens only.",
+    slugTaken: "That page address is already taken — pick another.",
     episodeNumberInvalid: "Episode number must be a whole number from 1.",
     episodeNumberTaken:
       "That number is already used in this season — pick another.",
     introMarkersInvalid:
-      "Intro markers must be whole seconds, with the end after the start.",
+      "Skip intro: a time in seconds or m:ss, both fields or neither; End after Start and before the end of the video.",
     seasonNumberInvalid: "Season number must be a whole number from 1.",
     seasonNumberTaken: "That season number already exists — pick another.",
     episodeIsChoiceTarget:
@@ -2027,6 +2475,10 @@ export const en: AdminDict = {
       "Publishing blocked: a fork option leads to an episode that is no longer a branch of its parent.",
     publishBranchCycle:
       "Publishing blocked: the transitions between episodes form a cycle.",
+    // The show form says this instead of the generic slugTaken: the address
+    // may be held by a DELETED show that no list shows (#512).
+    showSlugTaken:
+      "This page address is already taken by another show — possibly a deleted one. Pick another.",
   },
   statusSelect: {
     draft: "Draft",
@@ -2043,6 +2495,9 @@ export const en: AdminDict = {
     whoCanWatch: "Who can watch",
     whoCanWatchHint:
       "Free — anyone, no account. Members — any signed-in user. Subscribers — paid members only.",
+    rowAria: (number: number) => `Who can watch episode ${number}`,
+    saved: "Saved",
+    notSaved: "Not saved — access is unchanged. Try again.",
   },
   timeSeriesChart: {
     metricTrials: "Trials",
@@ -2056,13 +2511,21 @@ export const en: AdminDict = {
     total: (n: number | string) => `${n} total`,
     noData: "No data in this range.",
     peak: (n: number | string) => `peak ${n}`,
+    chartAria: (
+      metric: string,
+      from: string,
+      to: string,
+      total: string,
+      peak: string,
+    ) => `${metric} from ${from} to ${to}: total ${total}, peak ${peak}`,
   },
   uploadWidget: {
-    invalidVideoFile: "That doesn’t look like a video file.",
-    failedToStartUpload: "Failed to start upload",
+    invalidVideoFile:
+      "That is not a video file. MP4, MOV, MKV, WebM and other video formats work.",
+    failedToStartUpload: "The upload could not be started. Try again.",
     uploadFailed: "Upload failed",
     uploadFinishedButMarkFailed:
-      "Upload finished but the server couldn’t mark the episode reprocessing",
+      "The file is uploaded, but it could not be attached to the episode.",
     dropVideoPrefix: "Drop a video here, or ",
     browse: "browse",
     acceptedFormatsHint:
@@ -2071,7 +2534,6 @@ export const en: AdminDict = {
     remove: "Remove",
     preparingUpload: "Preparing upload…",
     uploadingProgress: (percent: string) => `Uploading · ${percent}%`,
-    transcodingNotice: "Transcoding on Mux — this page will refresh",
     startUpload: "Start upload",
     dismiss: "Dismiss",
     retryingChunk: (attemptsLeft: number) =>
@@ -2087,6 +2549,15 @@ export const en: AdminDict = {
       "The video is already uploaded and processing on Mux — this is not an error. It usually takes a few minutes; the page will update itself.",
     erroredBanner:
       "Mux could not process the uploaded video. Try re-encoding the file (MP4, H.264) and uploading again.",
+    muxUnavailable:
+      "The upload could not be started: the video host, Mux, did not accept the request. Try again in a minute.",
+    markFailedHint:
+      "The whole file is already in Mux. Press “Try again” — only the last step is repeated, there is no need to upload again.",
+    replaceLiveWarning:
+      "This episode is live. As soon as the new file is uploaded the current video is detached, and the episode leaves the site until processing ends — usually a few minutes. The previous video cannot be restored from the admin panel.",
+    replaceReadyWarning:
+      "This episode already has a ready video. As soon as the new file is uploaded the current one is detached, and the episode has no video until processing ends. The previous video cannot be restored from the admin panel.",
+    replaceVideo: "Replace video",
   },
   adminUi: {
     dangerZone: "Danger zone",
@@ -2096,6 +2567,9 @@ export const en: AdminDict = {
     processing: "Processing",
     breadcrumbs: "Breadcrumb",
     loading: "Loading…",
+  },
+  rowFilter: {
+    count: (shown: number, total: number) => `${shown} of ${total} match`,
   },
   links: {
     eyebrow: "Marketing",
@@ -2161,6 +2635,17 @@ export const en: AdminDict = {
     empty: "No links yet — create the first one above.",
     consentNote:
       "Tags persist only after cookie consent (in every country since 2026-10-19), so some clicks land in “(direct)”.",
+    copyFailed: "Couldn’t copy — select the link in the field and copy it by hand.",
+    copyManualLabel: (name: string) => `Link “${name}” — select and copy`,
+    targetGroupPublished: "Published shows",
+    targetGroupUnpublished: "Not published — the link won’t open yet",
+    targetUnpublishedWarning:
+      "This show isn’t published yet: the link won’t open until it is. You can still create it ahead of time.",
+    healthUnpublished: "not published",
+    healthMissing: "no such show",
+    healthHint:
+      "A mark next to the target means the link points to a show that doesn’t open right now: it’s unpublished or deleted.",
+    archivePending: "Archiving…",
   },
   reminders: {
     kicker: "Email",
@@ -2169,17 +2654,16 @@ export const en: AdminDict = {
       `${n} ${n === 1 ? "address waiting" : "addresses waiting"}`,
     description:
       "Viewers who left their email after the finale. Pick the episode that just dropped — each gets an email linking straight to it.",
-    episodeAria: "Episode to announce",
     episodeOption: (s: number, e: number, title: string | null) =>
       `S${s} · E${e}${title ? ` — ${title}` : ""}`,
-    confirmSend: (n: number) =>
-      `Send the reminder email to ${n} ${n === 1 ? "address" : "addresses"}?`,
-    sendCta: "Send",
+    confirmSend: (p: { count: number; episode: string; show: string }) =>
+      `The email about the new episode of "${p.show}" (${p.episode}) goes to ${p.count} ${p.count === 1 ? "address" : "addresses"}.\n\nThis cannot be undone: the emails go out at once, and these addresses stop waiting for one.`,
+    sendCta: "Send the emails",
     sendPending: "Sending…",
     sentOk: (n: number) => `Sent ${n} ${n === 1 ? "email" : "emails"}.`,
     noPending:
       "Nobody is waiting for an email yet. The capture form shows after a show's final episode.",
-    sentSoFar: (n: number) => `Sent so far: ${n}`,
+    sentSoFar: (n: number) => `Addresses already notified: ${n}`,
     notConfigured:
       "Resend isn't connected — set RESEND_API_KEY to send email. Addresses keep being collected meanwhile.",
     publishFirst:
@@ -2190,6 +2674,16 @@ export const en: AdminDict = {
     errorSendFailed:
       "Resend returned an error — some emails may not have gone out. Check the Resend dashboard and try again.",
     errorUnknown: "Something went wrong. Try again.",
+    episodeLabel: "Episode the email is about",
+    summary: (p: { count: number; episode: string }) =>
+      `${p.count} ${p.count === 1 ? "address gets" : "addresses get"} an email about ${p.episode}.`,
+    capNote: (cap: number, left: number) =>
+      `One send delivers at most ${cap} emails. ${left} more ${left === 1 ? "address stays" : "addresses stay"} waiting — send again afterwards.`,
+    confirmTitle: "Send the emails?",
+    confirmCta: "Send",
+    rejected: (n: number) =>
+      `${n} ${n === 1 ? "address was" : "addresses were"} rejected by the mail service: no email went to them, and they will not be retried.`,
+    allSent: "Every address that was waiting has been handled.",
   },
   ideasList: {
     eyebrow: "Fans",
@@ -2201,24 +2695,24 @@ export const en: AdminDict = {
         : `${total} total`,
     empty: "No ideas yet. The form lives on /ideas.",
     colReceived: "Received",
-    colSeries: "Series",
-    colWorkingTitle: "Working title",
-    colLogline: "Logline",
-    colName: "Name",
-    colEmail: "Email",
-    colLocale: "Locale",
-    colMarketing: "Emails",
     colSource: "Source · campaign",
     continuation: "Continuation",
     newSeries: "New series",
     showGone: "show deleted",
     yes: "yes",
     no: "no",
-    open: "Open",
     delete: "Delete",
-    deleteConfirm: "Delete this idea? This cannot be undone.",
+    deleteConfirm: (title: string) =>
+      `Delete the idea “${title}”? The story text and the author’s name and address will be erased. This cannot be undone.`,
     retentionNote:
       "Every idea is deleted automatically 24 months after it was sent. “Source · campaign” is first-touch; empty when the fan had no marketing consent.",
+    colPitch: "Idea",
+    colAuthor: "Author",
+    searchLabel: "Search ideas",
+    searchPlaceholder: "Title, logline, author or email",
+    searchEmpty:
+      "Nothing matches among the ideas shown. The search doesn’t look inside the story text.",
+    deleteFailed: "Couldn’t delete the idea. Try again.",
   },
   ideaDetail: {
     back: "Ideas",
@@ -2250,8 +2744,13 @@ export const en: AdminDict = {
     lastTouch: "Last touch",
     deleteDescription:
       "Deleting erases the idea completely. For spam, and for a fan's request (an email to maksym@matio.tv) — then record the id in the requests log. This cannot be undone.",
-    deleteConfirm: "Delete this idea? This cannot be undone.",
+    deleteConfirm: (title: string) =>
+      `Delete the idea “${title}”? The story text and the author’s name and address will be erased. This cannot be undone.`,
     deleteThisIdea: "Delete idea",
+    deleteFailed: "Couldn’t delete the idea. Try again.",
+    pagerLabel: "Neighbouring ideas",
+    newer: "Newer",
+    older: "Older",
   },
   careersList: {
     eyebrow: "Hiring",
@@ -2268,11 +2767,12 @@ export const en: AdminDict = {
     colReceived: "Received",
     colName: "Name",
     colPosition: "Role",
-    colLocation: "Based in",
     colEmail: "Email",
-    open: "Open",
     retentionNote:
       `Every application is deleted automatically ${JOB_APPLICATION_RETENTION_MONTHS} months after it was sent.`,
+    searchLabel: "Search applications",
+    searchPlaceholder: "Name, city or email",
+    searchEmpty: "Nothing matches among the applications shown.",
   },
   careerDetail: {
     back: "Applications",
@@ -2298,10 +2798,14 @@ export const en: AdminDict = {
     idLabel: "Id",
     deleteDescription:
       "Deleting erases the application completely. For spam, and for a candidate's request (an email to maksym@matio.tv) — then record the id in the requests log. This cannot be undone.",
-    deleteConfirm: "Delete this application? This cannot be undone.",
+    deleteConfirm: (name: string, role: string) =>
+      `Delete the application: ${name}, ${role}? The candidate’s contacts, links and text will be erased. This cannot be undone.`,
     deleteThis: "Delete application",
     delete: "Delete",
     deleteFailed: "Couldn't delete the application. Try again.",
+    pagerLabel: "Neighbouring applications",
+    newer: "Newer",
+    older: "Older",
   },
 };
 

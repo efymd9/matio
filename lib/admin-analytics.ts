@@ -16,6 +16,7 @@ import {
   countDistinct,
   desc,
   eq,
+  gt,
   gte,
   inArray,
   isNotNull,
@@ -40,6 +41,12 @@ import {
 import { ACCESS_GRANTING_STATUSES } from "@/lib/subscription-access";
 import { SITE_URL } from "@/lib/seo";
 import { buildTrackedUrl } from "@/lib/tracked-links";
+import { MEMBERSHIP_VALUE } from "@/lib/meta-pixel-events";
+import {
+  ANALYTICS_DATE_FLOOR,
+  clampToFloor,
+  previousWindow,
+} from "@/lib/admin-analytics-rules";
 
 // ---------------------------------------------------------------------------
 // Data layer for /admin/analytics. The page is a server component that parses
@@ -48,8 +55,12 @@ import { buildTrackedUrl } from "@/lib/tracked-links";
 // keeps the page presentational and the queries testable.
 // ---------------------------------------------------------------------------
 
-// Single monthly membership price (USD). Match scripts/stripe-setup.ts.
-export const MONTHLY_PRICE = 38;
+// The single monthly membership price (USD) — $25 since #207. The
+// subscriptions mirror stores no amount per row (only `plan`), so MRR is
+// count × list price; the price comes from the one constant the checkout
+// actions already report (MEMBERSHIP_VALUE), never a second literal. It was
+// a pasted 38 here until #512, which overstated MRR by 52%.
+export const MONTHLY_PRICE = MEMBERSHIP_VALUE;
 
 // Organic / direct traffic carries no UTM cookies; it collapses to one bucket
 // rather than a row per NULL combination.
@@ -58,7 +69,8 @@ export const DIRECT_BUCKET = "(direct)";
 const DAY_MS = 24 * 60 * 60 * 1000;
 // Lower bound for the "all-time" range. Predates the project; min(createdAt)
 // would be exact but this is simpler and the fill loop is capped regardless.
-const ALL_TIME_FLOOR = new Date("2020-01-01T00:00:00.000Z");
+// The same floor bounds every custom range (see parseFilters).
+const ALL_TIME_FLOOR = ANALYTICS_DATE_FLOOR;
 // Ceiling on time-series bucket count. parseFilters coarsens the granularity
 // until the range fits — without this, hourly × all-time generated tens of
 // thousands of buckets and the fill loop's guard silently truncated the chart
@@ -130,7 +142,8 @@ export function parseFilters(sp: RawParams, now: Date): AnalyticsFilters {
 
   if (rangeRaw === "custom" && parseYmd(customFromRaw ?? undefined)) {
     preset = "custom";
-    from = parseYmd(customFromRaw ?? undefined)!;
+    // Clamped to the floor: a half-typed "0002-…" year must never reach SQL.
+    from = clampToFloor(parseYmd(customFromRaw ?? undefined)!);
     const toParsed = parseYmd(customToRaw ?? undefined);
     // Inclusive end-of-day for the "to" date; default to now if omitted.
     to = toParsed ? new Date(toParsed.getTime() + DAY_MS - 1) : now;
@@ -160,13 +173,12 @@ export function parseFilters(sp: RawParams, now: Date): AnalyticsFilters {
     }
   }
 
-  // Previous equal-length window, immediately preceding. Skipped for all-time.
+  // Previous equal-length window, immediately preceding — floored, so a
+  // far-future "to" cannot push it into a negative year. Skipped for all-time.
   let prevFrom: Date | null = null;
   let prevTo: Date | null = null;
   if (preset !== "all") {
-    const len = to.getTime() - from.getTime();
-    prevTo = from;
-    prevFrom = new Date(from.getTime() - len);
+    ({ prevFrom, prevTo } = previousWindow(from, to));
   }
 
   const granChoice = ((): GranularityChoice => {
@@ -415,13 +427,13 @@ type TripleRow = {
   played?: number;
   deep?: number;
   depthSum?: number;
-  // Subs actually paying the recurring $38 now (status active/past_due, i.e.
-  // excluding mid-$1-trial `trialing` rows). Only set on the subs rows; drives
-  // MRR so a 3-day $1 trial that hasn't converted isn't credited as $38 MRR.
+  // Subs on a paying status (active/past_due). Only set on the subs rows;
+  // drives MRR. Since #207 there is no trial, so this equals the access-
+  // granting count; the filter stays for historical `trialing` rows.
   paying?: number;
 };
 
-function mergeCampaignRows(
+export function mergeCampaignRows(
   trialsRows: TripleRow[],
   signupsRows: TripleRow[],
   subsRows: TripleRow[],
@@ -465,10 +477,9 @@ function mergeCampaignRows(
   for (const r of signupsRows) upsert(r.source, r.medium, r.campaign).signups += Number(r.n);
   for (const r of subsRows) {
     const row = upsert(r.source, r.medium, r.campaign);
-    // "Subs" counts every access-granting sub created in range (incl. mid-trial
-    // `trialing` — a $1 trial-start is still a real subscription). MRR counts
-    // only the ones actually paying the recurring $38 (active/past_due), so a
-    // trial that hasn't reached its day-3 charge contributes $0 MRR, not $38.
+    // "Subs" counts every access-granting sub created in range. MRR counts the
+    // ones on a paying status (active/past_due) × the membership price —
+    // historical `trialing` rows (the retired $1 trial) contribute $0.
     row.activeSubs += Number(r.n);
     row.mrr += Number(r.paying ?? r.n) * MONTHLY_PRICE;
   }
@@ -512,6 +523,13 @@ async function loadLastFreePositions(): Promise<Map<string, number>> {
 }
 
 export type DashboardData = Awaited<ReturnType<typeof loadDashboard>>;
+
+/** "Still grants access at `now`": the period has not ended. The status
+ *  alone is not enough — every access gate adds this (lib/subscription-
+ *  access.ts), because a lost deletion webhook leaves the row 'active'. */
+export function liveSubscriptionConds(now: Date): SQL[] {
+  return [gt(subscriptions.currentPeriodEnd, now)];
+}
 
 // `paymentsOn` mirrors lib/free-mode.ts:paymentsEnabled() (server-only there,
 // threaded here as a param so this module stays testable). In free mode the
@@ -613,6 +631,8 @@ export async function loadDashboard(f: AnalyticsFilters, paymentsOn = true) {
     channelCond(sSrc, f.channel),
     campaignCond(sCmp, f.campaign),
   ].filter((x): x is SQL => Boolean(x));
+  // "Now" for the active / serviced snapshots (one clock per render).
+  const snapshotAt = new Date();
 
   const tT = trialTriple(f.attribution);
   const uT = userTriple(f.attribution);
@@ -750,6 +770,10 @@ export async function loadDashboard(f: AnalyticsFilters, paymentsOn = true) {
           .where(and(...trialConds(f.prevFrom, f.prevTo)))
       : Promise.resolve([{ converted: 0 }]),
     // ---- snapshots ----
+    // Both snapshots also require a current period that has not ended — the
+    // rule every access gate applies (lib/subscription-access.ts): a lost
+    // customer.subscription.deleted webhook leaves a row at 'active' long
+    // after the viewer lost access, and it must not keep counting as MRR.
     paymentsOn
       ? db
           .select({ n: count() })
@@ -757,6 +781,7 @@ export async function loadDashboard(f: AnalyticsFilters, paymentsOn = true) {
           .where(
             and(
               eq(subscriptions.status, "active"),
+              ...liveSubscriptionConds(snapshotAt),
               ...subAttrConds,
             ),
           )
@@ -768,6 +793,7 @@ export async function loadDashboard(f: AnalyticsFilters, paymentsOn = true) {
           .where(
             and(
               sql`${subscriptions.status} IN ('active','trialing','past_due')`,
+              ...liveSubscriptionConds(snapshotAt),
               ...subAttrConds,
             ),
           )
@@ -951,9 +977,9 @@ export async function loadDashboard(f: AnalyticsFilters, paymentsOn = true) {
     // New subs per campaign — created in range, still access-granting, and
     // honoring the channel/campaign filter. Same flow grain as the Sessions /
     // Signups columns (the old all-time active snapshot made the per-row
-    // Sess→sub ratio divide two different populations). `paying` excludes
-    // mid-$1-trial rows so the campaign MRR isn't inflated by trials that
-    // haven't reached their day-3 $38 charge (see mergeCampaignRows).
+    // Sess→sub ratio divide two different populations). `paying` counts the
+    // active/past_due rows the campaign MRR is built from (see
+    // mergeCampaignRows).
     paymentsOn
       ? db
           .select({

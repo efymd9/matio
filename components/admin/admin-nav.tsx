@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment } from "react";
+import { Fragment, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useSelectedLayoutSegment } from "next/navigation";
 import { useAdminT } from "@/lib/i18n/admin-client";
@@ -58,14 +58,40 @@ export function AdminNav() {
   return <AdminNavView active={sectionForSegment(useSelectedLayoutSegment())} />;
 }
 
+/** Scrolls the strip — and only the strip, never the page — so the current
+ *  section's link is fully visible. On a phone the six links do not fit and
+ *  «Отклики» starts past the right edge; without this the admin on that page
+ *  sees no highlighted section at all. A no-op when the link already fits. */
+export function revealActiveLink(nav: HTMLElement, link: HTMLElement): void {
+  const margin = 8;
+  const start = link.offsetLeft;
+  const end = start + link.offsetWidth;
+  if (start - margin < nav.scrollLeft) {
+    nav.scrollLeft = Math.max(0, start - margin);
+  } else if (end + margin > nav.scrollLeft + nav.clientWidth) {
+    nav.scrollLeft = end + margin - nav.clientWidth;
+  }
+}
+
 /** Presentational half — the Lab and the tests render this with an explicit
  *  `active` instead of mocking the router. */
 export function AdminNavView({ active }: { active: AdminSection | null }) {
   const t = useAdminT();
+  const navRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const nav = navRef.current;
+    const link = nav?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (nav && link) revealActiveLink(nav, link);
+  }, [active]);
   return (
+    // `relative` makes the strip the links' offsetParent (revealActiveLink
+    // measures against it). The -m/p pairs keep the focus ring inside the
+    // scroll box: overflow-x:auto clips the y axis too, and the ring would
+    // otherwise be cut off above and below the pill.
     <nav
+      ref={navRef}
       aria-label={t.nav.sectionsAria}
-      className="scrollbar-hidden -mx-2 flex min-w-0 items-center gap-1 overflow-x-auto px-2"
+      className="scrollbar-hidden relative -mx-2 -my-1 flex min-w-0 items-center gap-1 overflow-x-auto px-2 py-1"
     >
       {GROUPS.map((group, i) => (
         <Fragment key={group[0].id}>

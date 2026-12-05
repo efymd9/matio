@@ -73,6 +73,34 @@ export async function POST(req: NextRequest) {
           ),
         );
     }
+  } else if (event.type === "video.asset.created") {
+    // Mux has made an asset out of a finished upload and started
+    // transcoding (#512). Remember WHICH asset: `episodes.status` defaults
+    // to `processing`, so (processing, no asset) cannot tell "never had a
+    // video" from "transcoding" — the admin read «Нет видео» on an episode
+    // whose video was minutes from ready. (processing, asset) is the
+    // transcoding state.
+    //
+    // Additive and conditional: it fills an EMPTY asset id on a row that is
+    // still `processing`, in one UPDATE, so it can never race another writer
+    // into a wrong state. A ready or errored row is left alone, and a row
+    // that still points at its previous asset (a replacement whose upload
+    // the admin panel has not marked yet) is refused by the re-point guard
+    // below — markEpisodeReprocessing stores the id itself in that case.
+    const { id, passthrough } = event.data;
+    const target = await resolveEpisodeFromPassthrough(passthrough, id, event.type);
+    if (target) {
+      await db
+        .update(episodes)
+        .set({ muxAssetId: id })
+        .where(
+          and(
+            eq(episodes.id, target.id),
+            isNull(episodes.muxAssetId),
+            eq(episodes.status, "processing"),
+          ),
+        );
+    }
   } else if (event.type === "video.asset.errored") {
     const { id, passthrough } = event.data;
     const target = await resolveEpisodeFromPassthrough(passthrough, id, event.type);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Spinner, adminButton } from "@/components/admin/ui";
@@ -44,6 +44,8 @@ export function ConfirmDeleteButton({
 }) {
   const t = useAdminT();
   const formRef = useRef<HTMLFormElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const submittedRef = useRef(false);
   const [open, setOpen] = useState(false);
   // Two kinds of host form, as in FormSubmitButton: useFormStatus sees a
   // <form action>, the context sees a hand-dispatched TypedActionForm.
@@ -51,10 +53,24 @@ export function ConfirmDeleteButton({
   const dispatchedPending = useTypedActionPending();
   const pending = nativePending || dispatchedPending;
 
+  // Focus after a confirm. The dialog hands focus back to the trigger as it
+  // closes, but the trigger is disabled for as long as the action runs (by
+  // us, and by TypedActionForm's fieldset), and a browser drops focus from a
+  // disabled control to <body>. On success the row is usually gone anyway;
+  // on a typed failure the trigger comes back — and so does focus, unless
+  // the admin has already put it somewhere else.
+  useEffect(() => {
+    if (pending || !submittedRef.current) return;
+    submittedRef.current = false;
+    const active = document.activeElement;
+    if (active === null || active === document.body) triggerRef.current?.focus();
+  }, [pending]);
+
   return (
     <AlertDialog.Root open={open} onOpenChange={setOpen}>
       <AlertDialog.Trigger
         ref={(el) => {
+          triggerRef.current = el;
           formRef.current = el?.closest("form") ?? null;
         }}
         disabled={pending}
@@ -74,7 +90,9 @@ export function ConfirmDeleteButton({
         <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs" />
         {/* scheme-dark again: the portal renders outside the admin shell,
             so it does not inherit the shell's color-scheme. */}
-        <AlertDialog.Popup className="scheme-dark fixed left-1/2 top-1/2 z-50 w-[min(92vw,460px)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-white/10 bg-espresso-2 p-6 shadow-dialog outline-none">
+        {/* max-h + overflow: a long message (a cascade spelled out) on a
+            phone in landscape still leaves the two buttons reachable. */}
+        <AlertDialog.Popup className="scheme-dark fixed left-1/2 top-1/2 z-50 max-h-[85dvh] w-[min(92vw,460px)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-white/10 bg-espresso-2 p-6 shadow-dialog outline-none">
           <AlertDialog.Title className="text-base font-bold tracking-tight text-cream">
             {title ?? t.confirm.title}
           </AlertDialog.Title>
@@ -90,6 +108,7 @@ export function ConfirmDeleteButton({
               className={adminButton({ variant: "danger" })}
               onClick={() => {
                 setOpen(false);
+                submittedRef.current = true;
                 formRef.current?.requestSubmit();
               }}
             >

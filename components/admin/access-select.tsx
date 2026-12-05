@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import {
   Select,
   SelectContent,
@@ -9,7 +9,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { EpisodeAccess } from "@/db/schema";
-import { updateEpisodeAccess } from "@/app/admin/actions";
+import type { EpisodeAccessResult } from "@/app/admin/actions";
 import { useAdminT } from "@/lib/i18n/admin-client";
 import type { AdminDict } from "@/lib/i18n/admin-dictionaries";
 
@@ -33,51 +33,85 @@ function accessItems(t: AdminDict): Record<EpisodeAccess, string> {
 }
 
 // Instant-apply variant for the season page's episode rows: changing the
-// value fires the server action immediately (no Save button). Optimistic
-// local state + disabled-while-pending keeps double-fires out; the row's
-// server value wins on the revalidated render.
+// value fires the server action immediately (no Save button). This is the
+// paywall setting, so the row says what happened (#512): «Сохранено» after a
+// write that took, and on a failure — a typed `ok: false`, or a thrown
+// action, which production would otherwise turn into the masked error page —
+// the select goes BACK to the tier that is really stored and says it was
+// not saved. Disabled while a write is in flight, so two picks cannot race.
 export function EpisodeAccessSelect({
-  episodeId,
-  seasonId,
-  showId,
   value,
+  onChange,
+  label,
 }: {
-  episodeId: string;
-  seasonId: string;
-  showId: string;
   value: EpisodeAccess;
+  /** The server action, bound to its episode by the page. */
+  onChange: (access: EpisodeAccess) => Promise<EpisodeAccessResult>;
+  /** Accessible name — the rows all look alike, so it names the episode. */
+  label: string;
 }) {
   const [current, setCurrent] = useState<EpisodeAccess>(value);
+  // The server's value wins whenever it changes under us (the revalidated
+  // render after a save, another tab): adjusted during render, not in an
+  // effect — useState alone ignores a new `value` prop.
+  const [serverValue, setServerValue] = useState<EpisodeAccess>(value);
+  if (serverValue !== value) {
+    setServerValue(value);
+    setCurrent(value);
+  }
+  const [outcome, setOutcome] = useState<"idle" | "saved" | "failed">("idle");
   const [pending, startTransition] = useTransition();
   const t = useAdminT();
   const items = accessItems(t);
   return (
-    <Select
-      items={items}
-      value={current}
-      onValueChange={(v) => {
-        const access = v as EpisodeAccess;
-        setCurrent(access);
-        startTransition(async () => {
-          await updateEpisodeAccess(episodeId, seasonId, showId, access);
-        });
-      }}
-      disabled={pending}
-    >
-      <SelectTrigger
-        className="h-8 w-40 text-xs"
-        aria-label={t.accessSelect.whoCanWatch}
+    <div className="flex flex-col items-end gap-1">
+      <Select
+        items={items}
+        value={current}
+        onValueChange={(v) => {
+          const next = v as EpisodeAccess;
+          const previous = current;
+          setCurrent(next);
+          setOutcome("idle");
+          startTransition(async () => {
+            let saved = false;
+            try {
+              saved = (await onChange(next)).ok;
+            } catch {
+              saved = false;
+            }
+            if (saved) {
+              setOutcome("saved");
+            } else {
+              setCurrent(previous);
+              setOutcome("failed");
+            }
+          });
+        }}
+        disabled={pending}
       >
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {ACCESS_ORDER.map((a) => (
-          <SelectItem key={a} value={a}>
-            {items[a]}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+        <SelectTrigger className="h-9 w-40 text-xs" aria-label={label}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {ACCESS_ORDER.map((a) => (
+            <SelectItem key={a} value={a}>
+              {items[a]}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {outcome === "saved" && !pending ? (
+        <p role="status" className="text-xs font-medium text-admin-green">
+          {t.accessSelect.saved}
+        </p>
+      ) : null}
+      {outcome === "failed" && !pending ? (
+        <p role="alert" className="max-w-40 text-right text-xs text-admin-red">
+          {t.accessSelect.notSaved}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
@@ -94,15 +128,24 @@ export function AccessFormSelect({
   defaultValue: EpisodeAccess;
 }) {
   const [value, setValue] = useState<EpisodeAccess>(defaultValue);
+  const inputRef = useRef<HTMLInputElement>(null);
   const t = useAdminT();
   const items = accessItems(t);
   return (
     <>
-      <input type="hidden" name={name} value={value} />
+      <input ref={inputRef} type="hidden" name={name} value={value} />
       <Select
         items={items}
         value={value}
-        onValueChange={(v) => setValue(v as EpisodeAccess)}
+        onValueChange={(v) => {
+          setValue(v as EpisodeAccess);
+          // A Base UI select emits no `input` event of its own, so the host
+          // form never hears a pick — and its "Saved" line would go on
+          // standing over a tier that has been changed since. Say it for
+          // the select: one bubbling `input` from the field that carries
+          // the value.
+          inputRef.current?.dispatchEvent(new Event("input", { bubbles: true }));
+        }}
       >
         <SelectTrigger id={id} className="w-56">
           <SelectValue />

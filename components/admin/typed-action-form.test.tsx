@@ -129,6 +129,115 @@ describe("TypedActionForm", () => {
   });
 });
 
+describe("TypedActionForm — the opt-in «Saved» line (#512)", () => {
+  // Before it, an edit form that saved fine looked exactly like one that did
+  // nothing: the button came back and that was all.
+  function renderEdit(
+    action: (prev: AdminFormState, fd: FormData) => Promise<AdminFormState>,
+    { withSavedLabel = true }: { withSavedLabel?: boolean } = {},
+  ) {
+    render(
+      <TypedActionForm
+        action={action}
+        savedLabel={withSavedLabel ? ru.formSubmit.saved : undefined}
+      >
+        <input name="title" defaultValue="Алая клятва" aria-label="title" />
+        <button type="submit">save</button>
+      </TypedActionForm>,
+    );
+    return {
+      field: screen.getByLabelText("title") as HTMLInputElement,
+      submit: () => fireEvent.click(screen.getByText("save")),
+    };
+  }
+
+  const saved = () => screen.queryByText(ru.formSubmit.saved);
+
+  it("says «Saved» as a polite status after an ok result", async () => {
+    const { submit } = renderEdit(async () => ({ status: "ok" }));
+    expect(saved()).not.toBeInTheDocument();
+
+    await act(async () => {
+      submit();
+    });
+
+    expect(screen.getByRole("status")).toHaveTextContent(ru.formSubmit.saved);
+  });
+
+  it("says nothing of the kind after an error — the error speaks instead", async () => {
+    const { submit } = renderEdit(async () => ({
+      status: "error",
+      code: "episode_number_taken",
+    }));
+
+    await act(async () => {
+      submit();
+    });
+
+    expect(saved()).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+  });
+
+  it("is not shown at all when the form does not ask for it (create and delete forms)", async () => {
+    const { submit } = renderEdit(async () => ({ status: "ok" }), {
+      withSavedLabel: false,
+    });
+
+    await act(async () => {
+      submit();
+    });
+
+    expect(saved()).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("goes away while the next save is in flight, and comes back when it lands", async () => {
+    let release: (state: AdminFormState) => void = () => {};
+    let calls = 0;
+    const { submit } = renderEdit(() => {
+      calls += 1;
+      if (calls === 1) return Promise.resolve({ status: "ok" });
+      return new Promise<AdminFormState>((resolve) => {
+        release = resolve;
+      });
+    });
+
+    await act(async () => {
+      submit();
+    });
+    expect(saved()).toBeInTheDocument();
+
+    await act(async () => {
+      submit();
+    });
+    // The previous result is not news about THIS save.
+    expect(saved()).not.toBeInTheDocument();
+
+    await act(async () => {
+      release({ status: "ok" });
+    });
+    expect(saved()).toBeInTheDocument();
+  });
+
+  it("goes away as soon as the admin edits a field again", async () => {
+    const { field, submit } = renderEdit(async () => ({ status: "ok" }));
+
+    await act(async () => {
+      submit();
+    });
+    expect(saved()).toBeInTheDocument();
+
+    fireEvent.input(field, { target: { value: "Алая клятва 2" } });
+    expect(saved()).not.toBeInTheDocument();
+
+    await act(async () => {
+      submit();
+    });
+    expect(saved()).toBeInTheDocument();
+  });
+});
+
 describe("FormSubmitButton inside a hand-dispatched form", () => {
   it("shows the pending label while the action runs — useFormStatus cannot see this dispatch", async () => {
     let release: (state: AdminFormState) => void = () => {};
