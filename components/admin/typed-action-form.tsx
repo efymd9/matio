@@ -7,6 +7,7 @@ import {
   useContext,
   useEffect,
   useRef,
+  useState,
 } from "react";
 import type { ReactNode } from "react";
 import { FormErrorBanner } from "@/components/admin/form-error-banner";
@@ -39,10 +40,23 @@ export function useTypedActionPending(): boolean {
   return useContext(PendingContext);
 }
 
+function SavedLine({ label }: { label: string }) {
+  return (
+    <p
+      role="status"
+      className="flex items-center gap-2 text-xs font-medium text-admin-green"
+    >
+      <span aria-hidden className="inline-block size-1.5 rounded-full bg-admin-green" />
+      {label}
+    </p>
+  );
+}
+
 export function TypedActionForm({
   action,
   className,
   resetOnSuccess = false,
+  savedLabel,
   children,
 }: {
   action: (prev: AdminFormState, formData: FormData) => Promise<AdminFormState>;
@@ -50,6 +64,11 @@ export function TypedActionForm({
   /** Create forms clear themselves after a successful insert; edit forms
    *  must keep what the admin just saved. */
   resetOnSuccess?: boolean;
+  /** Opt-in "Saved" line for EDIT forms, shown after an ok result until the
+   *  admin edits a field again or submits. Create forms leave it out — they
+   *  clear themselves and the new row appears, which is the confirmation;
+   *  delete forms unmount. */
+  savedLabel?: string;
   children: ReactNode;
 }) {
   const [state, formAction, pending] = useActionState<AdminFormState, FormData>(
@@ -57,6 +76,9 @@ export function TypedActionForm({
     { status: "idle" },
   );
   const formRef = useRef<HTMLFormElement>(null);
+  // "Saved" next to a field the admin has typed into since is a lie about
+  // THOSE edits — the line goes as soon as the form hears an input.
+  const [editedSinceSave, setEditedSinceSave] = useState(false);
 
   useEffect(() => {
     if (resetOnSuccess && state.status === "ok") formRef.current?.reset();
@@ -65,11 +87,13 @@ export function TypedActionForm({
   return (
     <form
       ref={formRef}
+      onInput={() => setEditedSinceSave(true)}
       onSubmit={(e) => {
         e.preventDefault();
         // Read the fields BEFORE the fieldset goes disabled — a disabled
         // control contributes nothing to FormData.
         const formData = new FormData(e.currentTarget);
+        setEditedSinceSave(false);
         startTransition(() => formAction(formData));
       }}
       aria-busy={pending}
@@ -84,6 +108,11 @@ export function TypedActionForm({
         >
           <FormErrorBanner state={state} />
           {children}
+          {/* Unmounted while the next save is in flight, so a second
+              save mounts the line afresh and is announced again. */}
+          {savedLabel && state.status === "ok" && !pending && !editedSinceSave ? (
+            <SavedLine label={savedLabel} />
+          ) : null}
         </fieldset>
       </PendingContext.Provider>
     </form>

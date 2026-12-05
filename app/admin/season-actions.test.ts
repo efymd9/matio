@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   selects: [] as unknown[][],
   writes: [] as Array<{ op: string; values?: unknown; where?: unknown }>,
   insertFails: null as unknown,
+  updateFails: null as unknown,
   revalidated: [] as string[],
   redirected: [] as string[],
 }));
@@ -64,7 +65,14 @@ vi.mock("@/db", () => ({
         h.writes.push({ op: "insert", values });
       },
     }),
-    update: () => ({ set: () => ({ where: async () => undefined }) }),
+    update: () => ({
+      set: (values: unknown) => ({
+        where: async (where: unknown) => {
+          if (h.updateFails) throw h.updateFails;
+          h.writes.push({ op: "update", values, where });
+        },
+      }),
+    }),
     delete: () => ({
       where: async (where: unknown) => {
         h.writes.push({ op: "delete", where });
@@ -82,8 +90,8 @@ vi.mock("drizzle-orm", () => ({
   sql: Object.assign(() => undefined, { raw: () => undefined }),
 }));
 
-import { episodes } from "@/db/schema";
-import { createSeason, deleteEpisode } from "./actions";
+import { episodes, seasons } from "@/db/schema";
+import { createSeason, deleteEpisode, updateSeason } from "./actions";
 
 const SHOW = "show-1";
 const SEASON = "season-1";
@@ -109,6 +117,7 @@ beforeEach(() => {
   h.selects = [];
   h.writes = [];
   h.insertFails = null;
+  h.updateFails = null;
   h.revalidated = [];
   h.redirected = [];
 });
@@ -157,11 +166,78 @@ describe("createSeason — typed errors, never a masked throw", () => {
     ["zero", "0"],
     ["negative", "-1"],
     ["fractional", "2.5"],
+    // Past int4: Postgres used to answer 22003 — the masked error page.
+    ["too large for the column", "10000000000"],
   ])("answers season_number_invalid for a %s number", async (_label, value) => {
     const state = await createSeason(SHOW, IDLE, form({ number: value }));
 
     expect(state).toEqual({ status: "error", code: "season_number_invalid" });
     expect(h.writes).toEqual([]);
+  });
+});
+
+describe("updateSeason — a season's number and title can be corrected without deleting it", () => {
+  it("writes the number and the title, scoped to THIS season of THIS show", async () => {
+    const state = await updateSeason(
+      SEASON,
+      SHOW,
+      IDLE,
+      form({ number: "2", title: "  Second  " }),
+    );
+
+    expect(state).toEqual({ status: "ok" });
+    expect(h.writes).toEqual([
+      {
+        op: "update",
+        // No `description`: no form sends one, and writing it here would
+        // null whatever the column holds on every save.
+        values: { number: 2, title: "Second" },
+        // (id, show_id) — a forged pair updates nothing.
+        where: [{ eq: [seasons.id, SEASON] }, { eq: [seasons.showId, SHOW] }],
+      },
+    ]);
+    // The show page lists the season, the season page prints its heading.
+    expect(h.revalidated).toEqual([`/admin/shows/${SHOW}`, SEASON_PATH]);
+  });
+
+  it("stores an emptied title as null — the season is then named by its number", async () => {
+    await updateSeason(SEASON, SHOW, IDLE, form({ number: "1", title: "   " }));
+
+    expect(h.writes[0]?.values).toEqual({ number: 1, title: null });
+  });
+
+  it("answers season_number_taken when another season holds the number", async () => {
+    h.updateFails = uniqueViolation();
+
+    const state = await updateSeason(SEASON, SHOW, IDLE, form({ number: "1" }));
+
+    expect(state).toEqual({ status: "error", code: "season_number_taken" });
+    expect(h.writes).toEqual([]);
+    expect(h.revalidated).toEqual([]);
+  });
+
+  it.each([
+    ["blank", ""],
+    ["zero", "0"],
+    ["negative", "-1"],
+    ["fractional", "2.5"],
+    ["too large for the column", "10000000000"],
+  ])("answers season_number_invalid for a %s number", async (_label, value) => {
+    const state = await updateSeason(SEASON, SHOW, IDLE, form({ number: value }));
+
+    expect(state).toEqual({ status: "error", code: "season_number_invalid" });
+    expect(h.writes).toEqual([]);
+  });
+
+  it("re-throws a database failure that is not a duplicate number", async () => {
+    h.updateFails = Object.assign(new Error("connection reset"), {
+      cause: Object.assign(new Error("57P01"), { code: "57P01" }),
+    });
+
+    await expect(
+      updateSeason(SEASON, SHOW, IDLE, form({ number: "3" })),
+    ).rejects.toThrow("connection reset");
+    expect(h.revalidated).toEqual([]);
   });
 });
 

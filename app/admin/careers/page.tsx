@@ -1,12 +1,21 @@
+import type { Metadata } from "next";
 import Link from "next/link";
-import { count, desc, eq } from "drizzle-orm";
+import { count, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { jobApplications } from "@/db/schema";
 import { requireAdmin } from "@/lib/admin";
+import {
+  formatAdminAge,
+  formatAdminDateTime,
+  formatAdminNumber,
+} from "@/lib/admin-format";
+import { newestFirst } from "@/lib/admin-neighbours";
 import { VACANCIES, VACANCY_LIST, isJobPosition } from "@/lib/careers";
 import { getAdminDict } from "@/lib/i18n/admin-server";
 import { cn } from "@/lib/utils";
-import { JobApplicationDeleteForm } from "@/components/admin/job-application-delete-form";
+import { AdminPageHeader, EmptyState } from "@/components/admin/ui";
+import { FilterItem, RowFilter } from "@/components/admin/row-filter";
+import { RecordDeleteForm } from "@/components/admin/record-delete-form";
 import { deleteJobApplication } from "./actions";
 
 // Always the live table — an application (or a deletion) shows up on reload.
@@ -16,30 +25,36 @@ export const dynamic = "force-dynamic";
 // header says how many rows the cap hides.
 const LIST_LIMIT = 500;
 
-// UTC on purpose: the admin reads it next to Neon and the runbook's request
-// log, which are UTC too.
-function formatReceived(d: Date): string {
-  return `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getAdminDict();
+  return { title: t.pageTitle.careers };
 }
+
+// One grid for the header and the rows (#512): it fits the admin column at
+// every width — below md a row is the candidate with the delete beside it;
+// md adds the role and the date; lg the address.
+const ROW_GRID =
+  "grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,1fr)_9rem_7.5rem_auto] lg:grid-cols-[minmax(0,1fr)_10rem_minmax(0,15rem)_8.5rem_auto]";
 
 // /admin/careers — the job applications from /careers (#376), filtered by
 // role through `?position=` (a vacancy id; anything else = all). The filter
 // is the only query parameter: never an address in a URL — it would land in
-// the request logs.
+// the request logs. The search box filters the rows on the page, in the
+// browser only.
 export default async function CareersApplicationsPage({
   searchParams,
 }: {
   searchParams: Promise<{ position?: string | string[] }>;
 }) {
   await requireAdmin();
-  const { t } = await getAdminDict();
+  const { locale, t } = await getAdminDict();
   const tl = t.careersList;
   const tdt = t.careerDetail;
   const { position: rawPosition } = await searchParams;
   const position = isJobPosition(rawPosition) ? rawPosition : null;
-  const where = position ? eq(jobApplications.position, position) : undefined;
+  const now = new Date();
 
-  const [rows, [{ total }]] = await Promise.all([
+  const [rows, perRole] = await Promise.all([
     // `message` (up to 2,000 characters) and the links are deliberately NOT
     // selected: the list never shows them — the detail page reads one row.
     db
@@ -52,35 +67,47 @@ export default async function CareersApplicationsPage({
         email: jobApplications.email,
       })
       .from(jobApplications)
-      .where(where)
-      .orderBy(desc(jobApplications.createdAt))
+      .where(position ? eq(jobApplications.position, position) : undefined)
+      // The same order the detail page's previous/next walks.
+      .orderBy(...newestFirst(jobApplications.createdAt, jobApplications.id))
       .limit(LIST_LIMIT),
-    db.select({ total: count() }).from(jobApplications).where(where),
+    // Every role's count, unfiltered — the tabs show them all, and the
+    // filtered total is one of them.
+    db
+      .select({ position: jobApplications.position, n: count() })
+      .from(jobApplications)
+      .groupBy(jobApplications.position),
   ]);
 
-  const filters: { href: string; label: string; active: boolean }[] = [
-    { href: "/admin/careers", label: tl.filterAll, active: position === null },
+  const byRole = new Map(perRole.map((r) => [r.position, Number(r.n)]));
+  const allCount = [...byRole.values()].reduce((a, b) => a + b, 0);
+  const total = position ? (byRole.get(position) ?? 0) : allCount;
+  // The detail page keeps the filter, so its previous / next stays inside
+  // the role (a vacancy id — never anything a candidate typed).
+  const query = position ? `?position=${position}` : "";
+
+  const filters: { href: string; label: string; count: number; active: boolean }[] = [
+    { href: "/admin/careers", label: tl.filterAll, count: allCount, active: position === null },
     ...VACANCY_LIST.map((v) => ({
       href: `/admin/careers?position=${v.id}`,
       label: v.shortTitle,
+      count: byRole.get(v.id) ?? 0,
       active: position === v.id,
     })),
   ];
 
   return (
     <div className="space-y-6">
-      <div>
-        <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-gold">
-          {tl.eyebrow}
-        </p>
-        <h1 className="mt-1 text-3xl font-extrabold tracking-tight text-cream">
-          {tl.title}
-        </h1>
-        <p className="mt-1 max-w-2xl text-sm text-cream/55">{tl.sub}</p>
-        <p className="mt-1 text-sm text-cream/55">
-          {tl.countLine(rows.length, Number(total))}
-        </p>
-      </div>
+      <AdminPageHeader
+        kicker={tl.eyebrow}
+        title={tl.title}
+        subtitle={
+          <>
+            <p>{tl.sub}</p>
+            <p className="mt-1 text-cream/75">{tl.countLine(rows.length, total)}</p>
+          </>
+        }
+      />
 
       <nav aria-label={tl.filterAria} className="flex flex-wrap gap-2">
         {filters.map((f) => (
@@ -89,83 +116,119 @@ export default async function CareersApplicationsPage({
             href={f.href}
             aria-current={f.active ? "page" : undefined}
             className={cn(
-              "inline-flex h-8 items-center rounded-full border px-3.5 text-xs font-semibold transition-colors",
+              "inline-flex h-9 items-center gap-2 rounded-full border px-3.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70",
               f.active
                 ? "border-gold/60 bg-gold/15 text-gold"
-                : "border-white/15 text-cream/70 hover:bg-white/[0.06] hover:text-cream",
+                : "border-white/15 text-cream/75 hover:bg-white/[0.06] hover:text-cream",
             )}
           >
-            {f.label}
+            <span>{f.label}</span>
+            <span className="rounded-full bg-white/10 px-1.5 font-mono text-[11px] tabular-nums">
+              {formatAdminNumber(f.count, locale)}
+            </span>
           </Link>
         ))}
       </nav>
 
       {rows.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-white/10 bg-white/[0.02] py-20 text-center">
-          <p className="text-sm text-cream/55">
-            {position ? tl.emptyFiltered : tl.empty}
-          </p>
-        </div>
+        <EmptyState title={position ? tl.emptyFiltered : tl.empty} />
       ) : (
-        <section className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 sm:p-6">
-          <div className="-mx-5 overflow-x-auto sm:-mx-6">
-            <table className="w-full min-w-[880px] border-collapse text-sm">
-              <thead>
-                <tr className="text-[10px] uppercase tracking-[0.08em] text-cream/45">
-                  <th className="px-5 py-2 text-left font-semibold sm:px-6">
-                    {tl.colReceived}
-                  </th>
-                  <th className="px-3 py-2 text-left font-semibold">{tl.colName}</th>
-                  <th className="px-3 py-2 text-left font-semibold">{tl.colPosition}</th>
-                  <th className="px-3 py-2 text-left font-semibold">{tl.colLocation}</th>
-                  <th className="px-3 py-2 text-left font-semibold">{tl.colEmail}</th>
-                  <th className="px-5 py-2 text-right font-semibold sm:px-6" />
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r) => (
-                  <tr key={r.id} className="border-t border-white/[0.05] align-top">
-                    <td className="whitespace-nowrap px-5 py-3 font-mono text-[11px] text-cream/60 sm:px-6">
-                      {formatReceived(r.createdAt)}
-                    </td>
-                    <td className="max-w-[200px] break-words px-3 py-3 text-xs font-semibold text-cream/85">
-                      {r.fullName}
-                    </td>
-                    <td className="px-3 py-3 text-xs text-gold">
-                      {VACANCIES[r.position].shortTitle}
-                    </td>
-                    <td className="max-w-[180px] break-words px-3 py-3 text-xs text-cream/75">
-                      {r.location}
-                    </td>
-                    <td className="max-w-[220px] break-all px-3 py-3 font-mono text-[11px] text-cream/65">
+        <RowFilter
+          items={rows.map((r) => ({
+            id: r.id,
+            text: [
+              r.fullName,
+              r.location,
+              r.email,
+              VACANCIES[r.position].shortTitle,
+              VACANCIES[r.position].title,
+            ].join(" "),
+          }))}
+          label={tl.searchLabel}
+          placeholder={tl.searchPlaceholder}
+          emptyLabel={tl.searchEmpty}
+        >
+          <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.02]">
+            {/* Column names for sighted scanning; each row's cells are
+                self-describing, so the header is hidden from assistive tech
+                rather than faking table roles. */}
+            <div
+              aria-hidden
+              className={cn(
+                "hidden gap-x-4 border-b border-white/[0.06] px-4 py-2.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-cream/60 sm:px-5 md:grid",
+                ROW_GRID,
+              )}
+            >
+              <span>{tl.colName}</span>
+              <span>{tl.colPosition}</span>
+              <span className="hidden lg:block">{tl.colEmail}</span>
+              <span>{tl.colReceived}</span>
+              <span />
+            </div>
+            <ul role="list" className="divide-y divide-white/[0.06]">
+              {rows.map((r) => {
+                const iso = r.createdAt.toISOString();
+                const age = formatAdminAge(r.createdAt, now, locale);
+                const exact = formatAdminDateTime(r.createdAt, locale);
+                const role = VACANCIES[r.position].shortTitle;
+                return (
+                  <FilterItem
+                    key={r.id}
+                    id={r.id}
+                    className={cn(
+                      "relative grid gap-x-4 gap-y-1 px-4 py-3.5 transition-colors hover:bg-white/[0.03] sm:px-5",
+                      ROW_GRID,
+                    )}
+                  >
+                    <div className="min-w-0">
+                      {/* The whole row opens the application: the link's
+                          ::after covers the row; the delete sits above it. */}
+                      <Link
+                        href={`/admin/careers/${r.id}${query}`}
+                        className="block truncate rounded-sm text-sm font-bold text-cream after:absolute after:inset-0 hover:text-gold focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-gold/70"
+                      >
+                        {r.fullName}
+                      </Link>
+                      <p className="mt-0.5 break-words text-xs text-cream/70">{r.location}</p>
+                      {/* Phone: the role and the age under the name. */}
+                      <p className="mt-1 text-xs text-cream/65 md:hidden">
+                        <span className="text-gold">{role}</span>
+                        {" · "}
+                        <time dateTime={iso} title={exact}>
+                          {age}
+                        </time>
+                      </p>
+                    </div>
+                    <p className="hidden text-xs font-semibold text-gold md:block">{role}</p>
+                    <p className="hidden min-w-0 break-all font-mono text-xs text-cream/65 lg:block">
                       {r.email}
-                    </td>
-                    <td className="px-5 py-3 text-right sm:px-6">
-                      <div className="flex items-start justify-end gap-2">
-                        <Link
-                          href={`/admin/careers/${r.id}`}
-                          className="inline-flex h-8 items-center rounded-md border border-white/15 px-3 text-xs font-semibold text-cream/80 transition-colors hover:bg-white/[0.06] hover:text-cream"
-                        >
-                          {tl.open}
-                        </Link>
-                        {/* "list": stay here — revalidatePath drops the row. */}
-                        <JobApplicationDeleteForm
-                          action={deleteJobApplication.bind(null, r.id, "list")}
-                          label={tdt.delete}
-                          confirm={tdt.deleteConfirm}
-                          failed={tdt.deleteFailed}
-                        />
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    </p>
+                    <div className="hidden md:block">
+                      <time dateTime={iso} title={exact} className="text-sm text-cream/85">
+                        {age}
+                      </time>
+                      {/* The exact UTC time stays VISIBLE: a title tooltip
+                          would sit under the row link's ::after overlay. */}
+                      <p className="mt-0.5 text-xs text-cream/60">{exact}</p>
+                    </div>
+                    {/* "list": stay here — revalidatePath drops the row. */}
+                    <RecordDeleteForm
+                      className="relative z-10 self-start"
+                      action={deleteJobApplication.bind(null, r.id, "list", position)}
+                      label={tdt.delete}
+                      confirm={tdt.deleteConfirm(r.fullName, role)}
+                      failed={tdt.deleteFailed}
+                      context={r.fullName}
+                    />
+                  </FilterItem>
+                );
+              })}
+            </ul>
           </div>
-        </section>
+        </RowFilter>
       )}
 
-      <p className="text-[11px] leading-relaxed text-cream/40">{tl.retentionNote}</p>
+      <p className="text-xs leading-relaxed text-cream/60">{tl.retentionNote}</p>
     </div>
   );
 }

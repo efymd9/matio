@@ -86,7 +86,7 @@ content_revisions(
 
 - Editing an approved show field or episode writes a **revision**, not the live row; the entity displays "edit pending" but **live values keep serving the public**.
 - **Video re-upload:** for creator episodes, `markEpisodeReprocessing` must **not** clear the live `muxPlaybackId` (that pulls the live video offline). The new asset stages into `staged_mux_*`; the old keeps playing until approval.
-- **Approve:** apply `proposed`/staged → live row, clear revision, `revalidateTag(CATALOG_TAG,'default')` + revalidate `/`, `/shows/<slug>`, `/watch/<slug>`.
+- **Approve:** apply `proposed`/staged → live row, clear revision, `revalidateTag(CATALOG_TAG, { expire: 0 })` (what `bustCatalog` passes since #512 — `'default'` served the stale list once) + revalidate `/`, `/shows/<slug>`, `/watch/<slug>`.
 - **Reject:** drop the revision; live untouched.
 - `updateShow`'s eager `deleteOrphanedBlob` (`app/admin/actions.ts:171`) must **not** delete the old poster/hero on a *pending* artwork change — only on approval.
 

@@ -1,10 +1,16 @@
+import type { Metadata } from "next";
 import Link from "next/link";
-import { count, desc, eq } from "drizzle-orm";
+import { count, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { ideaSubmissions, shows } from "@/db/schema";
 import { requireAdmin } from "@/lib/admin";
+import { formatAdminAge, formatAdminDateTime } from "@/lib/admin-format";
+import { newestFirst } from "@/lib/admin-neighbours";
 import { getAdminDict } from "@/lib/i18n/admin-server";
-import { ConfirmDeleteButton } from "@/components/admin/confirm-delete-button";
+import { cn } from "@/lib/utils";
+import { AdminPageHeader, EmptyState } from "@/components/admin/ui";
+import { FilterItem, RowFilter } from "@/components/admin/row-filter";
+import { RecordDeleteForm } from "@/components/admin/record-delete-form";
 import { deleteIdeaSubmission } from "./actions";
 
 // Always the live table — a fan's idea (or a deletion) shows up on reload.
@@ -14,21 +20,31 @@ export const dynamic = "force-dynamic";
 // header says how many rows the cap hides.
 const LIST_LIMIT = 500;
 
-// UTC on purpose: the admin reads it next to Neon and the runbook's request
-// log, which are UTC too.
-function formatReceived(d: Date): string {
-  return `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getAdminDict();
+  return { title: t.pageTitle.ideas };
 }
+
+// One grid for the column header and every row, so they line up. It FITS
+// the admin column at every width (#512 — the old ten-column table was
+// 1180px wide inside a 1102px box and hid its delete buttons behind a
+// scrollbar): below md a row is the pitch with its delete beside it; md
+// adds the author and the date; lg adds the first touch.
+const ROW_GRID =
+  "grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,1fr)_minmax(0,11rem)_7.5rem_auto] lg:grid-cols-[minmax(0,1fr)_minmax(0,14rem)_8.5rem_minmax(0,10rem)_auto]";
 
 export default async function IdeasPage() {
   await requireAdmin();
-  const { t } = await getAdminDict();
+  const { locale, t } = await getAdminDict();
   const tl = t.ideasList;
+  const td = t.ideaDetail;
+  const now = new Date();
 
   const [rows, [{ total }]] = await Promise.all([
     // `story` is deliberately NOT selected: up to 10,000 characters a row ×
     // 500 rows is a heavy page for a column the list never shows. The detail
-    // page reads it for one row.
+    // page reads it for one row — with the locale and the opt-in, which the
+    // list no longer prints.
     db
       .select({
         id: ideaSubmissions.id,
@@ -39,145 +55,162 @@ export default async function IdeasPage() {
         logline: ideaSubmissions.logline,
         authorName: ideaSubmissions.authorName,
         email: ideaSubmissions.email,
-        locale: ideaSubmissions.locale,
-        marketingOptIn: ideaSubmissions.marketingOptIn,
         firstSource: ideaSubmissions.attributionFirstSource,
         firstCampaign: ideaSubmissions.attributionFirstCampaign,
       })
       .from(ideaSubmissions)
       .leftJoin(shows, eq(ideaSubmissions.showId, shows.id))
-      .orderBy(desc(ideaSubmissions.createdAt))
+      // The same order the detail page's previous/next walks.
+      .orderBy(...newestFirst(ideaSubmissions.createdAt, ideaSubmissions.id))
       .limit(LIST_LIMIT),
     db.select({ total: count() }).from(ideaSubmissions),
   ]);
 
+  const series = (r: (typeof rows)[number]) =>
+    r.kind === "new_series" ? tl.newSeries : (r.showTitle ?? tl.showGone);
+  // How a row is named in its delete dialog: the working title, or — for an
+  // untitled pitch — the start of its id. Never the address.
+  const rowLabel = (r: (typeof rows)[number]) =>
+    r.workingTitle ?? `${td.untitled} · ${r.id.slice(0, 8)}`;
+
   return (
     <div className="space-y-6">
-      <div>
-        <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-gold">
-          {tl.eyebrow}
-        </p>
-        <h1 className="mt-1 text-3xl font-extrabold tracking-tight text-cream">
-          {tl.title}
-        </h1>
-        <p className="mt-1 max-w-2xl text-sm text-cream/55">{tl.sub}</p>
-        <p className="mt-1 text-sm text-cream/55">
-          {tl.countLine(rows.length, Number(total))}
-        </p>
-      </div>
+      <AdminPageHeader
+        kicker={tl.eyebrow}
+        title={tl.title}
+        subtitle={
+          <>
+            <p>{tl.sub}</p>
+            <p className="mt-1 text-cream/75">{tl.countLine(rows.length, Number(total))}</p>
+          </>
+        }
+      />
 
       {rows.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-white/10 bg-white/[0.02] py-20 text-center">
-          <p className="text-sm text-cream/55">{tl.empty}</p>
-        </div>
+        <EmptyState title={tl.empty} />
       ) : (
-        <section className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 sm:p-6">
-          <div className="-mx-5 overflow-x-auto sm:-mx-6">
-            <table className="w-full min-w-[1180px] border-collapse text-sm">
-              <thead>
-                <tr className="text-[10px] uppercase tracking-[0.08em] text-cream/45">
-                  <th className="px-5 py-2 text-left font-semibold sm:px-6">
-                    {tl.colReceived}
-                  </th>
-                  <th className="px-3 py-2 text-left font-semibold">
-                    {tl.colSeries}
-                  </th>
-                  <th className="px-3 py-2 text-left font-semibold">
-                    {tl.colWorkingTitle}
-                  </th>
-                  <th className="px-3 py-2 text-left font-semibold">
-                    {tl.colLogline}
-                  </th>
-                  <th className="px-3 py-2 text-left font-semibold">
-                    {tl.colName}
-                  </th>
-                  <th className="px-3 py-2 text-left font-semibold">
-                    {tl.colEmail}
-                  </th>
-                  <th className="px-3 py-2 text-left font-semibold">
-                    {tl.colLocale}
-                  </th>
-                  <th className="px-3 py-2 text-left font-semibold">
-                    {tl.colMarketing}
-                  </th>
-                  <th className="px-3 py-2 text-left font-semibold">
-                    {tl.colSource}
-                  </th>
-                  <th className="px-5 py-2 text-right font-semibold sm:px-6" />
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r) => (
-                  <tr key={r.id} className="border-t border-white/[0.05] align-top">
-                    <td className="whitespace-nowrap px-5 py-3 font-mono text-[11px] text-cream/60 sm:px-6">
-                      {formatReceived(r.createdAt)}
-                    </td>
-                    <td className="px-3 py-3 text-xs text-cream/75">
-                      {r.kind === "new_series" ? (
-                        <span className="font-semibold text-gold">
-                          {tl.newSeries}
-                        </span>
-                      ) : (
-                        <>
-                          <span className="block text-cream/45">
+        <RowFilter
+          items={rows.map((r) => ({
+            id: r.id,
+            text: [
+              r.workingTitle,
+              r.logline,
+              r.authorName,
+              r.email,
+              series(r),
+              r.firstSource,
+              r.firstCampaign,
+            ]
+              .filter(Boolean)
+              .join(" "),
+          }))}
+          label={tl.searchLabel}
+          placeholder={tl.searchPlaceholder}
+          emptyLabel={tl.searchEmpty}
+        >
+          <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.02]">
+            {/* Column names for sighted scanning; each row's cells are
+                self-describing (a title, a name, a date), so the header is
+                hidden from assistive tech rather than faking table roles. */}
+            <div
+              aria-hidden
+              className={cn(
+                "hidden gap-x-4 border-b border-white/[0.06] px-4 py-2.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-cream/60 sm:px-5 md:grid",
+                ROW_GRID,
+              )}
+            >
+              <span>{tl.colPitch}</span>
+              <span>{tl.colAuthor}</span>
+              <span>{tl.colReceived}</span>
+              <span className="hidden lg:block">{tl.colSource}</span>
+              <span />
+            </div>
+            <ul role="list" className="divide-y divide-white/[0.06]">
+              {rows.map((r) => {
+                const iso = r.createdAt.toISOString();
+                const age = formatAdminAge(r.createdAt, now, locale);
+                const exact = formatAdminDateTime(r.createdAt, locale);
+                const label = rowLabel(r);
+                return (
+                  <FilterItem
+                    key={r.id}
+                    id={r.id}
+                    className={cn(
+                      "relative grid gap-x-4 gap-y-1 px-4 py-3.5 transition-colors hover:bg-white/[0.03] sm:px-5",
+                      ROW_GRID,
+                    )}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-semibold uppercase tracking-[0.08em]">
+                        {r.kind === "new_series" ? (
+                          <span className="text-gold">{tl.newSeries}</span>
+                        ) : (
+                          <span className="text-cream/60">
                             {tl.continuation}
+                            {" · "}
+                            <span className="normal-case tracking-normal text-cream/85">
+                              {r.showTitle ?? tl.showGone}
+                            </span>
                           </span>
-                          <span className="font-semibold text-cream">
-                            {r.showTitle ?? tl.showGone}
-                          </span>
-                        </>
-                      )}
-                    </td>
-                    <td className="max-w-[160px] px-3 py-3 text-xs text-cream/75">
-                      {r.workingTitle ?? "—"}
-                    </td>
-                    <td className="max-w-[280px] px-3 py-3 text-xs leading-relaxed text-cream/75">
-                      <p className="line-clamp-2 break-words">{r.logline}</p>
-                    </td>
-                    <td className="max-w-[140px] break-words px-3 py-3 text-xs text-cream/85">
-                      {r.authorName}
-                    </td>
-                    <td className="max-w-[200px] break-all px-3 py-3 font-mono text-[11px] text-cream/65">
-                      {r.email}
-                    </td>
-                    <td className="px-3 py-3 font-mono text-[11px] uppercase text-cream/60">
-                      {r.locale}
-                    </td>
-                    <td className="px-3 py-3 text-xs text-cream/65">
-                      {r.marketingOptIn ? tl.yes : tl.no}
-                    </td>
-                    <td className="max-w-[180px] break-words px-3 py-3 font-mono text-[11px] text-cream/55">
+                        )}
+                      </p>
+                      {/* The whole row opens the idea: the link's ::after
+                          covers the row; the delete sits above it (z-10). */}
+                      <Link
+                        href={`/admin/ideas/${r.id}`}
+                        className="mt-0.5 block truncate rounded-sm text-sm font-bold text-cream after:absolute after:inset-0 hover:text-gold focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-gold/70"
+                      >
+                        {r.workingTitle ?? td.untitled}
+                      </Link>
+                      <p className="mt-0.5 line-clamp-2 break-words text-xs leading-relaxed text-cream/70">
+                        {r.logline}
+                      </p>
+                      {/* Phone: the author and the age under the pitch. */}
+                      <p className="mt-1 text-xs text-cream/65 md:hidden">
+                        {r.authorName}
+                        {" · "}
+                        <time dateTime={iso} title={exact}>
+                          {age}
+                        </time>
+                      </p>
+                    </div>
+                    <div className="hidden min-w-0 md:block">
+                      <p className="break-words text-sm text-cream/85">{r.authorName}</p>
+                      <p className="mt-0.5 break-all font-mono text-xs text-cream/65">
+                        {r.email}
+                      </p>
+                    </div>
+                    <div className="hidden md:block">
+                      <time dateTime={iso} title={exact} className="text-sm text-cream/85">
+                        {age}
+                      </time>
+                      {/* The exact UTC time stays VISIBLE: a title tooltip
+                          would sit under the row link's ::after overlay. */}
+                      <p className="mt-0.5 text-xs text-cream/60">{exact}</p>
+                    </div>
+                    <p className="hidden min-w-0 break-words font-mono text-xs text-cream/65 lg:block">
                       {r.firstSource || r.firstCampaign
                         ? `${r.firstSource ?? "—"} · ${r.firstCampaign ?? "—"}`
                         : "—"}
-                    </td>
-                    <td className="px-5 py-3 text-right sm:px-6">
-                      <div className="flex items-center justify-end gap-2">
-                        <Link
-                          href={`/admin/ideas/${r.id}`}
-                          className="inline-flex h-8 items-center rounded-md border border-white/15 px-3 text-xs font-semibold text-cream/80 transition-colors hover:bg-white/[0.06] hover:text-cream"
-                        >
-                          {tl.open}
-                        </Link>
-                        {/* "list": stay here — revalidatePath drops the row. */}
-                        <form action={deleteIdeaSubmission.bind(null, r.id, "list")}>
-                          <ConfirmDeleteButton message={tl.deleteConfirm}>
-                            {tl.delete}
-                          </ConfirmDeleteButton>
-                        </form>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    </p>
+                    {/* "list": stay here — revalidatePath drops the row. */}
+                    <RecordDeleteForm
+                      className="relative z-10 self-start"
+                      action={deleteIdeaSubmission.bind(null, r.id, "list")}
+                      label={tl.delete}
+                      confirm={tl.deleteConfirm(label)}
+                      failed={tl.deleteFailed}
+                      context={label}
+                    />
+                  </FilterItem>
+                );
+              })}
+            </ul>
           </div>
-        </section>
+        </RowFilter>
       )}
 
-      <p className="text-[11px] leading-relaxed text-cream/40">
-        {tl.retentionNote}
-      </p>
+      <p className="text-xs leading-relaxed text-cream/60">{tl.retentionNote}</p>
     </div>
   );
 }

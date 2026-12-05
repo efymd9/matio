@@ -8,6 +8,7 @@ import {
   loadFreeShowDepth,
   loadSignupFunnelDb,
   loadTrackedLinks,
+  MONTHLY_PRICE,
   parseFilters,
   type AnalyticsFilters as Filters,
   type TrackedLinkRow,
@@ -26,7 +27,12 @@ import {
   KpiTile,
 } from "@/components/admin/charts";
 import { getAdminDict } from "@/lib/i18n/admin-server";
-import type { AdminDict } from "@/lib/i18n/admin-dictionaries";
+import type { AdminDict, AdminLocale } from "@/lib/i18n/admin-dictionaries";
+import {
+  formatAdminDate,
+  formatAdminNumber,
+  formatAdminPercent,
+} from "@/lib/admin-format";
 
 // Reading searchParams forces dynamic rendering — the dashboard always reflects
 // the live DB + current filter URL.
@@ -60,13 +66,33 @@ function pct(part: number, whole: number): string {
   return whole > 0 ? `${Math.round((part / whole) * 100)}` : "0";
 }
 
+// Numbers in the admin's locale (#512) — `toLocaleString()` with no locale
+// followed the server's ICU default, so the Russian panel printed "1,234".
+function num(value: number, locale: AdminLocale): string {
+  return formatAdminNumber(value, locale);
+}
+
+/** A fixed number of decimals in the admin's locale ("1,5" / "1.5"). */
+function dec(value: number, locale: AdminLocale, digits = 1): string {
+  return new Intl.NumberFormat(locale === "ru" ? "ru-RU" : "en-GB", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(value);
+}
+
+/** A 0–100 percentage, whole or with `digits` decimals. */
+function pctText(value: number, locale: AdminLocale, digits = 0): string {
+  return formatAdminPercent(value / 100, locale, digits) ?? "";
+}
+
 export async function LegacyDashboard({
   searchParams,
 }: {
   searchParams: Promise<SearchParams>;
 }) {
-  const { t } = await getAdminDict();
+  const { t, locale } = await getAdminDict();
   const ta = t.analytics;
+  const n = (value: number) => num(value, locale);
   // Free pivot: with payments off the dashboard reorganizes around the
   // organic funnel (sessions → depth → signups). Paid panels aren't deleted
   // — they render again the moment PAYMENTS_ENABLED=1 comes back.
@@ -116,7 +142,7 @@ export async function LegacyDashboard({
           <h1 className="mt-1 flex items-center gap-3 text-3xl font-extrabold tracking-tight text-cream">
             {ta.heading}
             {!paymentsOn ? (
-              <span className="rounded-full bg-gold/15 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.08em] text-gold">
+              <span className="rounded-full bg-gold/15 px-2.5 py-1 text-[11px] font-bold uppercase tracking-[0.08em] text-gold">
                 {ta.freeModeBadge}
               </span>
             ) : null}
@@ -127,7 +153,7 @@ export async function LegacyDashboard({
                 shows its actual dates; skipped for all-time (the 2020 floor
                 is an implementation detail, not a data boundary). */}
             {filters.preset !== "all"
-              ? ` (${filters.from.toISOString().slice(0, 10)} → ${filters.to.toISOString().slice(0, 10)})`
+              ? ` (${formatAdminDate(filters.from, locale)} → ${formatAdminDate(filters.to, locale)})`
               : ""}
             {showLabel ? ` · ${showLabel}` : ""}
             {channelLabel ? ` · ${channelLabel}` : ""}
@@ -151,7 +177,7 @@ export async function LegacyDashboard({
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
           <KpiTile
             label={ta.kpiSignups}
-            value={k.signups.value.toLocaleString()}
+            value={n(k.signups.value)}
             current={k.signups.value}
             prev={k.signups.prev}
             spark={sparkSignups}
@@ -159,7 +185,7 @@ export async function LegacyDashboard({
           />
           <KpiTile
             label={ta.kpiTrialPreviews}
-            value={k.trialPreviews.value.toLocaleString()}
+            value={n(k.trialPreviews.value)}
             current={k.trialPreviews.value}
             prev={k.trialPreviews.prev}
             spark={sparkTrials}
@@ -167,7 +193,7 @@ export async function LegacyDashboard({
           />
           <KpiTile
             label={ta.kpiConversions}
-            value={k.conversions.value.toLocaleString()}
+            value={n(k.conversions.value)}
             current={k.conversions.value}
             prev={k.conversions.prev}
             spark={sparkConversions}
@@ -175,17 +201,17 @@ export async function LegacyDashboard({
           />
           <KpiTile
             label={ta.kpiTrialToPaid}
-            value={`${k.conversionRate.toFixed(1)}%`}
+            value={formatAdminPercent(k.conversionRate / 100, locale, 1) ?? ""}
             sub={ta.kpiSessionsSub(k.conversionConverted, k.conversionStarted)}
           />
           <KpiTile
             label={ta.kpiMrr}
-            value={`$${k.mrr.toLocaleString()}`}
-            sub={`${ta.kpiActiveSub(k.activeSubs)}${k.servicedSubs !== k.activeSubs ? ` · ${ta.kpiServicedSub(k.servicedSubs)}` : ""}`}
+            value={`$${n(k.mrr)}`}
+            sub={`${ta.kpiActiveSub(k.activeSubs, MONTHLY_PRICE)}${k.servicedSubs !== k.activeSubs ? ` · ${ta.kpiServicedSub(k.servicedSubs)}` : ""}`}
           />
           <KpiTile
             label={ta.kpiNewSubs}
-            value={k.newSubs.value.toLocaleString()}
+            value={n(k.newSubs.value)}
             current={k.newSubs.value}
             prev={k.newSubs.prev}
             // Break out how many new subs came via the pay-first guest checkout —
@@ -202,7 +228,7 @@ export async function LegacyDashboard({
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-5">
           <KpiTile
             label={ta.kpiFreeSessions}
-            value={d.free.sessions.value.toLocaleString()}
+            value={n(d.free.sessions.value)}
             current={d.free.sessions.value}
             prev={d.free.sessions.prev}
             spark={sparkFree}
@@ -210,26 +236,26 @@ export async function LegacyDashboard({
           />
           <KpiTile
             label={ta.kpiPlayed}
-            value={d.free.played.value.toLocaleString()}
+            value={n(d.free.played.value)}
             current={d.free.played.value}
             prev={d.free.played.prev}
             sub={ta.kpiPctOfSessions(pct(d.free.played.value, d.free.sessions.value))}
           />
           <KpiTile
             label={ta.kpiEngaged2}
-            value={d.free.engaged2.value.toLocaleString()}
+            value={n(d.free.engaged2.value)}
             current={d.free.engaged2.value}
             prev={d.free.engaged2.prev}
             sub={ta.kpiPctOfSessions(pct(d.free.engaged2.value, d.free.sessions.value))}
           />
           <KpiTile
             label={ta.kpiAvgDepth}
-            value={d.free.avgDepth.toFixed(1)}
+            value={dec(d.free.avgDepth, locale)}
             sub={ta.kpiAvgDepthSub}
           />
           <KpiTile
             label={ta.kpiSignups}
-            value={k.signups.value.toLocaleString()}
+            value={n(k.signups.value)}
             current={k.signups.value}
             prev={k.signups.prev}
             spark={sparkSignups}
@@ -287,7 +313,7 @@ export async function LegacyDashboard({
                 },
               ]}
             />
-            <p className="mt-4 text-[10px] leading-relaxed text-white/35">
+            <p className="mt-4 text-[11px] leading-relaxed text-cream/60">
               {ta.funnelDepthNote(d.funnel.avgDepth)}
             </p>
           </Section>
@@ -302,7 +328,7 @@ export async function LegacyDashboard({
             <div className="mt-4">
               <KpiTile
                 label={ta.kpiCancellations}
-                value={k.cancellations.value.toLocaleString()}
+                value={n(k.cancellations.value)}
                 current={k.cancellations.value}
                 prev={k.cancellations.prev}
                 goodWhenDown
@@ -341,11 +367,11 @@ export async function LegacyDashboard({
                 },
               ]}
             />
-            <p className="mt-4 text-[10px] leading-relaxed text-white/35">
-              {ta.organicDepthNote(d.free.avgDepth.toFixed(1))}
+            <p className="mt-4 text-[11px] leading-relaxed text-cream/60">
+              {ta.organicDepthNote(dec(d.free.avgDepth, locale))}
             </p>
             {signupGateOn ? (
-              <p className="mt-2 text-[10px] leading-relaxed text-[#f5c451]/80">
+              <p className="mt-2 text-xs leading-relaxed text-admin-amber">
                 {ta.ofGateNote}
               </p>
             ) : null}
@@ -429,7 +455,7 @@ export async function LegacyDashboard({
               />
               {ef.memberEpisodes.length > 0 ? (
                 <div className="mt-5">
-                  <p className="mb-2 text-[10px] uppercase tracking-[0.08em] text-white/45">
+                  <p className="mb-2 text-[11px] uppercase tracking-[0.08em] text-cream/60">
                     {ta.efMemberEpisodesLabel}
                   </p>
                   <BarList
@@ -445,11 +471,11 @@ export async function LegacyDashboard({
               ) : null}
             </div>
             <div>
-              <p className="mb-2 text-[10px] uppercase tracking-[0.08em] text-white/45">
+              <p className="mb-2 text-[11px] uppercase tracking-[0.08em] text-cream/60">
                 {ta.efDepthLabel}
               </p>
               <Histogram bars={ef.depth} />
-              <p className="mt-3 text-[10px] leading-relaxed text-white/35">
+              <p className="mt-3 text-[11px] leading-relaxed text-cream/60">
                 {ta.efDepthNote}
               </p>
             </div>
@@ -467,9 +493,9 @@ export async function LegacyDashboard({
         }
       >
         {paymentsOn ? (
-          <CampaignTable rows={d.campaign} t={t} />
+          <CampaignTable rows={d.campaign} t={t} locale={locale} />
         ) : (
-          <FreeCampaignTable rows={d.campaign} t={t} />
+          <FreeCampaignTable rows={d.campaign} t={t} locale={locale} />
         )}
       </Section>
 
@@ -480,13 +506,13 @@ export async function LegacyDashboard({
         right={
           <Link
             href="/admin/links"
-            className="text-[11px] font-semibold text-gold transition-colors hover:text-gold-hi"
+            className="rounded-sm text-xs font-semibold text-gold transition-colors hover:text-gold-hi focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70"
           >
             {ta.trackedLinksManage}
           </Link>
         }
       >
-        <TrackedLinksTable rows={trackedLinks} t={t} />
+        <TrackedLinksTable rows={trackedLinks} t={t} locale={locale} />
       </Section>
 
       {/* Time series */}
@@ -519,8 +545,8 @@ export async function LegacyDashboard({
           hint={ta.showDepthHint(s.started, rangeLabel)}
         >
           <Histogram bars={s.depth} />
-          <p className="mt-3 text-[10px] leading-relaxed text-white/35">
-            {ta.showDepthBarsNote} {ta.showDepthPlayed(s.played.toLocaleString())}
+          <p className="mt-3 text-[11px] leading-relaxed text-cream/60">
+            {ta.showDepthBarsNote} {ta.showDepthPlayed(n(s.played))}
           </p>
         </Section>
       ))}
@@ -542,7 +568,7 @@ export async function LegacyDashboard({
           <div className="grid grid-cols-2 gap-3">
             <KpiTile
               label={ta.kpiCompletionRate}
-              value={`${d.engagement.completionRate.toFixed(0)}%`}
+              value={pctText(d.engagement.completionRate, locale)}
               sub={ta.kpiCompletionRateSub(
                 d.engagement.completedRows,
                 d.engagement.watchRows,
@@ -551,7 +577,7 @@ export async function LegacyDashboard({
             />
             <KpiTile
               label={ta.kpiAvgPctWatched}
-              value={`${d.engagement.avgPctWatched.toFixed(0)}%`}
+              value={pctText(d.engagement.avgPctWatched, locale)}
               sub={ta.kpiSampleSize(d.engagement.watchRows)}
               approx
             />
@@ -563,11 +589,11 @@ export async function LegacyDashboard({
             />
             <KpiTile
               label={ta.kpiWatchRows}
-              value={d.engagement.watchRows.toLocaleString()}
+              value={n(d.engagement.watchRows)}
               sub={ta.kpiWatchRowsSub}
             />
           </div>
-          <p className="mt-3 text-[10px] leading-relaxed text-white/35">
+          <p className="mt-3 text-[11px] leading-relaxed text-cream/60">
             {ta.engagementApproxNote}
           </p>
         </Section>
@@ -586,7 +612,7 @@ export async function LegacyDashboard({
                 s.plays > 0 ? Math.round((s.completed / s.plays) * 100) : 0,
               ),
             }))}
-            format={(sec) => ta.minutes(Math.round(sec / 60).toLocaleString())}
+            format={(sec) => ta.minutes(n(Math.round(sec / 60)))}
             emptyLabel={ta.topShowsEmpty}
           />
         </Section>
@@ -626,7 +652,7 @@ async function SignupFunnelSection({ filters }: { filters: Filters }) {
   return (
     <Section title={ta.sectionSignupFunnel} hint={ta.signupFunnelHint}>
       {ph.status === "not_configured" ? (
-        <p className="py-6 text-center text-sm leading-relaxed text-white/55">
+        <p className="py-6 text-center text-sm leading-relaxed text-cream/65">
           {ta.sfNotConnected1}{" "}
           <code className="rounded bg-white/[0.06] px-1 py-0.5 text-[0.85em]">
             query:read
@@ -643,10 +669,10 @@ async function SignupFunnelSection({ filters }: { filters: Filters }) {
         </p>
       ) : ph.status === "error" ? (
         <div className="py-6 text-center">
-          <p className="text-sm text-white/55">{ta.sfError}</p>
+          <p className="text-sm text-cream/65">{ta.sfError}</p>
           {/* Raw detail for diagnostics (key-scope hints, HTTP codes) —
               deliberately small; the headline above is the localized copy. */}
-          <p className="mt-1 font-mono text-[10px] text-white/30">
+          <p className="mt-1 font-mono text-[11px] text-cream/60">
             {ph.message}
           </p>
         </div>
@@ -677,12 +703,12 @@ async function SignupFunnelSection({ filters }: { filters: Filters }) {
                 },
               ]}
             />
-            <p className="mt-4 text-[10px] leading-relaxed text-white/35">
+            <p className="mt-4 text-[11px] leading-relaxed text-cream/60">
               {ta.sfConsentNote}
             </p>
           </div>
           <div>
-            <p className="mb-2 text-[10px] uppercase tracking-[0.08em] text-white/45">
+            <p className="mb-2 text-[11px] uppercase tracking-[0.08em] text-cream/60">
               {ta.sfBySourceLabel}
             </p>
             <BarList
@@ -704,7 +730,7 @@ async function SignupFunnelSection({ filters }: { filters: Filters }) {
 // Async server component so the external Mux Data fetch streams in behind
 // the rest of the dashboard (see the Suspense boundary at the call site).
 async function MuxDataSection({ filters }: { filters: Filters }) {
-  const { t } = await getAdminDict();
+  const { t, locale } = await getAdminDict();
   const ta = t.analytics;
   const muxTf = muxTimeframeForDays(
     (filters.to.getTime() - filters.from.getTime()) / (24 * 60 * 60 * 1000),
@@ -716,14 +742,14 @@ async function MuxDataSection({ filters }: { filters: Filters }) {
       hint={ta.sectionWatchTimeMuxHint(muxWindowLabel(muxTf.timeframe, ta))}
     >
       {muxTf.clamped ? (
-        <p className="mb-3 rounded-lg border border-[#f5c451]/25 bg-[#f5c451]/[0.06] px-3 py-2 text-[11px] text-[#f5c451]">
+        <p className="mb-3 rounded-lg border border-admin-amber/25 bg-admin-amber/[0.06] px-3 py-2 text-xs text-admin-amber">
           {ta.muxClampedNotice}
         </p>
       ) : null}
       {mux.status === "not_configured" ? (
-        <p className="py-6 text-center text-sm leading-relaxed text-white/55">
+        <p className="py-6 text-center text-sm leading-relaxed text-cream/65">
           {ta.muxNotConnectedPrefix}{" "}
-          <span className="font-mono text-white/70">Mux Data: Read</span>{" "}
+          <span className="font-mono text-cream/80">Mux Data: Read</span>{" "}
           {ta.muxNotConnectedAs}{" "}
           <code className="rounded bg-white/[0.06] px-1 py-0.5 text-[0.85em]">
             MUX_DATA_API_TOKEN_ID
@@ -735,20 +761,20 @@ async function MuxDataSection({ filters }: { filters: Filters }) {
           .
         </p>
       ) : mux.status === "no_data" ? (
-        <p className="py-6 text-center text-sm text-white/55">
+        <p className="py-6 text-center text-sm text-cream/65">
           {ta.muxNoData}
         </p>
       ) : mux.status === "error" ? (
         <div className="py-6 text-center">
-          <p className="text-sm text-white/55">{ta.muxError}</p>
+          <p className="text-sm text-cream/65">{ta.muxError}</p>
           {/* Raw detail for diagnostics (token-permission hints, HTTP codes)
               — deliberately small; the headline above is the localized copy. */}
-          <p className="mt-1 font-mono text-[10px] text-white/30">
+          <p className="mt-1 font-mono text-[11px] text-cream/60">
             {mux.message}
           </p>
         </div>
       ) : (
-        <MuxPanel summary={mux.summary} byShow={mux.byShow} t={t} />
+        <MuxPanel summary={mux.summary} byShow={mux.byShow} t={t} locale={locale} />
       )}
     </Section>
   );
@@ -758,10 +784,12 @@ function MuxPanel({
   summary,
   byShow,
   t,
+  locale,
 }: {
   summary: { watchTimeMs: number; views: number; uniqueViewers: number };
   byShow: { show: string; views: number; watchTimeMs: number }[];
   t: AdminDict;
+  locale: AdminLocale;
 }) {
   const ta = t.analytics;
   const hours = summary.watchTimeMs / 3_600_000;
@@ -772,17 +800,17 @@ function MuxPanel({
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <KpiTile
           label={ta.kpiTotalWatchTime}
-          value={ta.hours(hours.toFixed(1))}
-          sub={ta.minutes(Math.round(summary.watchTimeMs / 60_000).toLocaleString())}
+          value={ta.hours(dec(hours, locale))}
+          sub={ta.minutes(num(Math.round(summary.watchTimeMs / 60_000), locale))}
         />
-        <KpiTile label={ta.kpiViews} value={summary.views.toLocaleString()} />
+        <KpiTile label={ta.kpiViews} value={num(summary.views, locale)} />
         <KpiTile
           label={ta.kpiUniqueViewers}
-          value={summary.uniqueViewers.toLocaleString()}
+          value={num(summary.uniqueViewers, locale)}
         />
         <KpiTile
           label={ta.kpiAvgView}
-          value={ta.minutes(avgViewMin.toFixed(1))}
+          value={ta.minutes(dec(avgViewMin, locale))}
           sub={ta.kpiAvgViewSub}
         />
       </div>
@@ -793,7 +821,7 @@ function MuxPanel({
             value: s.watchTimeMs,
             sub: ta.muxByShowViews(s.views),
           }))}
-          format={(ms) => ta.minutes(Math.round(ms / 60_000).toLocaleString())}
+          format={(ms) => ta.minutes(num(Math.round(ms / 60_000), locale))}
         />
       ) : null}
     </div>
@@ -815,11 +843,19 @@ type CampaignRows = {
   depthSum: number;
 }[];
 
-function CampaignTable({ rows, t }: { rows: CampaignRows; t: AdminDict }) {
+function CampaignTable({
+  rows,
+  t,
+  locale,
+}: {
+  rows: CampaignRows;
+  t: AdminDict;
+  locale: AdminLocale;
+}) {
   const ta = t.analytics;
   if (rows.length === 0) {
     return (
-      <p className="py-6 text-center text-sm text-white/55">
+      <p className="py-6 text-center text-sm text-cream/65">
         {ta.campaignTableEmpty}
       </p>
     );
@@ -828,7 +864,7 @@ function CampaignTable({ rows, t }: { rows: CampaignRows; t: AdminDict }) {
     <div className="-mx-5 overflow-x-auto">
       <table className="w-full min-w-[680px] border-collapse text-sm">
         <thead>
-          <tr className="text-[10px] uppercase tracking-[0.08em] text-white/45">
+          <tr className="text-[11px] uppercase tracking-[0.08em] text-cream/60">
             <th className="px-5 py-2 text-left font-semibold">
               {ta.tableColCampaign}
             </th>
@@ -865,7 +901,7 @@ function CampaignTable({ rows, t }: { rows: CampaignRows; t: AdminDict }) {
           {rows.map((r) => {
             const label = campaignLabel(r.source, r.medium, r.campaign);
             const t2s =
-              r.trials > 0 ? ((r.activeSubs / r.trials) * 100).toFixed(1) : "—";
+              r.trials > 0 ? pctText((r.activeSubs / r.trials) * 100, locale, 1) : "—";
             return (
               <tr
                 key={`${label.source}|${label.medium}|${label.campaign}`}
@@ -875,44 +911,44 @@ function CampaignTable({ rows, t }: { rows: CampaignRows; t: AdminDict }) {
                   <span
                     className={
                       label.isDirect
-                        ? "font-mono text-xs text-white/45"
+                        ? "font-mono text-xs text-cream/60"
                         : "text-sm font-semibold text-white"
                     }
                   >
                     {label.campaign}
                   </span>
                 </td>
-                <td className="px-3 py-3 align-top text-xs text-white/55">
+                <td className="px-3 py-3 align-top text-xs text-cream/65">
                   {label.source}
-                  <span className="text-white/30"> · </span>
+                  <span className="text-cream/60"> · </span>
                   {label.medium}
                 </td>
-                <td className="px-3 py-3 text-right align-top font-mono text-xs text-white/75">
-                  {r.trials.toLocaleString()}
+                <td className="px-3 py-3 text-right align-top font-mono text-xs text-cream/80">
+                  {num(r.trials, locale)}
                 </td>
-                <td className="px-3 py-3 text-right align-top font-mono text-xs text-white/55">
+                <td className="px-3 py-3 text-right align-top font-mono text-xs text-cream/65">
                   {r.trials > 0
-                    ? `${Math.round((r.walled / r.trials) * 100)}%`
+                    ? pctText((r.walled / r.trials) * 100, locale)
                     : "—"}
                 </td>
-                <td className="px-3 py-3 text-right align-top font-mono text-xs text-white/75">
-                  {r.signups.toLocaleString()}
+                <td className="px-3 py-3 text-right align-top font-mono text-xs text-cream/80">
+                  {num(r.signups, locale)}
                 </td>
-                <td className="px-3 py-3 text-right align-top font-mono text-xs text-white/75">
-                  {r.activeSubs.toLocaleString()}
+                <td className="px-3 py-3 text-right align-top font-mono text-xs text-cream/80">
+                  {num(r.activeSubs, locale)}
                 </td>
-                <td className="px-3 py-3 text-right align-top font-mono text-xs text-white/55">
-                  {t2s === "—" ? "—" : `${t2s}%`}
+                <td className="px-3 py-3 text-right align-top font-mono text-xs text-cream/65">
+                  {t2s}
                 </td>
                 <td className="px-5 py-3 text-right align-top font-mono text-xs font-semibold text-white">
-                  ${r.mrr.toLocaleString()}
+                  ${num(r.mrr, locale)}
                 </td>
               </tr>
             );
           })}
         </tbody>
       </table>
-      <p className="mt-3 px-5 text-[10px] leading-relaxed text-white/35">
+      <p className="mt-3 px-5 text-[11px] leading-relaxed text-cream/60">
         {ta.campaignSessionsNote}
       </p>
     </div>
@@ -922,11 +958,19 @@ function CampaignTable({ rows, t }: { rows: CampaignRows; t: AdminDict }) {
 // Free-mode campaign table: engagement columns instead of the dead
 // Subs / MRR / Wall% ones — sessions, played %, average episode depth,
 // 2+-episode share and (first-touch) signups per campaign.
-function FreeCampaignTable({ rows, t }: { rows: CampaignRows; t: AdminDict }) {
+function FreeCampaignTable({
+  rows,
+  t,
+  locale,
+}: {
+  rows: CampaignRows;
+  t: AdminDict;
+  locale: AdminLocale;
+}) {
   const ta = t.analytics;
   if (rows.length === 0) {
     return (
-      <p className="py-6 text-center text-sm text-white/55">
+      <p className="py-6 text-center text-sm text-cream/65">
         {ta.campaignTableEmpty}
       </p>
     );
@@ -936,7 +980,7 @@ function FreeCampaignTable({ rows, t }: { rows: CampaignRows; t: AdminDict }) {
     <div className="-mx-5 overflow-x-auto">
       <table className="w-full min-w-[680px] border-collapse text-sm">
         <thead>
-          <tr className="text-[10px] uppercase tracking-[0.08em] text-white/45">
+          <tr className="text-[11px] uppercase tracking-[0.08em] text-cream/60">
             <th className="px-5 py-2 text-left font-semibold">
               {ta.tableColCampaign}
             </th>
@@ -972,43 +1016,43 @@ function FreeCampaignTable({ rows, t }: { rows: CampaignRows; t: AdminDict }) {
                   <span
                     className={
                       label.isDirect
-                        ? "font-mono text-xs text-white/45"
+                        ? "font-mono text-xs text-cream/60"
                         : "text-sm font-semibold text-white"
                     }
                   >
                     {label.campaign}
                   </span>
                 </td>
-                <td className="px-3 py-3 align-top text-xs text-white/55">
+                <td className="px-3 py-3 align-top text-xs text-cream/65">
                   {label.source}
-                  <span className="text-white/30"> · </span>
+                  <span className="text-cream/60"> · </span>
                   {label.medium}
                 </td>
-                <td className="px-3 py-3 text-right align-top font-mono text-xs text-white/75">
-                  {r.trials.toLocaleString()}
+                <td className="px-3 py-3 text-right align-top font-mono text-xs text-cream/80">
+                  {num(r.trials, locale)}
                 </td>
-                <td className="px-3 py-3 text-right align-top font-mono text-xs text-white/55">
+                <td className="px-3 py-3 text-right align-top font-mono text-xs text-cream/65">
                   {r.trials > 0
-                    ? `${Math.round((r.played / r.trials) * 100)}%`
+                    ? pctText((r.played / r.trials) * 100, locale)
                     : "—"}
                 </td>
-                <td className="px-3 py-3 text-right align-top font-mono text-xs text-white/55">
-                  {r.played > 0 ? (r.depthSum / r.played).toFixed(1) : "—"}
+                <td className="px-3 py-3 text-right align-top font-mono text-xs text-cream/65">
+                  {r.played > 0 ? dec(r.depthSum / r.played, locale) : "—"}
                 </td>
-                <td className="px-3 py-3 text-right align-top font-mono text-xs text-white/55">
+                <td className="px-3 py-3 text-right align-top font-mono text-xs text-cream/65">
                   {r.trials > 0
-                    ? `${Math.round((r.deep / r.trials) * 100)}%`
+                    ? pctText((r.deep / r.trials) * 100, locale)
                     : "—"}
                 </td>
-                <td className="px-5 py-3 text-right align-top font-mono text-xs text-white/75">
-                  {r.signups.toLocaleString()}
+                <td className="px-5 py-3 text-right align-top font-mono text-xs text-cream/80">
+                  {num(r.signups, locale)}
                 </td>
               </tr>
             );
           })}
         </tbody>
       </table>
-      <p className="mt-3 px-5 text-[10px] leading-relaxed text-white/35">
+      <p className="mt-3 px-5 text-[11px] leading-relaxed text-cream/60">
         {ta.campaignFreeNote}
       </p>
     </div>
@@ -1018,14 +1062,16 @@ function FreeCampaignTable({ rows, t }: { rows: CampaignRows; t: AdminDict }) {
 function TrackedLinksTable({
   rows,
   t,
+  locale,
 }: {
   rows: TrackedLinkRow[];
   t: AdminDict;
+  locale: AdminLocale;
 }) {
   const ta = t.analytics;
   if (rows.length === 0) {
     return (
-      <p className="py-6 text-center text-sm text-white/55">
+      <p className="py-6 text-center text-sm text-cream/65">
         {ta.trackedLinksEmpty}
       </p>
     );
@@ -1034,7 +1080,7 @@ function TrackedLinksTable({
     <div className="-mx-5 overflow-x-auto">
       <table className="w-full min-w-[680px] border-collapse text-sm">
         <thead>
-          <tr className="text-[10px] uppercase tracking-[0.08em] text-white/45">
+          <tr className="text-[11px] uppercase tracking-[0.08em] text-cream/60">
             <th className="px-5 py-2 text-left font-semibold">{ta.tlColName}</th>
             <th className="px-3 py-2 text-left font-semibold">
               {ta.tlColTarget}
@@ -1059,24 +1105,24 @@ function TrackedLinksTable({
             <tr key={l.id} className="border-t border-white/[0.05]">
               <td className="px-5 py-3 align-top">
                 <p className="text-sm font-semibold text-white">{l.name}</p>
-                <p className="mt-0.5 font-mono text-[11px] text-white/40">
+                <p className="mt-0.5 font-mono text-[11px] text-cream/60">
                   {l.source} · {l.medium} · {l.campaign}
                 </p>
               </td>
-              <td className="px-3 py-3 align-top font-mono text-xs text-white/55">
+              <td className="px-3 py-3 align-top font-mono text-xs text-cream/65">
                 {l.targetPath}
               </td>
-              <td className="px-3 py-3 text-right align-top font-mono text-xs text-white/75">
-                {l.sessions.toLocaleString()}
+              <td className="px-3 py-3 text-right align-top font-mono text-xs text-cream/80">
+                {num(l.sessions, locale)}
               </td>
-              <td className="px-3 py-3 text-right align-top font-mono text-xs text-white/55">
-                {l.played.toLocaleString()}
+              <td className="px-3 py-3 text-right align-top font-mono text-xs text-cream/65">
+                {num(l.played, locale)}
               </td>
-              <td className="px-3 py-3 text-right align-top font-mono text-xs text-white/75">
-                {l.signups.toLocaleString()}
+              <td className="px-3 py-3 text-right align-top font-mono text-xs text-cream/80">
+                {num(l.signups, locale)}
               </td>
-              <td className="px-3 py-3 text-right align-top font-mono text-xs text-white/55">
-                {l.allTimeSessions.toLocaleString()}
+              <td className="px-3 py-3 text-right align-top font-mono text-xs text-cream/65">
+                {num(l.allTimeSessions, locale)}
               </td>
               <td className="px-5 py-3 text-right align-top">
                 <CopyButton value={l.url} name={l.name} />
@@ -1106,7 +1152,7 @@ function Section({
         <h2 className="text-sm font-bold text-white">{title}</h2>
         <div className="flex items-baseline gap-3">
           {hint ? (
-            <span className="text-right text-[11px] text-white/45">{hint}</span>
+            <span className="text-right text-[11px] text-cream/60">{hint}</span>
           ) : null}
           {right}
         </div>

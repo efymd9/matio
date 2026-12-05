@@ -306,7 +306,7 @@ Watch the `welcome_signin_succeeded` / `welcome_fallback_shown(reason)` events i
 ### Skip-intro markers
 
 1. `/admin` → pick a show → season → episode.
-2. Under "Skip intro" enter integer seconds for Start and End (or leave both blank to hide the chip). End must be greater than Start.
+2. Under "Skip intro" enter Start and End as seconds (`90`) or m:ss (`1:30`) — or leave both blank to hide the chip; a single filled field is refused. End must be later than Start and before the end of the video (`parseIntroMarkers`, `lib/admin-episodes.ts`, #512).
 3. Save. Open `/watch/<show-slug>?ep=<episode-id>` and seek to a moment inside the window — the red "Skip intro" pill appears bottom-right. Click → playhead jumps to End.
 
 ### Analytics dashboard smoke

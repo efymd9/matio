@@ -87,6 +87,21 @@ describe("deleteJobApplication", () => {
     ]);
   });
 
+  it("from a role-filtered detail page: back to the same filtered list", async () => {
+    await expect(deleteJobApplication(ID, "detail", "ai-creator")).rejects.toThrow(
+      "NEXT_REDIRECT /admin/careers?position=ai-creator",
+    );
+  });
+
+  it.each([null, "screenwriter", { ok: true }])(
+    "anything but a vacancy id in the filter slot (%o) goes back to the whole list",
+    async (junk) => {
+      await expect(deleteJobApplication(ID, "detail", junk)).rejects.toThrow(
+        /^NEXT_REDIRECT \/admin\/careers$/,
+      );
+    },
+  );
+
   it("a non-admin never reaches the table", async () => {
     h.admin = false;
 

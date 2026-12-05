@@ -1,6 +1,7 @@
 import "server-only";
 import { unstable_cache } from "next/cache";
 import { getPosthogQueryConfig, hogTs, runHogQL } from "@/lib/posthog-query";
+import { clerkUserIdOrNull } from "@/lib/admin-analytics-rules";
 
 // Data layer for /admin/analytics/sessions — a per-visit event feed in the
 // spirit of a session log. The first-party ledger (visitors/visitor_days) is
@@ -87,8 +88,11 @@ export type SessionSummary = {
   pageviews: number;
   country: string | null;
   device: string | null;
-  /** Person email — present once the visitor is (eventually) identified. */
-  email: string | null;
+  /** The Clerk id this session was signed in as, else null. Since #466 the
+   *  site identifies a PostHog person by the Clerk id ALONE — no email, no
+   *  person properties — so "signed in" is read from the events' own
+   *  distinct_id, never from a person property (which no longer exists). */
+  userId: string | null;
   /** First-event referrer; null = direct. */
   referrer: string | null;
   utmSource: string | null;
@@ -160,8 +164,13 @@ async function fetchSessions(
   const range = `timestamp >= toDateTime('${fromTs}') AND timestamp <= toDateTime('${toTs}')`;
 
   // One row per session, most recently active first. argMin/argMax skip
-  // NULLs, so referrer/UTM come from the earliest event carrying them and
-  // email appears as soon as any event in the session is identified.
+  // NULLs, so referrer/UTM come from the earliest event carrying them.
+  // `user_id`: the latest Clerk distinct id any event of the session
+  // carried ('' when none). Not a plain argMax(distinct_id): on a first
+  // sign-in the route's $pageview can be captured before identify() runs,
+  // so the LATEST event may still carry the anonymous id. posthog-js
+  // reset() on sign-out rotates the session id, so a session never holds
+  // two people. No person property is read — #466 removed the email.
   const listRows = await runHogQL(
     cfg,
     `SELECT $session_id AS sid,
@@ -171,7 +180,7 @@ async function fetchSessions(
        countIf(event = '$pageview') AS pageviews,
        any(properties.$geoip_country_code) AS country,
        any(properties.$device_type) AS device,
-       argMax(person.properties.email, timestamp) AS email,
+       argMaxIf(distinct_id, timestamp, startsWith(distinct_id, 'user_')) AS user_id,
        argMin(properties.$referrer, timestamp) AS referrer,
        argMin(properties.utm_source, timestamp) AS utm_source,
        argMin(properties.utm_campaign, timestamp) AS utm_campaign
@@ -197,7 +206,7 @@ async function fetchSessions(
         pageviews: Number(r[4] ?? 0),
         country: asStr(r[5]),
         device: asStr(r[6]),
-        email: asStr(r[7]),
+        userId: clerkUserIdOrNull(r[7]),
         referrer: referrer === "$direct" ? null : referrer,
         utmSource: asStr(r[9]),
         utmCampaign: asStr(r[10]),

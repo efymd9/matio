@@ -51,11 +51,11 @@ Next 16 changed the signature:
 revalidateTag("catalog");
 
 // after (Next 16+) — TS error "Expected 2 arguments, but got 1" otherwise
-revalidateTag("catalog", "default");           // string profile name
-revalidateTag("catalog", { expire: 0 });       // CacheLifeConfig
+revalidateTag("catalog", "default");           // a profile name — stale-while-revalidate
+revalidateTag("catalog", { expire: 0 });       // what bustCatalog uses (#512)
 ```
 
-The second arg is the cache-life profile to recompute under. For `unstable_cache` tags (where the TTL is set inside the wrapper) `"default"` is the no-op pick. The newer `updateTag(tag)` (single arg, server-action only, read-your-own-writes) is the modern path but only works with the `'use cache'` directive, which needs `cacheComponents: true`.
+The second arg says **how long stale content may still be served** after the tag is marked stale (Next 16.4.2 docs, `revalidateTag` → "Revalidation Behavior"); only the profile's `expire` is read. A profile name is therefore NOT a no-op: with `"default"` the next read is handed the OLD entry while a refresh runs behind it. `bustCatalog` (`app/admin/actions.ts`) used `"default"` until #512 — the home page hid it, because every caller also runs `revalidatePath("/")`, but `/sitemap.xml`, `/llms.txt`, `/ideas` and the truncated-slug redirects read the same cache entry and could answer once with a show that had just been unpublished. It now passes `{ expire: 0 }`: stale content is never served, the next read is a cache miss. The newer `updateTag(tag)` (single arg, server-action only, read-your-own-writes) is the modern path but only works with the `'use cache'` directive, which needs `cacheComponents: true`.
 
 ### `cacheComponents: true` is incompatible with explicit `runtime` / `dynamic` exports
 
@@ -75,7 +75,7 @@ Hits every `export const runtime = "nodejs";` in `app/api/webhooks/*` and any `e
 
 An `Error` thrown from a Server Action (or during an RSC render) reaches the client in production as the generic *"An error occurred in the Server Components render. The specific message is omitted in production builds…"* plus a `digest` — **never your `error.message`**. Two consequences:
 
-- Any client `catch` that displays `err.message` (e.g. the admin upload widget) shows the useless generic text in prod, even though it shows the real message in dev. If the admin needs to *act* on the error, **return** a structured `{ error: string }` from the action instead of throwing — returned values aren't redacted.
+- Any client `catch` that displays `err.message` shows the useless generic text in prod, even though it shows the real message in dev (the admin upload widget did exactly this until #512 — `createMuxUpload` and `markEpisodeReprocessing` now return typed results, and the widget always shows its own localized copy, with the digest only under «Технические детали»). If the admin needs to *act* on the error, **return** a structured `{ error: string }` from the action instead of throwing — returned values aren't redacted.
 - The real message only exists server-side. Find it in Vercel runtime logs (filter `level=error` around the timestamp; the log line contains the full message even when a viewer truncates it — full-text search still matches the hidden part). This is how the Mux "Free plan is limited to 10 assets" 400 behind a generic toast was diagnosed (2026-06-03).
 
 ## React 19 form actions
@@ -91,8 +91,12 @@ right as the inline error renders (verified empirically against react-dom
 19.2.6: `startHostTransition` wraps the action as
 `requestFormReset(formFiber); return action(formData)`).
 
-The fix used by the admin show/actor forms: don't pass the dispatch as
-`action`. Submit manually — no reset is scheduled on this path:
+The fix used by every admin form with fields to lose (since #512; a
+field-less delete form keeps `action`) — the show / actor forms,
+`TypedActionForm`, the add-episode form, the fork panel, the reminders panel
+and the tracked-link form (`components/admin/link-form.tsx`, where the reset
+also snapped the controlled selects back to their first option): don't pass
+the dispatch as `action`. Submit manually — no reset is scheduled on this path:
 
 ```tsx
 const [state, formAction, pending] = useActionState(action, { status: "idle" });
@@ -477,7 +481,7 @@ A live check on the shared account (#157, 2026-09-25) is one direct upload with 
 to 10 assets, you cannot create direct uploads while exceeding this limit"]}}
 ```
 
-The cap is **account-wide** (all environments share it) and counts every asset, including ones whose shows are soft-deleted in our DB — deleting a show never deletes its Mux asset. At the cap, every direct-upload attempt fails regardless of show/episode, and the admin widget surfaces it as the masked generic server-action error (see the Next.js 16 redaction gotcha). Headroom: delete dead assets in the Mux dashboard; real fix: add a payment method. Hit live 2026-06-03 at 10/10.
+The cap is **account-wide** (all environments share it) and counts every asset, including ones whose shows are soft-deleted in our DB — deleting a show never deletes its Mux asset. At the cap, every direct-upload attempt fails regardless of show/episode. Until #512 the admin widget surfaced it as the masked generic server-action error (see the Next.js 16 redaction gotcha); now it says «Не удалось начать загрузку…» (`mux_unavailable`), and the cause is in the server log line `createMuxUpload: Mux refused the upload { episodeId, error, status }` — the error's class and Mux's HTTP status; the vendor message is deliberately not logged (pinned by the log audit). Headroom: delete dead assets in the Mux dashboard; real fix: add a payment method. Hit live 2026-06-03 at 10/10.
 
 ### Webhook unwrap is async
 

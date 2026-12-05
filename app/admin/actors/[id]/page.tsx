@@ -1,20 +1,35 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { asc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { actors, showActors, shows } from "@/db/schema";
+import { requireAdmin } from "@/lib/admin";
+import { getAdminDict } from "@/lib/i18n/admin-server";
+import { isUuid } from "@/lib/is-uuid";
 import { Icon } from "@/components/site/icon";
 import { ConfirmDeleteButton } from "@/components/admin/confirm-delete-button";
 import { ActorForm } from "@/components/admin/actor-form";
-import { getAdminDict } from "@/lib/i18n/admin-server";
+import { AdminPageHeader, Badge, EmptyState, Panel, adminButton } from "@/components/admin/ui";
+import { DangerPanel } from "@/components/admin/ui-server";
 import { deleteActor, updateActor } from "@/app/admin/actions";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getAdminDict();
+  return { title: t.pageTitle.actor };
+}
 
 export default async function EditActorPage({
   params,
 }: {
   params: Promise<{ id: string }>;
 }) {
+  // The layout checks too; a page that reads data checks for itself (#512).
+  await requireAdmin();
   const { id } = await params;
+  // `actors.id` is a uuid: a malformed segment (a truncated or pasted link)
+  // would be a 22P02 in Postgres — the error page — instead of a 404.
+  if (!isUuid(id)) notFound();
   const { t } = await getAdminDict();
 
   const [actor] = await db
@@ -33,6 +48,7 @@ export default async function EditActorPage({
       showId: shows.id,
       title: shows.title,
       status: shows.status,
+      deletedAt: shows.deletedAt,
       characterName: showActors.characterName,
     })
     .from(showActors)
@@ -40,40 +56,35 @@ export default async function EditActorPage({
     .where(eq(showActors.actorId, actor.id))
     .orderBy(asc(shows.title));
 
+  // The same rule as the sitemap: credited on a live, published show.
+  const onPublishedShow = appearances.some(
+    (a) => a.status === "published" && a.deletedAt === null,
+  );
+
   return (
-    <div className="mx-auto max-w-3xl space-y-7">
-      {/* Header */}
-      <div>
-        <Link
-          href="/admin/actors"
-          className="inline-flex items-center gap-1.5 text-sm text-cream/50 transition-colors hover:text-cream"
-        >
-          <Icon name="back" size={14} />
-          {t.actorEdit.backToActors}
-        </Link>
-        <div className="mt-4 flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h1 className="text-3xl font-extrabold tracking-tight text-cream">
-              {actor.name}
-            </h1>
-            <p className="mt-1 font-mono text-xs text-cream/45">
-              /actors/{actor.slug}
-            </p>
-          </div>
+    <div className="mx-auto max-w-4xl space-y-7">
+      <AdminPageHeader
+        crumbs={[{ label: t.actorEdit.backToActors, href: "/admin/actors" }]}
+        crumbsLabel={t.adminUi.breadcrumbs}
+        title={actor.name}
+        subtitle={<span className="font-mono text-xs">/actors/{actor.slug}</span>}
+        actions={
           <Link
             href={`/actors/${actor.slug}`}
             target="_blank"
-            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/15 px-3.5 text-sm font-semibold text-cream/80 transition-colors hover:bg-white/[0.06] hover:text-cream"
+            rel="noopener"
+            className={adminButton({ variant: "secondary", size: "sm" })}
           >
             {t.actorEdit.viewOnSite}
             <Icon name="chevron-right" size={14} />
           </Link>
-        </div>
-      </div>
+        }
+      />
 
       <ActorForm
         action={updateActor.bind(null, actor.id)}
         mode="edit"
+        linkedFromPublishedShow={onPublishedShow}
         defaultValues={{
           name: actor.name,
           slug: actor.slug,
@@ -83,70 +94,53 @@ export default async function EditActorPage({
         }}
       />
 
-      {/* Appearances */}
-      <section className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 sm:p-6">
-        <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-gold">
-          {t.actorEdit.appearsInKicker}
-        </p>
-        <h2 className="mt-1 text-base font-bold tracking-tight text-cream">
-          {t.actorEdit.appearsInTitle}
-        </h2>
-        <div className="mt-4 space-y-2">
-          {appearances.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-white/10 py-6 text-center text-sm text-cream/45">
-              {t.actorEdit.noAppearances}
-            </p>
-          ) : (
-            appearances.map((a) => (
-              <div
+      <Panel kicker={t.actorEdit.appearsInKicker} title={t.actorEdit.appearsInTitle}>
+        {appearances.length === 0 ? (
+          <EmptyState title={t.actorEdit.noAppearances} />
+        ) : (
+          <ul role="list" className="space-y-2">
+            {appearances.map((a) => (
+              <li
                 key={a.showId}
-                className="flex items-center gap-3 rounded-lg border border-white/[0.07] bg-black/20 px-4 py-3"
+                className="flex flex-wrap items-center gap-3 rounded-lg border border-white/[0.08] bg-black/20 px-4 py-3"
               >
-                <span className="min-w-0 flex-1 truncate text-sm text-cream/85">
+                <span className="min-w-0 flex-1 text-sm text-cream/85">
                   <span className="font-semibold text-cream">{a.title}</span>
                   {a.characterName ? (
-                    <span className="text-cream/55">
-                      {" "}
-                      · {t.actorEdit.asCharacter(a.characterName)}
+                    <span className="text-cream/65">
+                      {" · "}
+                      {t.actorEdit.asCharacter(a.characterName)}
                     </span>
                   ) : null}
                 </span>
-                {a.status !== "published" ? (
-                  <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.06em] text-cream/65">
-                    {t.showEdit.statusDraft}
-                  </span>
+                {a.deletedAt ? (
+                  <Badge tone="red">{t.actorEdit.showDeleted}</Badge>
+                ) : a.status !== "published" ? (
+                  <Badge tone="neutral">{t.statusSelect.draft}</Badge>
                 ) : null}
-                <Link
-                  href={`/admin/shows/${a.showId}`}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-white/15 px-3 text-xs font-semibold text-cream/80 transition-colors hover:bg-white/[0.06] hover:text-cream"
-                >
-                  {t.actorsList.edit}
-                  <Icon name="chevron-right" size={13} />
-                </Link>
-              </div>
-            ))
-          )}
-        </div>
-      </section>
+                {/* A deleted show has no admin page to open. */}
+                {a.deletedAt ? null : (
+                  <Link
+                    href={`/admin/shows/${a.showId}`}
+                    className={adminButton({ variant: "secondary", size: "sm" })}
+                  >
+                    {t.actorsList.edit}
+                    <Icon name="chevron-right" size={13} />
+                  </Link>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
 
-      {/* Danger zone */}
-      <section className="rounded-2xl border border-rust/25 bg-rust/[0.06] p-5 sm:p-6">
-        <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-rust">
-          {t.showEdit.dangerZone}
-        </p>
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm text-cream/65">
-            {t.actorEdit.deleteActorDescription}
-          </p>
-          <form action={deleteActor.bind(null, actor.id)}>
-            <ConfirmDeleteButton
-              message={t.actorEdit.deleteConfirm(actor.name)}
-            >
-              {t.actorEdit.deleteThisActor}
-            </ConfirmDeleteButton>
-          </form>
-        </div>
-      </section>
+      <DangerPanel description={t.actorEdit.deleteActorDescription}>
+        <form action={deleteActor.bind(null, actor.id)}>
+          <ConfirmDeleteButton message={t.actorEdit.deleteConfirm(actor.name)} size="md">
+            {t.actorEdit.deleteThisActor}
+          </ConfirmDeleteButton>
+        </form>
+      </DangerPanel>
     </div>
   );
 }

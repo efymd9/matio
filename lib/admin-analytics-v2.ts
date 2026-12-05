@@ -31,6 +31,12 @@ import {
   watchSegments,
 } from "@/db/schema";
 import { WATCH_SEGMENT_BUCKET_SECONDS } from "@/lib/watch-segments";
+import {
+  buildReleasePairs,
+  clampToFloor,
+  previousWindow,
+  type ReleasePairBase,
+} from "@/lib/admin-analytics-rules";
 
 // ---------------------------------------------------------------------------
 // Data layer for the spec'd /admin/analytics page (free-mode dashboard,
@@ -117,7 +123,11 @@ export function parseSpecFilters(sp: RawParams, now: Date): SpecFilters {
   let to: Date = now;
   if (rangeRaw === "custom" && parseYmd(customFrom)) {
     preset = "custom";
-    from = parseYmd(customFrom)!;
+    // Clamped, not rejected: a half-typed year ("0002-…") keeps the custom
+    // preset (and the date inputs mounted) but never reaches SQL as a date
+    // Postgres cannot parse. The floor predates every row, so no real number
+    // moves. The raw string still echoes into the inputs.
+    from = clampToFloor(parseYmd(customFrom)!);
     const toParsed = parseYmd(customTo);
     to = toParsed ? new Date(toParsed.getTime() + DAY_MS - 1) : now;
     if (to < from) to = new Date(from.getTime() + DAY_MS - 1);
@@ -131,7 +141,9 @@ export function parseSpecFilters(sp: RawParams, now: Date): SpecFilters {
     from = new Date(now.getTime() - presetDays * DAY_MS);
   }
 
-  const len = to.getTime() - from.getTime();
+  // The comparison window, floored too: a far-future "to" (9999-12-31) made
+  // `from - len` a negative year and crashed the KPI row.
+  const { prevFrom, prevTo } = previousWindow(from, to);
 
   const sourceRaw = one(sp.src);
   const source = (SOURCE_BUCKETS as readonly string[]).includes(sourceRaw ?? "")
@@ -148,8 +160,8 @@ export function parseSpecFilters(sp: RawParams, now: Date): SpecFilters {
     preset,
     from,
     to,
-    prevFrom: new Date(from.getTime() - len),
-    prevTo: from,
+    prevFrom,
+    prevTo,
     source,
     country,
     window: one(sp.w) === "14" ? 14 : 7,
@@ -628,6 +640,12 @@ export type GeoRow = {
   completionRate: number | null;
   /** release retention for that country's users, null = no finishers */
   releaseRetention: number | null;
+  // The counts behind the two rates, so the page can show "2/3" instead of
+  // an authoritative-looking "67%" when the sample is tiny.
+  started: number;
+  finished: number;
+  rrFinishers: number;
+  rrReturned: number;
 };
 
 export type GeoData = {
@@ -708,6 +726,10 @@ export async function loadSpecGeo(f: SpecFilters): Promise<GeoData> {
           registrations: 0,
           completionRate: null,
           releaseRetention: null,
+          started: 0,
+          finished: 0,
+          rrFinishers: 0,
+          rrReturned: 0,
         }),
       );
     }
@@ -717,6 +739,8 @@ export async function loadSpecGeo(f: SpecFilters): Promise<GeoData> {
   for (const r of regRows) rowFor(r.country).registrations += r.n;
   for (const r of wpRows) {
     const row = rowFor(r.country);
+    row.started = r.started;
+    row.finished = r.finished;
     row.completionRate = r.started > 0 ? (r.finished / r.started) * 100 : null;
   }
   // Release retention per country (all pairs, source-filtered).
@@ -732,7 +756,11 @@ export async function loadSpecGeo(f: SpecFilters): Promise<GeoData> {
     }
   }
   for (const [key, agg] of rrByCountry) {
-    if (agg.fin > 0) rowFor(key).releaseRetention = (agg.ret / agg.fin) * 100;
+    if (agg.fin === 0) continue;
+    const row = rowFor(key);
+    row.rrFinishers = agg.fin;
+    row.rrReturned = agg.ret;
+    row.releaseRetention = (agg.ret / agg.fin) * 100;
   }
 
   const rows = [...byCountry.values()].sort((a, b) => b.visits - a.visits);
@@ -752,6 +780,8 @@ export type MatrixCell = {
   regConversion: number | null;
   /** % of the cell's new users whose first episode reached ≥80% */
   deepWatch: number | null;
+  /** the count behind deepWatch (its denominator is `registrations`) */
+  deepWatchers: number;
 };
 
 export type MatrixData = {
@@ -820,6 +850,7 @@ export async function loadSourceGeoMatrix(f: SpecFilters): Promise<MatrixData> {
           registrations: 0,
           regConversion: null,
           deepWatch: null,
+          deepWatchers: 0,
         }),
       );
     }
@@ -847,6 +878,7 @@ export async function loadSourceGeoMatrix(f: SpecFilters): Promise<MatrixData> {
     const [s, c] = k.split("|");
     const cell = cellFor(s as SourceBucket, c);
     cell.registrations = agg.regs;
+    cell.deepWatchers = agg.deep;
     cell.deepWatch = agg.regs > 0 ? (agg.deep / agg.regs) * 100 : null;
   }
   for (const cell of cellMap.values()) {
@@ -869,6 +901,8 @@ export type ContentRow = {
   title: string;
   durationSeconds: number | null;
   starts: number;
+  /** the count behind completionRate (its denominator is `starts`) */
+  finished: number;
   completionRate: number | null;
   avgWatchedPct: number | null;
   rewatchers: number;
@@ -950,6 +984,7 @@ export async function loadContentTable(f: SpecFilters): Promise<ContentRow[]> {
     title: r.title,
     durationSeconds: r.durationSeconds,
     starts: r.starts,
+    finished: r.finished,
     completionRate: r.starts > 0 ? (r.finished / r.starts) * 100 : null,
     avgWatchedPct: r.avgPct == null ? null : Number(r.avgPct),
     rewatchers: r.rewatchers,
@@ -1086,19 +1121,7 @@ export type ReleasePairCell = {
   returned: number;
 };
 
-export type ReleasePair = {
-  showId: string;
-  showTitle: string;
-  showSlug: string;
-  prevEpisodeId: string;
-  prevEpisodeNumber: number;
-  prevSeasonNumber: number;
-  nextEpisodeId: string;
-  nextEpisodeNumber: number;
-  nextSeasonNumber: number;
-  nextTitle: string;
-  /** effective release of the NEXT episode (released_at, else first watch) */
-  release: Date | null;
+export type ReleasePair = ReleasePairBase & {
   cells: ReleasePairCell[];
   totalFinishers: number;
   totalReturned: number;
@@ -1107,7 +1130,8 @@ export type ReleasePair = {
 export type ReleaseStats = { pairs: ReleasePair[] };
 
 // Consecutive (ep N, ep N+1) pairs across every published show, with per-
-// (country, source) finisher/returner counts. Effective release =
+// (country, source) finisher/returner counts. Branch episodes are not
+// releases and never pair (buildReleasePairs). Effective release =
 // released_at (stamped by the publish action / Mux webhook since 2026-07)
 // falling back to the episode's first observed watch for the back
 // catalog. One small query per pair — the catalog is tens of episodes.
@@ -1123,6 +1147,7 @@ async function _loadReleaseStats(): Promise<ReleaseStats> {
       title: episodes.title,
       durationSeconds: episodes.durationSeconds,
       releasedAt: episodes.releasedAt,
+      branchOfEpisodeId: episodes.branchOfEpisodeId,
       seasonNumber: seasons.number,
       showId: seasons.showId,
       showTitle: shows.title,
@@ -1136,6 +1161,9 @@ async function _loadReleaseStats(): Promise<ReleaseStats> {
         eq(episodes.status, "ready"),
         eq(shows.status, "published"),
         isNull(shows.deletedAt),
+        // A branch is not a release (CLAUDE.md, Branching video) — same
+        // rule buildReleasePairs enforces on the rows themselves.
+        isNull(episodes.branchOfEpisodeId),
       ),
     )
     .orderBy(asc(seasons.showId), asc(seasons.number), asc(episodes.number));
@@ -1159,27 +1187,7 @@ async function _loadReleaseStats(): Promise<ReleaseStats> {
     .groupBy(watchProgress.episodeId);
   const firstWatchByEp = new Map(firstWatch.map((r) => [r.episodeId, r.first]));
 
-  const pairs: Omit<ReleasePair, "cells" | "totalFinishers" | "totalReturned">[] =
-    [];
-  for (let i = 1; i < eps.length; i++) {
-    const prev = eps[i - 1];
-    const next = eps[i];
-    if (prev.showId !== next.showId) continue;
-    const release = next.releasedAt ?? firstWatchByEp.get(next.id) ?? null;
-    pairs.push({
-      showId: next.showId,
-      showTitle: next.showTitle,
-      showSlug: next.showSlug,
-      prevEpisodeId: prev.id,
-      prevEpisodeNumber: prev.number,
-      prevSeasonNumber: prev.seasonNumber,
-      nextEpisodeId: next.id,
-      nextEpisodeNumber: next.number,
-      nextSeasonNumber: next.seasonNumber,
-      nextTitle: next.title,
-      release,
-    });
-  }
+  const pairs = buildReleasePairs(eps, firstWatchByEp);
 
   const durationByEp = new Map(eps.map((e) => [e.id, e.durationSeconds]));
 

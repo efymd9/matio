@@ -2,8 +2,9 @@
 
 import { useState } from "react";
 import type { SeriesPoint } from "@/lib/admin-analytics";
-import { useAdminT } from "@/lib/i18n/admin-client";
+import { useAdminLocale, useAdminT } from "@/lib/i18n/admin-client";
 import type { AdminDict } from "@/lib/i18n/admin-dictionaries";
+import { formatAdminNumber } from "@/lib/admin-format";
 
 // Interactive time-series: one metric at a time, switchable. SVG bars + area
 // guide line, native-title tooltips. Client component only for the metric
@@ -54,9 +55,16 @@ export function TimeSeriesChart({
   freeMode?: boolean;
 }) {
   const t = useAdminT();
+  // Formatted in the ADMIN locale, never the runtime's default: this
+  // component renders on the server and again in the browser, and a bare
+  // toLocaleString() could disagree between the two above 1,000 (a
+  // hydration text mismatch) besides printing "1,234" in the Russian panel.
+  const locale = useAdminLocale();
   const metrics = freeMode ? METRICS_FREE : METRICS;
   const [metric, setMetric] = useState<MetricKey>(metrics[0].key);
   const values = series.map((p) => p[metric]);
+  const activeLabelKey =
+    metrics.find((m) => m.key === metric)?.labelKey ?? metrics[0].labelKey;
   const max = Math.max(...values, 1);
   const total = values.reduce((a, b) => a + b, 0);
 
@@ -68,19 +76,20 @@ export function TimeSeriesChart({
             <button
               key={m.key}
               type="button"
+              aria-pressed={metric === m.key}
               onClick={() => setMetric(m.key)}
-              className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+              className={`h-8 rounded-md px-2.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70 ${
                 metric === m.key
                   ? "bg-gold text-gold-deep"
-                  : "text-cream/55 hover:text-cream"
+                  : "text-cream/70 hover:text-cream"
               }`}
             >
               {t.timeSeriesChart[m.labelKey]}
             </button>
           ))}
         </div>
-        <span className="font-mono text-[11px] text-cream/45">
-          {t.timeSeriesChart.total(total.toLocaleString())}
+        <span className="font-mono text-xs text-cream/65">
+          {t.timeSeriesChart.total(formatAdminNumber(total, locale))}
         </span>
       </div>
 
@@ -90,7 +99,17 @@ export function TimeSeriesChart({
         </p>
       ) : (
         <>
-          <div className="flex h-40 items-end gap-px">
+          <div
+            role="img"
+            aria-label={t.timeSeriesChart.chartAria(
+              t.timeSeriesChart[activeLabelKey],
+              fmtBucket(series[0].key, granularity),
+              fmtBucket(series[series.length - 1].key, granularity),
+              formatAdminNumber(total, locale),
+              formatAdminNumber(max, locale),
+            )}
+            className="flex h-40 items-end gap-px"
+          >
             {series.map((p) => {
               const v = p[metric];
               return (
@@ -113,9 +132,12 @@ export function TimeSeriesChart({
               );
             })}
           </div>
-          <div className="mt-2 flex justify-between font-mono text-[10px] text-cream/35">
+          <div
+            aria-hidden
+            className="mt-2 flex justify-between font-mono text-[11px] text-cream/60"
+          >
             <span>{fmtBucket(series[0].key, granularity)}</span>
-            <span>{t.timeSeriesChart.peak(max.toLocaleString())}</span>
+            <span>{t.timeSeriesChart.peak(formatAdminNumber(max, locale))}</span>
             <span>{fmtBucket(series[series.length - 1].key, granularity)}</span>
           </div>
         </>

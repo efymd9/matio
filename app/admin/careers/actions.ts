@@ -7,7 +7,10 @@ import { redirect } from "next/navigation";
 import { db } from "@/db";
 import { jobApplications } from "@/db/schema";
 import { requireAdmin } from "@/lib/admin";
+import { isJobPosition } from "@/lib/careers";
 import { describeDbError } from "@/lib/db-errors";
+import { isUuid } from "@/lib/is-uuid";
+import type { DeleteRecordState } from "@/components/admin/record-delete-form";
 
 // The one write the admin panel has on job applications (#376): delete — for
 // spam, and for a candidate who asks by email (runbook
@@ -21,20 +24,25 @@ import { describeDbError } from "@/lib/db-errors";
 // (its row disappears), the detail page leaves for the list because its own
 // row is gone. useActionState calls the bound action with (prevState,
 // formData); neither is read, so neither is declared.
+//
+// `position` (#512) is the list's role filter, bound by the page: the
+// detail page's delete goes back to the list the admin came from. It is
+// checked like the page checks it — anything but a vacancy id (including
+// the prevState that would land here if a page forgot to bind it) is
+// ignored and the redirect goes to the whole list.
 
-export type DeleteJobApplicationState = { ok: true } | { ok: false; error: "failed" } | null;
-
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// The same answer as deleteIdeaSubmission — one delete form serves both.
+export type DeleteJobApplicationState = DeleteRecordState;
 
 export async function deleteJobApplication(
   id: string,
   after: "list" | "detail",
+  position?: unknown,
 ): Promise<DeleteJobApplicationState> {
   await requireAdmin();
   // The id is bound by the page itself; a forged post with garbage would
   // be a 22P02 at the driver — answered like any other failure.
-  if (!UUID_RE.test(id)) return { ok: false, error: "failed" };
+  if (!isUuid(id)) return { ok: false, error: "failed" };
   try {
     await db.delete(jobApplications).where(eq(jobApplications.id, id));
   } catch (e) {
@@ -49,6 +57,8 @@ export async function deleteJobApplication(
     return { ok: false, error: "failed" };
   }
   revalidatePath("/admin/careers");
-  if (after === "detail") redirect("/admin/careers");
+  if (after === "detail") {
+    redirect(isJobPosition(position) ? `/admin/careers?position=${position}` : "/admin/careers");
+  }
   return { ok: true };
 }

@@ -37,6 +37,7 @@ vi.mock("@/db/schema", () => ({
   episodes: {
     id: "episodes.id",
     muxAssetId: "episodes.mux_asset_id",
+    status: "episodes.status",
     seasonId: "episodes.season_id",
     releasedAt: "episodes.released_at",
     branchOfEpisodeId: "episodes.branch_of_episode_id",
@@ -123,5 +124,83 @@ describe("POST /api/webhooks/mux — video.asset.ready", () => {
     await POST(request());
     expect(h.writes).toEqual([]);
     spy.mockRestore();
+  });
+});
+
+// `video.asset.created` (#512): Mux has made an asset out of a finished
+// upload and started transcoding. The row remembers WHICH asset, so
+// (processing, asset) can mean "transcoding" — `status` alone cannot, it
+// defaults to processing on a row that never had a video.
+describe("POST /api/webhooks/mux — video.asset.created", () => {
+  beforeEach(() => {
+    h.event = {
+      type: "video.asset.created",
+      data: { id: "asset-new", passthrough: EPISODE_ID, status: "preparing" },
+    };
+  });
+
+  it("records the asset on an episode that is waiting for one — and nothing else", async () => {
+    const res = await POST(request());
+    expect(res.status).toBe(200);
+
+    expect(h.writes).toHaveLength(1);
+    expect(h.writes[0].table).toBe(episodes);
+    // Only the asset id: not the status, not playback — those belong to
+    // `ready`, and writing them here could undo it.
+    expect(h.writes[0].values).toEqual({ muxAssetId: "asset-new" });
+  });
+
+  it("is conditional in the UPDATE itself: an empty asset id on a row still processing", async () => {
+    // One statement, so it cannot race `ready` (or the admin panel) into a
+    // wrong state: a row that has moved on simply does not match.
+    await POST(request());
+
+    const where = h.writes[0].where;
+    expect(where).toContainEqual({ eq: [episodes.id, EPISODE_ID] });
+    expect(where).toContainEqual({ isNull: episodes.muxAssetId });
+    expect(where).toContainEqual({ eq: [episodes.status, "processing"] });
+  });
+
+  it("does not touch an episode still attached to its previous asset — a replacement in flight", async () => {
+    // The re-point guard, unchanged: the admin panel stores the new id
+    // itself once the upload is marked finished.
+    h.episode = { id: EPISODE_ID, muxAssetId: "asset-old" };
+    const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const res = await POST(request());
+
+    expect(res.status).toBe(200);
+    expect(h.writes).toEqual([]);
+    spy.mockRestore();
+  });
+
+  it("ignores an asset that is not ours — the Mux account is shared", async () => {
+    // Another project's uploads arrive with a passthrough that is not an
+    // episode id.
+    h.event = {
+      type: "video.asset.created",
+      data: { id: "asset-foreign", passthrough: "course-lesson-12" },
+    };
+    const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const res = await POST(request());
+
+    expect(res.status).toBe(200);
+    expect(h.writes).toEqual([]);
+    spy.mockRestore();
+  });
+});
+
+describe("POST /api/webhooks/mux — video.asset.errored", () => {
+  it("marks the episode errored and names the asset that failed", async () => {
+    h.event = {
+      type: "video.asset.errored",
+      data: { id: "asset-1", passthrough: EPISODE_ID },
+    };
+
+    await POST(request());
+
+    expect(h.writes).toHaveLength(1);
+    expect(h.writes[0].values).toEqual({ status: "errored", muxAssetId: "asset-1" });
   });
 });

@@ -229,6 +229,34 @@ export type CandidateEpisode = {
   branchOfEpisodeId: string | null;
 };
 
+// Every episode that is a branch of `episodeId`, directly or through nested
+// branches — the episodes that must NOT become its parent. Picking one closes
+// a branch_of loop (A is a branch of B, B of A): both rows then vanish from
+// every public list, and the publish guard never looks at them, because it
+// starts from episodes that are not branches. The fork panel hides these
+// from the parent select and validateForkDraft refuses them — one rule, two
+// readers. Bounded by the candidate count, so a loop already in the data
+// cannot hang the walk.
+export function branchDescendantIds(
+  episodeId: string,
+  candidates: ReadonlyArray<Pick<CandidateEpisode, "id" | "branchOfEpisodeId">>,
+): Set<string> {
+  const parentOf = new Map(candidates.map((c) => [c.id, c.branchOfEpisodeId]));
+  const descendants = new Set<string>();
+  for (const candidate of candidates) {
+    let node: string | null | undefined = candidate.branchOfEpisodeId;
+    for (let hops = 0; node && hops <= candidates.length; hops++) {
+      if (node === episodeId) {
+        descendants.add(candidate.id);
+        break;
+      }
+      node = parentOf.get(node);
+    }
+  }
+  descendants.delete(episodeId);
+  return descendants;
+}
+
 // Typed codes, rendered inline by the fork panel through the admin
 // dictionary's formErrors — never thrown (production masks a thrown
 // message behind a digest; the 2026-07-16 incident).
@@ -342,6 +370,14 @@ export function validateForkDraft(
   if (draft.branchOfEpisodeId && !byId.has(draft.branchOfEpisodeId)) {
     return fail("branch_parent_invalid");
   }
+  // …nor one of this episode's own branches: that is a loop of two (or
+  // more) rows that are each other's parent.
+  if (
+    draft.branchOfEpisodeId &&
+    branchDescendantIds(episodeId, candidates).has(draft.branchOfEpisodeId)
+  ) {
+    return fail("branch_parent_invalid");
+  }
 
   if (draft.choices.length > MAX_CHOICES) return fail("too_many_choices");
 
@@ -429,6 +465,11 @@ export type GraphEpisode = {
   status: EpisodeStatus;
   branchOfEpisodeId: string | null;
   hasForkPrompt: boolean;
+  // Where the episode sits in the run a viewer watches by position: the
+  // season's number, then its own. The guard orders the listed episodes by
+  // these itself — never by the order the rows arrive in.
+  seasonNumber: number;
+  number: number;
 };
 
 export type GraphEdge = {
@@ -447,12 +488,24 @@ export type PublishGuardResult =
   | { ok: true }
   | { ok: false; code: PublishGuardCode };
 
-// DFS over the choice graph from every episode a viewer can reach by
-// position (ready, not a branch). Refuses: a prompt with fewer than two
-// options, a choice into an episode that is not ready, a fork option that is
-// not a branch of its parent, and any cycle. Linear fall-through
-// (episodes[idx + 1]) is not an edge here — it is strictly increasing and
-// cannot loop; the guard is about what CHOICES can do.
+// DFS over everything that can FOLLOW an episode, from every episode a
+// viewer can reach by position (ready, not a branch). Refuses: a prompt with
+// fewer than two options, a choice into an episode that is not ready, a fork
+// option that is not a branch of its parent, and any cycle.
+//
+// "Follow" is the player's own relation (resolveCandidates), not only the
+// rows of episode_choices: a listed episode with NO choices leads to the
+// next listed ready episode. Leaving that step out used to let a loop
+// through — a branch "reconverging" into an EARLIER episode (ep-2 forks to
+// b-1, b-1 leads back to ep-1) has no cycle among the stored edges, yet the
+// player runs ep-1 → ep-2 → b-1 → ep-1 for ever for anyone who does not
+// pick (#512). The implicit step is added exactly where the player takes
+// it: a branch with no choices is an ending, and an episode with a choice
+// of its own does not fall through.
+//
+// The listed run is ordered HERE, by (season number, episode number) — the
+// order the watch page loads. The caller's query has no ORDER BY, and a run
+// chained in arrival order would report a sound show as a cycle.
 export function validateBranchGraph(
   nodes: GraphEpisode[],
   edges: GraphEdge[],
@@ -463,6 +516,16 @@ export function validateBranchGraph(
     const list = out.get(e.fromEpisodeId) ?? [];
     list.push(e);
     out.set(e.fromEpisodeId, list);
+  }
+
+  // What the viewer watches by position: ready, not a branch — a listed
+  // episode that is not ready is not on the watch page, so the run skips it.
+  const listed = nodes
+    .filter((n) => n.branchOfEpisodeId === null && n.status === "ready")
+    .sort((a, b) => a.seasonNumber - b.seasonNumber || a.number - b.number);
+  const nextListed = new Map<string, string>();
+  for (let i = 0; i + 1 < listed.length; i++) {
+    nextListed.set(listed[i].id, listed[i + 1].id);
   }
 
   const state = new Map<string, "active" | "done">();
@@ -490,12 +553,18 @@ export function validateBranchGraph(
       const code = visit(c.toEpisodeId);
       if (code) return code;
     }
+    // Linear fall-through — only with no choice at all, and only from a
+    // listed episode (nextListed holds nothing for a branch).
+    const fallThrough = choices.length === 0 ? nextListed.get(id) : undefined;
+    if (fallThrough) {
+      const code = visit(fallThrough);
+      if (code) return code;
+    }
     state.set(id, "done");
     return null;
   };
 
-  for (const n of nodes) {
-    if (n.branchOfEpisodeId !== null || n.status !== "ready") continue;
+  for (const n of listed) {
     const code = visit(n.id);
     if (code) return { ok: false, code };
   }

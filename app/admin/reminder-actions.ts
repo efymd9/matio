@@ -11,6 +11,10 @@ import { isFreeOfCharge } from "@/lib/episode-access";
 import { paymentsEnabled, signupRequired } from "@/lib/free-mode";
 import { muxThumbnailUrl } from "@/lib/mux-token";
 import { redactEmails } from "@/lib/observability";
+import {
+  REMINDER_BATCH_SIZE,
+  REMINDER_MAX_BATCHES,
+} from "@/lib/reminder-dispatch";
 import { renderShowReminderEmail } from "@/lib/reminder-email";
 import {
   emailFrom,
@@ -25,7 +29,11 @@ import {
 // success/failure inline (same reasoning as links/actions.ts).
 export type SendRemindersState =
   | { status: "idle" }
-  | { status: "ok"; sent: number }
+  // `rejected`: addresses the mail service refused (per-item rejects of a
+  // permissive batch). Their rows stay stamped as notified — see below — so
+  // without this number the panel would report them as neither sent nor
+  // waiting, and the admin would never learn they exist (#512).
+  | { status: "ok"; sent: number; rejected: number }
   | {
       status: "error";
       code:
@@ -38,15 +46,13 @@ export type SendRemindersState =
       // real information the admin needs ("173 went out, then Resend
       // errored"), not something to hide behind a bare error.
       sent: number;
+      rejected: number;
     };
 
-// Resend's batch API cap. Batches go out sequentially — the default API
-// rate limit (5 req/s) is nowhere near a concern at that cadence.
-const BATCH_SIZE = 100;
-// Loop safety backstop: 50 batches = 5,000 emails, far above both the
-// plausible backlog and the free-plan daily cap. Hitting it means
-// something is wrong, not that more sending is needed.
-const MAX_BATCHES = 50;
+// The batch size and the batch cap live in lib/reminder-dispatch.ts — the
+// panel's confirmation quotes the same numbers.
+const BATCH_SIZE = REMINDER_BATCH_SIZE;
+const MAX_BATCHES = REMINDER_MAX_BATCHES;
 
 export async function sendShowReminders(
   _prev: SendRemindersState,
@@ -54,15 +60,23 @@ export async function sendShowReminders(
 ): Promise<SendRemindersState> {
   await requireAdmin();
 
+  // Declared OUTSIDE the try (#512): a throw after some batches went out
+  // (the next claim failing, a render error) used to answer `sent: 0` with
+  // a stale page — the admin saw "something went wrong" while emails had
+  // in fact been delivered. The catch now reports what really happened and
+  // refreshes the counts.
+  const showId = String(formData.get("showId") ?? "");
+  const episodeId = String(formData.get("episodeId") ?? "");
+  let sent = 0;
+  let rejected = 0;
+
   try {
-    const showId = String(formData.get("showId") ?? "");
-    const episodeId = String(formData.get("episodeId") ?? "");
     if (!showId || !episodeId) {
-      return { status: "error", code: "episode_invalid", sent: 0 };
+      return { status: "error", code: "episode_invalid", sent, rejected };
     }
 
     if (!resendConfigured()) {
-      return { status: "error", code: "not_configured", sent: 0 };
+      return { status: "error", code: "not_configured", sent, rejected };
     }
 
     // Re-verify the whole chain server-side: the episode must belong to
@@ -99,7 +113,7 @@ export async function sendShowReminders(
       )
       .limit(1);
     if (!target) {
-      return { status: "error", code: "episode_invalid", sent: 0 };
+      return { status: "error", code: "episode_invalid", sent, rejected };
     }
 
     const origin = process.env.NEXT_PUBLIC_APP_URL ?? "https://matio.tv";
@@ -127,7 +141,6 @@ export async function sendShowReminders(
       signupGate: signupRequired(),
     });
 
-    let sent = 0;
     for (let i = 0; i < MAX_BATCHES; i++) {
       // Claim-then-send: stamp notified_at BEFORE dispatching so a crash
       // mid-send can't double-email anyone; a failed batch reverts its
@@ -159,8 +172,11 @@ export async function sendShowReminders(
         });
 
       if (batch.length === 0) {
-        if (sent === 0) {
-          return { status: "error", code: "no_pending", sent: 0 };
+        // Nothing was claimed at all (i === 0) — as opposed to a backlog
+        // that drained after earlier batches, even one whose every address
+        // was rejected.
+        if (i === 0) {
+          return { status: "error", code: "no_pending", sent, rejected };
         }
         break;
       }
@@ -249,7 +265,7 @@ export async function sendShowReminders(
           redactEmails(error.message),
         );
         revalidatePath(`/admin/shows/${showId}`);
-        return { status: "error", code: "send_failed", sent };
+        return { status: "error", code: "send_failed", sent, rejected };
       }
 
       // Per-item rejects (invalid address etc.): deliberately keep those
@@ -270,12 +286,16 @@ export async function sendShowReminders(
         );
       }
       sent += batch.length - itemErrors.length;
+      rejected += itemErrors.length;
     }
 
     revalidatePath(`/admin/shows/${showId}`);
-    return { status: "ok", sent };
+    return { status: "ok", sent, rejected };
   } catch (err) {
     console.error("[reminders] sendShowReminders failed:", err);
-    return { status: "error", code: "unknown", sent: 0 };
+    // Batches that went out before the throw stay out: refresh the page's
+    // counts so the panel does not offer the same addresses again.
+    if (showId) revalidatePath(`/admin/shows/${showId}`);
+    return { status: "error", code: "unknown", sent, rejected };
   }
 }

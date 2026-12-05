@@ -116,3 +116,106 @@ describe("admin dictionaries — story ideas (#297)", () => {
     expect(ru.nav.ideas).not.toBe(en.nav.ideas);
   });
 });
+
+describe("admin dictionaries — the shared shell (#512)", () => {
+  // The sections every admin page now leans on: tab titles, the admin 404,
+  // the confirmation dialog, the save bar, the pending/saved labels, the
+  // breadcrumb and loading words. A blank or pasted value here is not one
+  // page's typo — it shows on every screen of one of the two panels.
+  const SECTIONS = [
+    "pageTitle",
+    "notFound",
+    "confirm",
+    "saveBar",
+    "formSubmit",
+    "adminUi",
+    "errorBoundary",
+  ] as const;
+
+  it.each(SECTIONS)("%s: every key exists in both locales, non-empty and translated", (section) => {
+    const enLeaves = new Map(leaves(en[section]));
+    const ruLeaves = leaves(ru[section]);
+    expect(ruLeaves.length).toBeGreaterThan(0);
+    expect(enLeaves.size).toBe(ruLeaves.length);
+    for (const [path, value] of ruLeaves) {
+      const counterpart = enLeaves.get(path);
+      expect(counterpart, `${section}.${path}`).toBeDefined();
+      expect(typeof value, `${section}.${path}`).toBe("string");
+      expect((value as string).trim().length, `${section}.${path}`).toBeGreaterThan(0);
+      expect((counterpart as string).trim().length, `${section}.${path}`).toBeGreaterThan(0);
+      expect(counterpart, `${section}.${path}`).not.toBe(value);
+    }
+  });
+
+  it("has a tab title for every admin page the layout's template wraps", () => {
+    const pages = [
+      "shows",
+      "showNew",
+      "show",
+      "season",
+      "episode",
+      "actors",
+      "actorNew",
+      "actor",
+      "analytics",
+      "sessions",
+      "links",
+      "ideas",
+      "idea",
+      "careers",
+      "application",
+    ] as const;
+    for (const page of pages) {
+      expect(ru.pageTitle[page].length, page).toBeGreaterThan(0);
+      expect(en.pageTitle[page].length, page).toBeGreaterThan(0);
+    }
+    // The suffix the layout template appends must not repeat a page title.
+    for (const t of [ru, en]) {
+      const titles = new Set(pages.map((page) => t.pageTitle[page]));
+      expect(titles.has(t.pageTitle.suffix)).toBe(false);
+    }
+  });
+
+  it("names the brand in the tab suffix in both panels", () => {
+    expect(ru.pageTitle.suffix).toContain("Matio");
+    expect(en.pageTitle.suffix).toContain("Matio");
+  });
+
+  it("the pending labels read as in-progress and the done label does not", () => {
+    for (const t of [ru, en]) {
+      expect(t.formSubmit.savingDefault.endsWith("…")).toBe(true);
+      expect(t.formSubmit.deletingDefault.endsWith("…")).toBe(true);
+      expect(t.saveBar.saving.endsWith("…")).toBe(true);
+      expect(t.formSubmit.saved.endsWith("…")).toBe(false);
+      expect(t.adminUi.loading.endsWith("…")).toBe(true);
+    }
+  });
+
+  it("the nav has a label for every section and the strip's landmark name", () => {
+    const keys = [
+      "shows",
+      "actors",
+      "analytics",
+      "trackedLinks",
+      "ideas",
+      "careers",
+      "sectionsAria",
+      "homeAria",
+      "backToApp",
+    ] as const;
+    for (const key of keys) {
+      expect(ru.nav[key].length, key).toBeGreaterThan(0);
+      expect(en.nav[key], key).not.toBe(ru.nav[key]);
+    }
+  });
+
+  it("copy follows the house style: no exclamation marks", () => {
+    for (const section of [...SECTIONS, "nav"] as const) {
+      for (const t of [ru, en]) {
+        for (const [path, value] of leaves(t[section])) {
+          if (typeof value === "string") expect(value, `${section}.${path}`).not.toContain("!");
+        }
+      }
+    }
+  });
+});

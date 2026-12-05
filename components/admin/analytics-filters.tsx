@@ -8,8 +8,12 @@ import type {
   AnalyticsFilters,
   GranularityChoice,
 } from "@/lib/admin-analytics";
+import { DateRangeInputs } from "./date-range-inputs";
 
-// Sticky filter bar for /admin/analytics. All state lives in the URL search
+// Filter bar for /admin/analytics, sticky from md up only (the SectionNav
+// rule): below md the admin header wraps to two rows (~103px) and a pinned
+// bar would sit under it; from md the one-row header is 63px, so top-16
+// clears it. All state lives in the URL search
 // params (shareable, server-rendered); each control pushes a patched query and
 // the server component re-queries. Native controls — no chart/UI dependency,
 // fully keyboard-accessible, matches the cinema control-room theme.
@@ -91,17 +95,22 @@ export function AnalyticsFilters({
 
   return (
     <div
-      className={`sticky top-[60px] z-20 -mx-2 rounded-2xl border border-white/[0.06] bg-background/85 px-3 py-3 backdrop-blur-xl transition-opacity sm:px-4 ${
+      className={`-mx-2 rounded-2xl border border-white/[0.06] bg-background/85 px-3 py-3 backdrop-blur-xl transition-opacity sm:px-4 md:sticky md:top-16 md:z-20 ${
         pending ? "opacity-60" : ""
       }`}
     >
       <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
         {/* Date presets */}
-        <div className="flex items-center gap-1 rounded-lg bg-white/[0.04] p-1">
+        <div
+          role="group"
+          aria-label={t.analyticsFilters.presetsAria}
+          className="flex items-center gap-1 rounded-lg bg-white/[0.04] p-1"
+        >
           {PRESETS.map((p) => (
             <button
               key={p.key}
               type="button"
+              aria-pressed={filters.preset === p.key}
               onClick={() => patch({ range: p.key, from: null, to: null })}
               className={chip(filters.preset === p.key)}
             >
@@ -110,6 +119,7 @@ export function AnalyticsFilters({
           ))}
           <button
             type="button"
+            aria-pressed={isCustom}
             onClick={() =>
               patch({
                 range: "custom",
@@ -123,27 +133,22 @@ export function AnalyticsFilters({
           </button>
         </div>
 
-        {/* Custom date range inputs */}
+        {/* Custom date range — a draft committed by Apply / Enter, not a
+            navigation per keystroke (#512) */}
         {isCustom ? (
-          <div className="flex items-center gap-1.5">
-            <input
-              type="date"
-              value={filters.customFrom ?? ymd(filters.from)}
-              max={filters.customTo ?? undefined}
-              onChange={(e) => patch({ range: "custom", from: e.target.value })}
-              className={dateInput}
-              aria-label={t.analyticsFilters.fromDateAria}
-            />
-            <span className="text-cream/35">→</span>
-            <input
-              type="date"
-              value={filters.customTo ?? ymd(filters.to)}
-              min={filters.customFrom ?? undefined}
-              onChange={(e) => patch({ range: "custom", to: e.target.value })}
-              className={dateInput}
-              aria-label={t.analyticsFilters.toDateAria}
-            />
-          </div>
+          <DateRangeInputs
+            key={`${filters.customFrom ?? ""}|${filters.customTo ?? ""}`}
+            from={filters.customFrom ?? ymd(filters.from)}
+            to={filters.customTo ?? ymd(filters.to)}
+            labels={{
+              from: t.analyticsFilters.fromDateAria,
+              to: t.analyticsFilters.toDateAria,
+              apply: t.analyticsFilters.apply,
+            }}
+            pending={pending}
+            inputClassName={dateInput}
+            onApply={(from, to) => patch({ range: "custom", from, to })}
+          />
         ) : null}
 
         <div className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -243,6 +248,7 @@ export function AnalyticsFilters({
           <div className="flex items-center gap-1 rounded-lg bg-white/[0.04] p-1">
             <button
               type="button"
+              aria-pressed={filters.attribution === "first"}
               onClick={() => patch({ attr: null })}
               className={chip(filters.attribution === "first")}
             >
@@ -250,6 +256,7 @@ export function AnalyticsFilters({
             </button>
             <button
               type="button"
+              aria-pressed={filters.attribution === "last"}
               onClick={() => patch({ attr: "last" })}
               className={chip(filters.attribution === "last")}
             >
@@ -260,8 +267,12 @@ export function AnalyticsFilters({
           {/* Reset */}
           <button
             type="button"
-            onClick={() => router.push(pathname, { scroll: false })}
-            className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-cream/45 transition-colors hover:text-cream"
+            onClick={() =>
+              startTransition(() => {
+                router.push(pathname, { scroll: false });
+              })
+            }
+            className="h-8 rounded-lg px-2.5 text-xs font-semibold text-cream/70 transition-colors hover:text-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70"
           >
             {t.analyticsFilters.reset}
           </button>
@@ -280,7 +291,7 @@ function Labeled({
 }) {
   return (
     <label className="flex items-center gap-1.5">
-      <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-cream/40">
+      <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-cream/60">
         {label}
       </span>
       {children}
@@ -289,18 +300,18 @@ function Labeled({
 }
 
 function chip(active: boolean): string {
-  return `rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+  return `h-8 rounded-md px-2.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70 ${
     active
       ? "bg-gold text-gold-deep shadow-[0_4px_14px_-6px_rgba(230,179,102,0.6)]"
-      : "text-cream/55 hover:text-cream"
+      : "text-cream/70 hover:text-cream"
   }`;
 }
 
 const select =
-  "h-8 rounded-lg border border-white/10 bg-white/[0.04] px-2 text-xs font-medium text-cream outline-none transition-colors hover:border-white/20 focus-visible:border-gold/70 [&>option]:bg-[#15151a] [&>option]:text-cream";
+  "h-8 rounded-lg border border-white/10 bg-white/[0.04] px-2 text-xs font-medium text-cream outline-none transition-colors hover:border-white/20 focus-visible:border-gold/70 focus-visible:ring-2 focus-visible:ring-gold/70 [&>option]:bg-[#15151a] [&>option]:text-cream";
 
 const dateInput =
-  "h-8 rounded-lg border border-white/10 bg-white/[0.04] px-2 text-xs font-medium text-cream outline-none transition-colors hover:border-white/20 focus-visible:border-gold/70 [color-scheme:dark]";
+  "h-8 rounded-lg border border-white/10 bg-white/[0.04] px-2 text-xs font-medium text-cream outline-none transition-colors hover:border-white/20 focus-visible:border-gold/70 focus-visible:ring-2 focus-visible:ring-gold/70 [color-scheme:dark]";
 
 function ymd(d: Date): string {
   return d.toISOString().slice(0, 10);

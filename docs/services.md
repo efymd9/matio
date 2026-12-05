@@ -117,7 +117,7 @@ stripe login
 
 ## Mux (video)
 
-**Used for**: direct uploads, transcoding, signed playback, signed thumbnail stills. Webhook types we care about: `video.asset.ready`, `video.asset.errored`.
+**Used for**: direct uploads, transcoding, signed playback, signed thumbnail stills. Webhook types we care about: `video.asset.created` (since #512 — fills an empty `mux_asset_id` on a row still `processing`, the "transcoding" state), `video.asset.ready`, `video.asset.errored`.
 
 **SDK**:
 - `@mux/mux-node@15` (server; since v15 the same artifact as `@mux/ts`, the old name is a v15-only alias — see gotchas → «Mux SDK 14+», move tracked in #289)

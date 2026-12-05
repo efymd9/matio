@@ -128,9 +128,11 @@ Admin uploads via @mux/upchunk (components/admin/upload-widget.tsx)
 mux.video.uploads.create({ playback_policies: ["signed"], passthrough: episode.id })
         │  (no DB writes here — see "re-upload safety" below)
         ▼ (browser uploads chunks directly to Mux)
-upchunk fires `success` → client calls markEpisodeReprocessing(episodeId)
+upchunk fires `success` → client calls markEpisodeReprocessing(episodeId, uploadId)
         │
-        ▼ (DB: status="processing", mux_asset_id=NULL, mux_playback_id=NULL, …)
+        ▼ (DB: status="processing", mux_asset_id = the new asset's id when
+        │  Mux already reports it for that upload, else NULL — filled by the
+        │  video.asset.created webhook; mux_playback_id=NULL, …)
 Mux processes (transcodes etc.)
         │
         ▼ (video.asset.ready webhook → app/api/webhooks/mux/route.ts)
@@ -149,7 +151,7 @@ Player fetches /api/playback-token → RS256 JWT (lib/mux-token.ts)
 
 `passthrough` carries the episode id through Mux → webhook → our DB without needing an extra column. Webhook uses `mux.webhooks.unwrap(body, headers, secret)` for signature verification.
 
-**Re-upload safety**: `createMuxUpload` deliberately doesn't touch the episode row — it only mints the upload URL. The DB clearing happens in `markEpisodeReprocessing`, which the upload widget calls **after** upchunk's `success` event fires (i.e., the browser → Mux upload has actually completed). Previously `createMuxUpload` cleared playback fields preemptively, which meant a cancelled mid-upload left the row stuck in `status='processing'` with no path back: the Mux webhook's `resolveEpisodeFromPassthrough` refuses to overwrite a different existing `mux_asset_id` (anti-spoofing — see [gotchas → Mux SDK](./gotchas.md#mux-sdk-14)), so no later upload could rescue it. With the clear-on-success ordering, a cancelled upload simply leaves the previous asset live.
+**Re-upload safety**: `createMuxUpload` deliberately doesn't touch the episode row — it only mints the upload URL. The DB clearing happens in `markEpisodeReprocessing`, which the upload widget calls **after** upchunk's `success` event fires (i.e., the browser → Mux upload has actually completed). Previously `createMuxUpload` cleared playback fields preemptively, which meant a cancelled mid-upload left the row stuck in `status='processing'` with no path back: the Mux webhook's `resolveEpisodeFromPassthrough` refuses to overwrite a different existing `mux_asset_id` (anti-spoofing — see [gotchas → Mux SDK](./gotchas.md#mux-sdk-14)), so no later upload could rescue it. With the clear-on-success ordering, a cancelled upload simply leaves the previous asset live. Since #512 the action takes the upload id too: it asks Mux for the upload (`uploads.retrieve`, trusted only when its `passthrough` is this episode) and stores the NEW asset's id with the `processing` status, because `episodes.status` defaults to `processing` and only (processing, asset id) can mean "transcoding" as opposed to "never had a video"; the UPDATE skips a row that already carries that asset (a short clip's `ready` can land first). The webhook's `video.asset.created` branch fills an EMPTY `mux_asset_id` on a row still `processing`. Both admin actions return typed results (`createMuxUpload` → `mux_unavailable`), so the widget never shows a masked `err.message`.
 
 **Caveat**: existing assets uploaded before the policy switch have **public** playback IDs and play without a token. Re-upload to gate them — or run `pnpm backfill:mux-policy` if the script applies.
 
@@ -238,13 +240,13 @@ drag-and-drop (image-upload-field.tsx)
 
 **Why the pathname is validated server-side**: `handleUpload` embeds the *client-supplied* pathname verbatim into the token it mints — the `onBeforeGenerateToken` return options can't constrain it, so the route checks `^shows/(poster|hero)-…` itself or an admin-session caller could mint tokens for arbitrary store paths.
 
-**Orphan cleanup**: `addRandomSuffix` means a replacement upload never overwrites the old object, so `updateShow` snapshots the previous URLs and best-effort `del()`s any that changed — only when the old value is on `*.public.blob.vercel-storage.com` (legacy same-origin `/shows/*.png` and external URLs are untouched), never throwing (a Blob outage can't fail the save). Uploads completed but never saved do orphan — accepted; reconcile with `list()` if it ever matters.
+**Orphan cleanup**: `addRandomSuffix` means a replacement upload never overwrites the old object, so `updateShow` snapshots the previous URLs and best-effort `del()`s any that changed — only for an artwork field the form actually sent (#512: an absent key is left out of the write and its file kept, so a save during an upload can no longer wipe the live poster) — only when the old value is on `*.public.blob.vercel-storage.com` (legacy same-origin `/shows/*.png` and external URLs are untouched), never throwing (a Blob outage can't fail the save). Uploads completed but never saved do orphan — accepted; reconcile with `list()` if it ever matters.
 
 **Rendering**: stored values are ordinary URLs. Public surfaces render them via `next/image` (hero banner, show detail) — our store's host and upload folders are allowlisted in `remotePatterns` (`lib/blob-artwork.ts`, #306) — or via raw `<img>` (catalog `Poster`, Safari aspect-ratio quirk). Same-origin legacy paths keep working; an arbitrary external host would throw in `next/image`, which is why the admin field's copy steers to upload-or-same-origin.
 
 ## Admin mutations
 
-- **Delete confirmations**: all destructive admin actions (soft-delete show, delete season) use `components/admin/confirm-delete-button.tsx` — a client-side `<Button variant="destructive">` that calls `window.confirm(message)` before allowing the form submit. Prevents one-click data loss in the admin panel.
+- **Delete confirmations**: every destructive admin action (shows, seasons, episodes, actors, cast, link archive, ideas, applications) goes through `components/admin/confirm-delete-button.tsx` — a Base UI AlertDialog in the admin locale (focus starts on Cancel, Escape cancels) whose confirm calls `requestSubmit()` on the `<form>` it sits in; while the action runs the trigger is disabled with `aria-busy` and a pending label, and after a typed failure focus returns to it. There is no `window.confirm` left in the admin (#512): the unsaved-changes question is `components/admin/unsaved-guard.tsx`, the same dialog shell. Prevents one-click data loss in the admin panel.
 - **`softDeleteShow` revalidation**: the action revalidates both `/admin` (the show list) and `/` (the public catalog) so the soft-deleted show disappears from the homepage immediately, not just the admin panel.
 
 ## Admin analytics
@@ -338,7 +340,7 @@ Three measurement channels feed the funnel, all gated on `cookie_consent.marketi
 
 `<MetaPixel>` is mounted in `app/layout.tsx` next to `<CookieBanner>` and is **consent-gated** — it does not inject `fbevents.js` at all until marketing consent is present. On the consent change it grants/revokes Meta's own consent state symmetrically (`fbq('consent', 'grant'|'revoke')`). It fires `PageView` on init and again on every SPA route change (App Router navigations don't reload the page, so the auto-injected snippet would otherwise only count the first view).
 
-`lib/meta-pixel-events.ts` is the thin client wrapper: `trackPixel(event, params?, { eventID }?)` no-ops until `fbq` is loaded, and `onPixelReady(cb)` defers any mount-time event until the pixel is live (so a `ViewContent`/`CompleteRegistration` fired during initial render isn't dropped). It also owns the shared constants — `META_PIXEL_ID`, `META_PIXEL_IDS`, `MEMBERSHIP_VALUE = 38` / `MEMBERSHIP_CURRENCY = USD`, and `PIXEL_READY_EVENT`.
+`lib/meta-pixel-events.ts` is the thin client wrapper: `trackPixel(event, params?, { eventID }?)` no-ops until `fbq` is loaded, and `onPixelReady(cb)` defers any mount-time event until the pixel is live (so a `ViewContent`/`CompleteRegistration` fired during initial render isn't dropped). It also owns the shared constants — `META_PIXEL_ID`, `META_PIXEL_IDS`, `MEMBERSHIP_VALUE = 25` / `MEMBERSHIP_CURRENCY = USD` (the legacy dashboard's `MONTHLY_PRICE` in `lib/admin-analytics.ts` derives from it since #512), and `PIXEL_READY_EVENT`.
 
 **Multiple browser pixels**: `META_PIXEL_IDS` is the primary `NEXT_PUBLIC_META_PIXEL_ID` plus any comma-separated extras in `NEXT_PUBLIC_META_PIXEL_IDS`. `<MetaPixel>` runs one `fbq('init', …)` per id and renders one `<noscript>` tracking img per id. Every call site stays unchanged — `fbq('track', …)` with no pixel-id argument fans out to *all* initialized pixels — so adding a second ad account is purely an env change. Still consent-gated.
 
@@ -480,8 +482,9 @@ Home or sitemap         lib/catalog.ts:getPublishedShows()
                          (one query)    (no DB)
 
 Admin mutation that changes shows.status or shows.deleted_at:
-  ─►  revalidateTag('catalog', 'default')
-      (Next 16 requires the second profile arg)
+  ─►  revalidateTag('catalog', { expire: 0 })   (bustCatalog, #512)
+      (with the profile name 'default' the next read was served the
+       stale list while a refresh ran; expire 0 = no stale serving)
   ─►  next read recomputes from DB and re-fills the cache
 ```
 
@@ -660,12 +663,12 @@ Public catalog (`/`, `/shows/[slug]`) isn't gated — it surfaces only `status='
 - `app/(public)/shows/[slug]/error.tsx` — catches errors in the show detail page (bad DB query, missing show data after a race with soft-delete, etc.). Renders a "Something went wrong" fallback with a retry button.
 - `app/subscribe/error.tsx` — catches errors in the subscribe page (Stripe config issues, missing price IDs, etc.). Same pattern.
 
-Error boundaries are React client components (`"use client"`) that receive `error`, `retry` and `reset` props. They don't catch errors in `layout.tsx` or in route handlers — only in the page component tree below them. On the public boundaries and `global-error.tsx` (the five files `app/error-boundaries.test.tsx` lists) "Try again" calls `retry()` (stable since Next 16.3: `router.refresh()` + reset in one transition), never `reset()` — reset re-renders the cached RSC payload without a fetch, so a server-render failure such as a Neon blip comes straight back and the button looks dead (#513). The exception is `app/admin/error.tsx`, which still calls `reset()` and still has that symptom — it belongs to the admin panel's own work.
+Error boundaries are React client components (`"use client"`) that receive `error`, `retry` and `reset` props. They don't catch errors in `layout.tsx` or in route handlers — only in the page component tree below them. On the public boundaries and `global-error.tsx` (the five files `app/error-boundaries.test.tsx` lists) "Try again" calls `retry()` (stable since Next 16.3: `router.refresh()` + reset in one transition), never `reset()` — reset re-renders the cached RSC payload without a fetch, so a server-render failure such as a Neon blip comes straight back and the button looks dead (#513). `app/admin/error.tsx` calls `retry()` too since #512, and each analytics block has its own boundary (`components/admin/block-error-boundary.tsx`, a card with `retry`) so one failing loader no longer takes the whole dashboard down.
 
 ## Route groups
 
 - `app/(public)/` — `/`, `/shows/[slug]` — root layout, no auth
-- `app/admin/` — admin panel (own `layout.tsx`). Pages: `/`, `shows/new`, `shows/[id]`, `shows/[id]/seasons/[seasonId]`, `shows/[id]/seasons/[seasonId]/episodes/[episodeId]`, `analytics`
+- `app/admin/` — admin panel (own `layout.tsx`). Pages: `/`, `shows/new`, `shows/[id]`, `shows/[id]/seasons/[seasonId]`, `shows/[id]/seasons/[seasonId]/episodes/[episodeId]`, `actors`, `actors/new`, `actors/[id]`, `links`, `ideas`, `ideas/[id]`, `careers`, `careers/[id]`, `analytics`, `analytics/sessions`; plus its own `loading.tsx` / `not-found.tsx` / `error.tsx` (#512)
 - `app/watch/[showSlug]/` — public + cookie-managed. Accepts `?ep=<id>` to start on a specific episode, `?resume=<seconds>` for cross-session resume.
 - `app/subscribe/` — radio-card plan picker + animated submit (`submit-button.tsx` is the lone client component; the page itself stays a server component)
 - `app/api/billing-portal/` — GET-only redirect to Stripe Customer Portal

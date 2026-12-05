@@ -1,6 +1,12 @@
 import Link from "next/link";
 
 import { getAdminDict } from "@/lib/i18n/admin-server";
+import { formatAdminNumber } from "@/lib/admin-format";
+import {
+  deltaModel,
+  formatPercentValue,
+  type DeltaKind,
+} from "@/lib/admin-analytics-rules";
 
 // Static, dependency-free chart primitives for the admin analytics dashboard.
 // SVG + Tailwind, theme-matched (accent #e6b366 gold). Server components — no
@@ -8,8 +14,6 @@ import { getAdminDict } from "@/lib/i18n/admin-server";
 // (metric switch) lives in components/admin/time-series.tsx.
 
 const ACCENT = "#e6b366";
-const BAD = "#a8401f";
-const GOOD = "#7fd87a";
 
 function fmtPct(n: number): string {
   const v = Math.abs(n);
@@ -22,8 +26,10 @@ export async function KpiTile({
   label,
   value,
   sub,
+  hint,
   current,
   prev,
+  deltaKind = "count",
   spark,
   approx,
   goodWhenDown,
@@ -31,9 +37,15 @@ export async function KpiTile({
   label: string;
   value: string;
   sub?: string;
-  // Pass current+prev to render a period-over-period delta chip.
-  current?: number;
-  prev?: number;
+  /** One line saying what the number counts (#512). */
+  hint?: string;
+  // Pass current+prev to render a period-over-period delta chip. `null` =
+  // not measured (a rate with an empty denominator): never coerce it to 0,
+  // or "no data" reads as a red ▼ 100%.
+  current?: number | null;
+  prev?: number | null;
+  /** "rate": the values are percentages — the chip shows percentage points. */
+  deltaKind?: DeltaKind;
   spark?: number[];
   approx?: boolean;
   goodWhenDown?: boolean;
@@ -41,13 +53,13 @@ export async function KpiTile({
   const { t } = await getAdminDict();
   const showDelta = current !== undefined && prev !== undefined;
   return (
-    <div className="rounded-xl border border-white/[0.06] bg-white/[0.04] p-4">
+    <div className="rounded-xl border border-white/[0.08] bg-white/[0.04] p-4">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-[10px] uppercase tracking-[0.08em] text-cream/55">
+        <p className="text-[11px] uppercase tracking-[0.08em] text-cream/65">
           {label}
           {approx ? (
             <span
-              className="ml-1 rounded bg-white/10 px-1 py-0.5 text-[8px] font-bold text-cream/50"
+              className="ml-1 rounded bg-white/10 px-1 py-0.5 text-[11px] font-bold normal-case tracking-normal text-cream/65"
               title={t.charts.approxTooltip}
             >
               {t.charts.approxBadge}
@@ -59,48 +71,77 @@ export async function KpiTile({
       <p className="mt-1.5 text-2xl font-extrabold tracking-tight text-cream">
         {value}
       </p>
-      <div className="mt-0.5 flex items-center gap-2">
+      <div className="mt-0.5 flex flex-wrap items-center gap-x-2">
         {showDelta ? (
-          <DeltaChip current={current!} prev={prev!} goodWhenDown={goodWhenDown} />
+          <DeltaChip
+            current={current ?? null}
+            prev={prev ?? null}
+            kind={deltaKind}
+            goodWhenDown={goodWhenDown}
+          />
         ) : null}
-        {sub ? <p className="text-[11px] text-cream/45">{sub}</p> : null}
+        {sub ? <p className="text-xs text-cream/60">{sub}</p> : null}
       </div>
+      {hint ? (
+        <p className="mt-2 text-xs leading-snug text-cream/55">{hint}</p>
+      ) : null}
     </div>
   );
 }
 
-// Delta chip rendered when a previous-period value is available.
+// Period-over-period delta chip. The rule (deltaModel) is pure and tested in
+// lib/admin-analytics-rules.test.ts; this only draws it.
 export async function DeltaChip({
   current,
   prev,
+  kind = "count",
   goodWhenDown,
 }: {
-  current: number;
-  prev: number;
+  current: number | null;
+  prev: number | null;
+  kind?: DeltaKind;
   goodWhenDown?: boolean;
 }) {
-  const { t } = await getAdminDict();
-  if (prev === 0 && current === 0) {
-    return <span className="text-[11px] text-cream/35">{t.charts.noChange}</span>;
+  const { t, locale } = await getAdminDict();
+  const model = deltaModel(current, prev, kind);
+  if (model.kind === "none") return null;
+  if (model.kind === "noPrevious") {
+    return <span className="text-xs text-cream/55">{t.charts.noPrevious}</span>;
   }
-  if (prev === 0) {
+  if (model.kind === "flat") {
+    return <span className="text-xs text-cream/55">{t.charts.noChange}</span>;
+  }
+  if (model.kind === "new") {
     return (
-      <span className="text-[11px] font-semibold text-[#7fd87a]">
+      <span className="text-xs font-semibold text-admin-green">
         {t.charts.newDelta}
       </span>
     );
   }
-  const delta = ((current - prev) / prev) * 100;
-  const up = delta >= 0;
+  const up = model.direction === "up";
   const positive = goodWhenDown ? !up : up;
-  const color = delta === 0 ? "#9ca3af" : positive ? GOOD : BAD;
+  const amount =
+    model.unit === "points"
+      ? t.charts.deltaPoints(
+          formatAdminNumber(Math.round(model.magnitude * 10) / 10, locale),
+        )
+      : (formatPercentValue(model.magnitude, locale) ?? "");
+  const prevText =
+    kind === "rate"
+      ? (formatPercentValue(prev, locale) ?? "")
+      : formatAdminNumber(prev ?? 0, locale);
   return (
     <span
-      className="inline-flex items-center gap-0.5 text-[11px] font-semibold"
-      style={{ color }}
-      title={t.charts.vsPreviousPeriod(prev)}
+      className={`inline-flex items-center gap-0.5 text-xs font-semibold ${
+        positive ? "text-admin-green" : "text-admin-red"
+      }`}
+      title={t.charts.vsPreviousPeriod(prevText)}
     >
-      {delta === 0 ? "" : up ? "▲" : "▼"} {fmtPct(delta)}
+      <span aria-hidden>{up ? "▲" : "▼"}</span>
+      <span className="sr-only">
+        {up ? t.charts.deltaUpAria : t.charts.deltaDownAria}
+      </span>{" "}
+      {amount}
     </span>
   );
 }
@@ -161,7 +202,7 @@ export async function BarList({
         const label = it.href ? (
           <Link
             href={it.href}
-            className="w-40 shrink-0 truncate text-sm font-semibold text-cream transition-colors hover:text-gold"
+            className="w-40 shrink-0 truncate rounded-sm text-sm font-semibold text-cream transition-colors hover:text-gold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70"
           >
             {it.label}
           </Link>
@@ -172,7 +213,7 @@ export async function BarList({
         );
         return (
           <li key={`${it.label}-${i}`} className="flex items-center gap-3">
-            <span className="w-5 shrink-0 font-mono text-xs text-cream/40">
+            <span className="w-5 shrink-0 font-mono text-xs text-cream/55">
               {i + 1}
             </span>
             {label}
@@ -181,7 +222,7 @@ export async function BarList({
             </div>
             <span className="w-28 shrink-0 text-right font-mono text-[11px] leading-tight text-cream/65">
               {format(it.value)}
-              {it.sub ? <span className="block text-cream/35">{it.sub}</span> : null}
+              {it.sub ? <span className="block text-cream/55">{it.sub}</span> : null}
             </span>
           </li>
         );
@@ -195,7 +236,7 @@ export async function BarList({
 export type FunnelStep = { label: string; value: number; hint?: string };
 
 export async function FunnelChart({ steps }: { steps: FunnelStep[] }) {
-  const { t } = await getAdminDict();
+  const { t, locale } = await getAdminDict();
   const top = steps[0]?.value ?? 0;
   return (
     <div className="space-y-1.5">
@@ -215,11 +256,11 @@ export async function FunnelChart({ steps }: { steps: FunnelStep[] }) {
           <div key={s.label}>
             <div className="flex items-baseline justify-between gap-3 text-xs">
               <span className="font-semibold text-cream">{s.label}</span>
-              <span className="font-mono text-cream/55">
-                {s.value.toLocaleString()}
+              <span className="font-mono text-cream/70">
+                {formatAdminNumber(s.value, locale)}
                 {i > 0 ? (
-                  <span className="ml-2 text-cream/35">
-                    {t.charts.ofPrev(fmtPct(stepPct))}
+                  <span className="ml-2 text-cream/55">
+                    {t.charts.ofPrev(formatPercentValue(stepPct, locale) ?? "")}
                   </span>
                 ) : null}
               </span>
@@ -232,8 +273,8 @@ export async function FunnelChart({ steps }: { steps: FunnelStep[] }) {
                 className="flex h-full items-center rounded-md bg-gradient-to-r from-gold-hi to-gold-lo pl-2"
                 style={{ width: `${Math.max(ofTop, s.value > 0 ? 3 : 0)}%` }}
               >
-                <span className="text-[10px] font-bold text-gold-deep/90">
-                  {fmtPct(ofTop)}
+                <span className="text-[11px] font-bold text-gold-deep/90">
+                  {formatPercentValue(ofTop, locale)}
                 </span>
               </div>
             </div>
@@ -271,7 +312,7 @@ export function Histogram({ bars }: { bars: { label: string; n: number }[] }) {
         {bars.map((b) => (
           <span
             key={b.label}
-            className="flex-1 text-center font-mono text-[9px] text-cream/35"
+            className="flex-1 text-center font-mono text-[11px] text-cream/55"
           >
             {b.label}
           </span>
@@ -283,10 +324,13 @@ export function Histogram({ bars }: { bars: { label: string; n: number }[] }) {
 
 // ---- Donut (subscription status mix) ---------------------------------------
 
+// Green and amber are the admin's status tokens (app/globals.css) — the same
+// "healthy" and "needs attention" the badges use; blue and grey exist only
+// in this donut.
 const STATUS_COLORS: Record<string, string> = {
-  active: GOOD,
+  active: "var(--color-admin-green)",
   trialing: "#5ab0ff",
-  past_due: "#f5c451",
+  past_due: "var(--color-admin-amber)",
   canceled: "#9ca3af",
 };
 
@@ -342,7 +386,7 @@ export async function Donut({
         >
           {total}
         </text>
-        <text x="55" y="66" textAnchor="middle" className="fill-cream/45 text-[8px]">
+        <text x="55" y="66" textAnchor="middle" className="fill-cream/65 text-[8px]">
           {t.charts.subs}
         </text>
       </svg>
@@ -354,7 +398,7 @@ export async function Donut({
               style={{ background: STATUS_COLORS[s.label] ?? ACCENT }}
             />
             <span className="text-cream/70">{s.label}</span>
-            <span className="font-mono text-cream/45">{s.value}</span>
+            <span className="font-mono text-cream/65">{s.value}</span>
           </li>
         ))}
       </ul>

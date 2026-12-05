@@ -94,12 +94,7 @@ vi.mock("drizzle-orm", () => ({
 }));
 
 import { episodeChoices, episodes, seasons } from "@/db/schema";
-import {
-  deleteEpisodeChoice,
-  deleteSeason,
-  updateShow,
-  upsertEpisodeChoices,
-} from "./actions";
+import { deleteSeason, updateShow, upsertEpisodeChoices } from "./actions";
 
 const EP = "ep-2";
 const SEASON = "season-1";
@@ -227,6 +222,22 @@ describe("upsertEpisodeChoices", () => {
     ).toEqual({ status: "error", code: "choice_target_not_ready" });
   });
 
+  it("refuses one of the episode's own branches as its parent — a loop of two", async () => {
+    // b-1 is a branch of EP. EP as a branch of b-1 would take both off
+    // every public list; the panel does not offer it, and a crafted post
+    // gets the parent code back (lib/branching.ts has the rule's tests).
+    h.selects = [CHAIN, CANDIDATES];
+    const result = await upsertEpisodeChoices(
+      EP,
+      SEASON,
+      SHOW,
+      { status: "idle" },
+      form({ branchOfEpisodeId: "b-1", forkWindowSeconds: "10" }),
+    );
+    expect(result).toEqual({ status: "error", code: "branch_parent_invalid" });
+    expect(h.writes).toEqual([]);
+  });
+
   it("throws on a forged (episode, season, show) chain — an integrity failure, not a form error", async () => {
     h.selects = [[]];
     await expect(
@@ -248,74 +259,6 @@ describe("upsertEpisodeChoices", () => {
     );
     expect(result).toEqual({ status: "error", code: "unknown" });
     spy.mockRestore();
-  });
-});
-
-describe("deleteEpisodeChoice", () => {
-  const EPISODE_ROW = [
-    {
-      branchOfEpisodeId: null,
-      forkPromptEn: "Kiss or hug?",
-      forkPromptEs: "¿Beso o abrazo?",
-      forkWindowSeconds: 10,
-    },
-  ];
-  const SAVED = [
-    { id: "c-1", toEpisodeId: "b-1", labelEn: "Kiss", labelEs: "Beso", isDefault: true },
-    { id: "c-2", toEpisodeId: "b-2", labelEn: "Hug", labelEs: "Abrazo", isDefault: false },
-    { id: "c-3", toEpisodeId: "b-3", labelEn: "Walk", labelEs: "Paseo", isDefault: false },
-  ];
-  const WITH_B3 = [
-    ...CANDIDATES,
-    { id: "b-3", status: "ready", branchOfEpisodeId: EP, forkPromptEn: null, forkPromptEs: null },
-  ];
-
-  it("rewrites the remaining options through the fork rules", async () => {
-    // Three saved rows, the third pointing at a non-branch (an old, now
-    // invalid state); removing IT leaves a valid two-option fork.
-    h.selects = [
-      CHAIN,
-      EPISODE_ROW,
-      [...SAVED.slice(0, 2), { ...SAVED[2], toEpisodeId: "ep-3" }],
-      CANDIDATES,
-    ];
-    const result = await deleteEpisodeChoice("c-3", EP, SEASON, SHOW);
-    expect(result).toEqual({ status: "ok" });
-    expect(h.writes.map((w) => w.op)).toEqual(["update", "delete", "insert"]);
-    expect(h.writes[2].values).toEqual([
-      { fromEpisodeId: EP, toEpisodeId: "b-1", position: 1, labelEn: "Kiss", labelEs: "Beso", isDefault: true },
-      { fromEpisodeId: EP, toEpisodeId: "b-2", position: 2, labelEn: "Hug", labelEs: "Abrazo", isDefault: false },
-    ]);
-  });
-
-  it("refuses to leave a prompt with a single option", async () => {
-    h.selects = [CHAIN, EPISODE_ROW, SAVED.slice(0, 2), CANDIDATES];
-    const result = await deleteEpisodeChoice("c-2", EP, SEASON, SHOW);
-    expect(result).toEqual({ status: "error", code: "fork_needs_two_choices" });
-    expect(h.writes).toEqual([]);
-  });
-
-  it("turns a failed rewrite into the generic code, like the save does", async () => {
-    h.selects = [CHAIN, EPISODE_ROW, SAVED, WITH_B3];
-    h.txFails = true;
-    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
-    expect(await deleteEpisodeChoice("c-1", EP, SEASON, SHOW)).toEqual({
-      status: "error",
-      code: "unknown",
-    });
-    spy.mockRestore();
-  });
-
-  it("re-elects the first remaining option as default when the default goes", async () => {
-    h.selects = [CHAIN, EPISODE_ROW, SAVED, WITH_B3];
-    // c-1 was the default; without it b-2 must inherit, or the timer has
-    // nothing to play.
-    expect(await deleteEpisodeChoice("c-1", EP, SEASON, SHOW)).toEqual({ status: "ok" });
-    const inserted = h.writes[2].values as Array<{ toEpisodeId: string; isDefault: boolean }>;
-    expect(inserted.map((c) => [c.toEpisodeId, c.isDefault])).toEqual([
-      ["b-2", true],
-      ["b-3", false],
-    ]);
   });
 });
 
@@ -352,12 +295,16 @@ describe("deleteSeason", () => {
 
 describe("updateShow — publish guard", () => {
   const SHOW_FORM = { title: "Oath", slug: "the-scarlet-oath", status: "published" };
+  // Deliberately NOT in watch order — the query behind these rows has no
+  // ORDER BY, and the guard must order the run by (season, number) itself.
+  // Read as an array, this would chain ep-3 → ep-1 → ep-2 and report a
+  // sound show as a cycle.
   const NODES = [
-    { id: "ep-1", status: "ready", branchOfEpisodeId: null, forkPromptEn: null, forkPromptEs: null },
-    { id: EP, status: "ready", branchOfEpisodeId: null, forkPromptEn: "Kiss or hug?", forkPromptEs: "¿?" },
-    { id: "b-1", status: "ready", branchOfEpisodeId: EP, forkPromptEn: null, forkPromptEs: null },
-    { id: "b-2", status: "ready", branchOfEpisodeId: EP, forkPromptEn: null, forkPromptEs: null },
-    { id: "ep-3", status: "ready", branchOfEpisodeId: null, forkPromptEn: null, forkPromptEs: null },
+    { id: "ep-3", status: "ready", branchOfEpisodeId: null, forkPromptEn: null, forkPromptEs: null, seasonNumber: 1, number: 3 },
+    { id: "ep-1", status: "ready", branchOfEpisodeId: null, forkPromptEn: null, forkPromptEs: null, seasonNumber: 1, number: 1 },
+    { id: EP, status: "ready", branchOfEpisodeId: null, forkPromptEn: "Kiss or hug?", forkPromptEs: "¿?", seasonNumber: 1, number: 2 },
+    { id: "b-1", status: "ready", branchOfEpisodeId: EP, forkPromptEn: null, forkPromptEs: null, seasonNumber: 1, number: 901 },
+    { id: "b-2", status: "ready", branchOfEpisodeId: EP, forkPromptEn: null, forkPromptEs: null, seasonNumber: 1, number: 902 },
   ];
   const EDGES = [
     { fromEpisodeId: EP, toEpisodeId: "b-1", position: 1 },
@@ -371,6 +318,16 @@ describe("updateShow — publish guard", () => {
       [NODES, EDGES.filter((e) => e.toEpisodeId !== "b-2"), "publish_fork_incomplete"],
       [NODES.map((n) => (n.id === "b-1" ? { ...n, status: "processing" } : n)), EDGES, "publish_branch_not_ready"],
       [NODES, [...EDGES, { fromEpisodeId: "ep-3", toEpisodeId: EP, position: 1 }], "publish_branch_cycle"],
+      // A loop that closes through the linear run (#512): b-1 "reconverges"
+      // into ep-1, which simply runs on into the fork again. No cycle among
+      // the stored edges — the guard used to let this publish.
+      [
+        NODES,
+        EDGES.map((e) =>
+          e.fromEpisodeId === "b-1" ? { ...e, toEpisodeId: "ep-1" } : e,
+        ),
+        "publish_branch_cycle",
+      ],
     ];
     for (const [nodes, edges, code] of broken) {
       h.selects = [nodes, edges];

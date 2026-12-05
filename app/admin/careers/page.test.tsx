@@ -1,23 +1,29 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import Link from "next/link";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ru } from "@/lib/i18n/admin-dictionaries";
+import { formatAdminAge, formatAdminDate, formatAdminDateTime } from "@/lib/admin-format";
 
-// The /admin/careers list (#376). The JSX tree is inspected, not rendered
-// (the /admin/ideas precedent): which columns the query reads — never the
-// message or the links — the cap, the `?position=` filter (and only a real
-// role filters), and that the row delete stays on the list.
+// The /admin/careers list (#376, reshaped in #512). The JSX tree is
+// inspected, not rendered (the /admin/ideas precedent): which columns the
+// query reads — never the message or the links — the cap and the order the
+// detail pages walk, the `?position=` filter (and only a real role filters)
+// with a count on every tab, that a row opens its application by id (keeping
+// the role filter, never an address), and that the row delete names the
+// candidate and stays on the list. Fixtures are fake.
 const h = vi.hoisted(() => ({
   calls: [] as string[],
   selects: [] as Array<{
     fields: Record<string, unknown>;
     from?: unknown;
     where?: unknown;
-    orderBy?: unknown;
+    orderBy?: unknown[];
+    groupBy?: unknown;
     limit?: number;
   }>,
   rows: [] as unknown[],
-  total: 0,
+  perRole: [] as Array<{ position: string; n: number }>,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -36,19 +42,20 @@ vi.mock("drizzle-orm", async (importOriginal) => ({
   desc: (column: unknown) => ({ desc: column }),
   eq: (column: unknown, value: unknown) => ({ eq: [column, value] }),
 }));
-// The first select is the list, the second the total count.
+// The first select is the list, the second the per-role counts.
 vi.mock("@/db", () => ({
   db: {
     select: (fields: Record<string, unknown>) => {
       h.calls.push("select");
       const rec: (typeof h.selects)[number] = { fields };
       h.selects.push(rec);
-      const isCount = h.selects.length === 2;
-      const result = () => (isCount ? [{ total: h.total }] : h.rows);
+      const isCounts = h.selects.length === 2;
+      const result = () => (isCounts ? h.perRole : h.rows);
       const chain = {
         from: (t: unknown) => ((rec.from = t), chain),
         where: (w: unknown) => ((rec.where = w), chain),
-        orderBy: (o: unknown) => ((rec.orderBy = o), chain),
+        orderBy: (...o: unknown[]) => ((rec.orderBy = o), chain),
+        groupBy: (g: unknown) => ((rec.groupBy = g), chain),
         limit: async (n: number) => ((rec.limit = n), result()),
         then: (resolve: (v: unknown) => unknown) => Promise.resolve(result()).then(resolve),
       };
@@ -64,8 +71,11 @@ vi.mock("./actions", () => ({
 }));
 
 import { jobApplications } from "@/db/schema";
-import { JobApplicationDeleteForm } from "@/components/admin/job-application-delete-form";
-import CareersApplicationsPage from "./page";
+import { EmptyState } from "@/components/admin/ui";
+import { RecordDeleteForm } from "@/components/admin/record-delete-form";
+import { RowFilter } from "@/components/admin/row-filter";
+import { functionProps } from "@/lib/test-support/server-tree";
+import CareersApplicationsPage, { generateMetadata } from "./page";
 
 type AnyElement = ReactElement<Record<string, unknown>>;
 
@@ -88,13 +98,14 @@ function texts(node: ReactNode): string[] {
   );
 }
 
+const NOW = new Date("2026-10-20T12:00:00Z");
 const ROW = {
   id: "3f0c2a4e-8b1d-4c6a-9e2f-5a7b8c9d0e1f",
   createdAt: new Date("2026-10-15T10:15:00Z"),
-  fullName: "Ana Rivera",
+  fullName: "Test Candidate",
   position: "sales-distribution" as const,
-  location: "Madrid, Spain",
-  email: "ana@example.com",
+  location: "Test City",
+  email: "candidate.test@example.invalid",
 };
 
 const page = (position?: string | string[]) =>
@@ -102,22 +113,36 @@ const page = (position?: string | string[]) =>
     searchParams: Promise.resolve(position === undefined ? {} : { position }),
   });
 
+const tabs = (tree: ReactNode) =>
+  elements(tree).filter(
+    (el) =>
+      el.type === Link &&
+      typeof el.props.href === "string" &&
+      /^\/admin\/careers(\?|$)/.test(String(el.props.href)),
+  );
+
 beforeEach(() => {
   h.calls = [];
   h.selects = [];
   h.rows = [];
-  h.total = 0;
+  h.perRole = [];
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("/admin/careers list", () => {
-  it("checks the admin first; never selects the message or the links; newest first, capped at 500", async () => {
+  it("checks the admin first; never selects the message or the links; newest first with the id as tie-break, capped at 500", async () => {
     h.rows = [ROW];
-    h.total = 1;
+    h.perRole = [{ position: "sales-distribution", n: 1 }];
 
     await page();
 
     expect(h.calls[0]).toBe("requireAdmin");
-    const [list, total] = h.selects;
+    const [list, counts] = h.selects;
     expect(Object.keys(list.fields).sort()).toEqual(
       ["createdAt", "email", "fullName", "id", "location", "position"].sort(),
     );
@@ -131,70 +156,136 @@ describe("/admin/careers list", () => {
     }
     expect(list.from).toBe(jobApplications);
     expect(list.where).toBeUndefined();
-    expect(list.orderBy).toEqual({ desc: jobApplications.createdAt });
+    expect(list.orderBy).toEqual([
+      { desc: jobApplications.createdAt },
+      { desc: jobApplications.id },
+    ]);
     expect(list.limit).toBe(500);
-    expect(total.from).toBe(jobApplications);
+    // The counts: one query, grouped by role, never filtered.
+    expect(counts.from).toBe(jobApplications);
+    expect(counts.groupBy).toBe(jobApplications.position);
+    expect(counts.where).toBeUndefined();
   });
 
-  it("renders the row's date, name, role, city and address, an Open link and a delete bound to stay on the list", async () => {
+  it("renders the row's name, city, role, address and a readable age; the whole row opens it; the delete names the candidate and stays", async () => {
     h.rows = [ROW];
-    h.total = 1;
+    h.perRole = [{ position: "sales-distribution", n: 1 }];
 
     const tree = await page();
     const all = elements(tree);
     const words = texts(tree);
 
     expect(words).toContain(ru.careersList.countLine(1, 1));
-    expect(words).toContain("2026-10-15 10:15 UTC");
-    expect(words).toContain("Ana Rivera");
-    expect(words).toContain("Sales & Distribution");
-    expect(words).toContain("Madrid, Spain");
-    expect(words).toContain("ana@example.com");
-    expect(all.some((el) => el.props.href === `/admin/careers/${ROW.id}`)).toBe(true);
-    const deletes = all.filter((el) => el.type === JobApplicationDeleteForm);
+    expect(words).toContain(formatAdminAge(ROW.createdAt, NOW, "ru"));
+    // The exact UTC time is printed, not only a title tooltip: the row
+    // link's ::after overlay covers the cell, so a hover never reaches it.
+    expect(words).toContain(formatAdminDateTime(ROW.createdAt, "ru"));
+    expect(words).not.toContain(formatAdminDate(ROW.createdAt, "ru"));
+    expect(words).not.toContain("2026-10-15 10:15 UTC");
+    const time = all.find((el) => el.type === "time")!;
+    expect(time.props.dateTime).toBe("2026-10-15T10:15:00.000Z");
+    expect(time.props.title).toBe(formatAdminDateTime(ROW.createdAt, "ru"));
+    for (const w of ["Test Candidate", "Sales & Distribution", "Test City", ROW.email]) {
+      expect(words).toContain(w);
+    }
+    const open = all.find((el) => el.props.href === `/admin/careers/${ROW.id}`)!;
+    expect(open.type).toBe(Link);
+    expect(String(open.props.className)).toContain("after:inset-0");
+    const deletes = all.filter((el) => el.type === RecordDeleteForm);
     expect(deletes.map((d) => d.props.action)).toEqual([
-      { boundArgs: [null, ROW.id, "list"] },
+      { boundArgs: [null, ROW.id, "list", null] },
     ]);
-    expect(deletes[0].props.confirm).toBe(ru.careerDetail.deleteConfirm);
+    expect(deletes[0].props.confirm).toBe(
+      ru.careerDetail.deleteConfirm("Test Candidate", "Sales & Distribution"),
+    );
+    expect(String(deletes[0].props.confirm)).not.toContain(ROW.email);
+    expect(deletes[0].props.context).toBe("Test Candidate");
+    expect(String(deletes[0].props.className)).toContain("z-10");
   });
 
-  it("?position=<role> filters both the list and the count, and marks that filter current", async () => {
+  it("?position=<role> filters the list, keeps the counts whole, marks that tab current and carries the role to the detail page", async () => {
+    h.rows = [{ ...ROW, position: "ai-creator" }];
+    h.perRole = [
+      { position: "ai-creator", n: 3 },
+      { position: "sales-distribution", n: 2 },
+    ];
+
     const tree = await page("ai-creator");
 
-    const [list, total] = h.selects;
+    const [list, counts] = h.selects;
     expect(list.where).toEqual({ eq: [jobApplications.position, "ai-creator"] });
-    expect(total.where).toEqual({ eq: [jobApplications.position, "ai-creator"] });
+    expect(counts.where).toBeUndefined();
     const current = elements(tree).filter((el) => el.props["aria-current"] === "page");
     expect(current.map((el) => el.props.href)).toEqual(["/admin/careers?position=ai-creator"]);
-    expect(texts(tree)).toContain(ru.careersList.emptyFiltered);
+    expect(texts(tree)).toContain(ru.careersList.countLine(1, 3));
+    expect(
+      elements(tree).some(
+        (el) => el.props.href === `/admin/careers/${ROW.id}?position=ai-creator`,
+      ),
+    ).toBe(true);
+    expect(elements(tree).find((el) => el.type === RecordDeleteForm)!.props.action).toEqual({
+      boundArgs: [null, ROW.id, "list", "ai-creator"],
+    });
   });
 
-  it("offers All · AI Creator · Sales & Distribution; an unknown or repeated ?position= is All", async () => {
+  it("offers All · AI Creator · Sales & Distribution with a count each; an unknown or repeated ?position= is All", async () => {
+    h.perRole = [{ position: "ai-creator", n: 3 }];
     for (const junk of ["screenwriter", ["ai-creator", "sales-distribution"]]) {
       h.selects = [];
       const tree = await page(junk);
       expect(h.selects[0].where).toBeUndefined();
-      const links = elements(tree).filter(
-        (el) => typeof el.props.href === "string" && String(el.props.href).startsWith("/admin/careers"),
-      );
+      const links = tabs(tree);
       expect(links.map((el) => el.props.href)).toEqual([
         "/admin/careers",
         "/admin/careers?position=ai-creator",
         "/admin/careers?position=sales-distribution",
       ]);
-      expect(links.map((el) => el.props.children)).toEqual([
-        ru.careersList.filterAll,
-        "AI Creator",
-        "Sales & Distribution",
+      // The visible words only (className and href are props too).
+      const words = (el: AnyElement) =>
+        elements(el.props.children as ReactNode).flatMap((c) =>
+          typeof c.props.children === "string" ? [c.props.children] : [],
+        );
+      expect(links.map(words)).toEqual([
+        [ru.careersList.filterAll, "3"],
+        ["AI Creator", "3"],
+        ["Sales & Distribution", "0"],
       ]);
       expect(links[0].props["aria-current"]).toBe("page");
     }
   });
 
-  it("an empty table shows the empty state and no table", async () => {
-    const tree = await page();
+  it("the search gets every row's text; no URL on the page carries a person's data", async () => {
+    h.rows = [ROW];
+    h.perRole = [{ position: "sales-distribution", n: 1 }];
 
-    expect(texts(tree)).toContain(ru.careersList.empty);
-    expect(elements(tree).some((el) => el.type === "table")).toBe(false);
+    const all = elements(await page());
+
+    const filter = all.find((el) => el.type === RowFilter)!;
+    expect(filter.props.label).toBe(ru.careersList.searchLabel);
+    expect(functionProps(filter)).toEqual([]);
+    const items = filter.props.items as Array<{ id: string; text: string }>;
+    expect(items).toHaveLength(1);
+    for (const part of ["Test Candidate", "Test City", ROW.email, "Sales & Distribution"]) {
+      expect(items[0].text).toContain(part);
+    }
+    const hrefs = all.map((el) => el.props.href).filter((v): v is string => typeof v === "string");
+    for (const href of hrefs) {
+      expect(href).not.toMatch(/@|example|Test/);
+    }
+  });
+
+  it("an empty table shows the empty state and no list; a filtered one says so", async () => {
+    let all = elements(await page());
+    expect(all.find((el) => el.type === EmptyState)?.props.title).toBe(ru.careersList.empty);
+    expect(all.some((el) => el.type === RowFilter || el.type === "ul")).toBe(false);
+
+    all = elements(await page("ai-creator"));
+    expect(all.find((el) => el.type === EmptyState)?.props.title).toBe(
+      ru.careersList.emptyFiltered,
+    );
+  });
+
+  it("names its browser tab", async () => {
+    await expect(generateMetadata()).resolves.toEqual({ title: ru.pageTitle.careers });
   });
 });

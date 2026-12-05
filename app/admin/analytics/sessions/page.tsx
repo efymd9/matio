@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import type { Metadata } from "next";
 import Link from "next/link";
 import {
   loadRecentSessions,
@@ -9,8 +10,15 @@ import {
   type SessionSummary,
 } from "@/lib/posthog-sessions";
 import { getAdminDict } from "@/lib/i18n/admin-server";
-import type { AdminDict } from "@/lib/i18n/admin-dictionaries";
+import type { AdminDict, AdminLocale } from "@/lib/i18n/admin-dictionaries";
+import { formatAdminAge } from "@/lib/admin-format";
+import {
+  countryNameResolver,
+  formatTimeOfDay,
+  shortUserId,
+} from "@/lib/admin-analytics-rules";
 import { AnalyticsTabs } from "@/components/admin/analytics-tabs";
+import { AdminPageHeader, adminButton, EmptyState, Panel } from "@/components/admin/ui";
 
 type SearchParams = Record<string, string | string[] | undefined>;
 type SessionsDict = AdminDict["analyticsSessions"];
@@ -18,37 +26,39 @@ type SessionsDict = AdminDict["analyticsSessions"];
 // Live feed — every render re-reads PostHog (60s-cached in the data layer).
 export const dynamic = "force-dynamic";
 
+// Static label only — no PostHog read for a tab title.
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getAdminDict();
+  return { title: t.pageTitle.sessions };
+}
+
 export default async function SessionsPage({
   searchParams,
 }: {
   searchParams: Promise<SearchParams>;
 }) {
-  const { t } = await getAdminDict();
+  const { t, locale } = await getAdminDict();
   const td = t.analyticsSessions;
   const sp = await searchParams;
   const { limit } = parseSessionsParams(sp);
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-gold">
-            {td.eyebrow}
-          </p>
-          <h1 className="mt-1 text-3xl font-extrabold tracking-tight text-cream">
-            {td.heading}
-          </h1>
-          <p className="mt-1 text-sm text-cream/55">{td.subtitle}</p>
-        </div>
-        <p className="max-w-xs text-right text-[11px] leading-snug text-cream/40">
-          {td.coverageNote}
-        </p>
-      </div>
+      <AdminPageHeader
+        kicker={td.eyebrow}
+        title={td.heading}
+        subtitle={
+          <>
+            <p className="text-cream/80">{td.subtitle}</p>
+            <p className="mt-1 text-xs text-cream/60">{td.coverageNote}</p>
+          </>
+        }
+      />
 
       <AnalyticsTabs active="sessions" />
 
       <Suspense fallback={<ListSkeleton title={td.listTitle} />}>
-        <SessionsSection td={td} limit={limit} />
+        <SessionsSection td={td} limit={limit} locale={locale} />
       </Suspense>
     </div>
   );
@@ -59,59 +69,67 @@ export default async function SessionsPage({
 async function SessionsSection({
   td,
   limit,
+  locale,
 }: {
   td: SessionsDict;
   limit: number;
+  locale: AdminLocale;
 }) {
   const res = await loadRecentSessions(limit);
 
   if (res.status === "not_configured") {
     return (
-      <Shell title={td.notConfiguredTitle}>
-        <p className="py-6 text-center text-sm text-cream/55">
-          {td.notConfiguredBody}
-        </p>
-      </Shell>
+      <Panel title={td.notConfiguredTitle}>
+        <p className="text-sm text-cream/70">{td.notConfiguredBody}</p>
+      </Panel>
     );
   }
   if (res.status === "error") {
     return (
-      <Shell title={td.listTitle}>
-        <p className="py-6 text-center text-sm text-cream/55">
+      <Panel title={td.listTitle}>
+        <div role="alert" className="text-sm text-cream/70">
           {td.loadError}
-          <span className="mt-1 block text-[11px] text-cream/35">
+          <span className="mt-1 block font-mono text-xs text-cream/55">
             {res.message}
           </span>
-        </p>
-      </Shell>
+        </div>
+      </Panel>
     );
   }
   if (res.sessions.length === 0) {
     return (
-      <Shell title={td.listTitle}>
-        <p className="py-6 text-center text-sm text-cream/55">{td.empty}</p>
-      </Shell>
+      <Panel title={td.listTitle}>
+        <EmptyState title={td.empty} />
+      </Panel>
     );
   }
 
+  const countryName = countryNameResolver(locale);
   return (
-    <Shell title={`${td.listTitle} (${res.sessions.length})`}>
+    <Panel title={`${td.listTitle} (${res.sessions.length})`}>
       <div>
         {res.sessions.map((s) => (
-          <SessionRow key={s.id} s={s} td={td} now={res.now} />
+          <SessionRow
+            key={s.id}
+            s={s}
+            td={td}
+            now={res.now}
+            locale={locale}
+            countryName={countryName}
+          />
         ))}
       </div>
       {res.sessions.length >= limit && limit < SESSIONS_MAX_LIMIT ? (
         <div className="mt-4 text-center">
           <Link
             href={`/admin/analytics/sessions?n=${Math.min(limit * 2, SESSIONS_MAX_LIMIT)}`}
-            className="text-xs font-bold text-gold hover:underline"
+            className={adminButton({ variant: "secondary", size: "sm" })}
           >
             {td.showMore}
           </Link>
         </div>
       ) : null}
-    </Shell>
+    </Panel>
   );
 }
 
@@ -121,41 +139,57 @@ function SessionRow({
   s,
   td,
   now,
+  locale,
+  countryName,
 }: {
   s: SessionSummary;
   td: SessionsDict;
   now: number;
+  locale: AdminLocale;
+  countryName: (iso: string) => string;
 }) {
   const source = sourceLabel(s, td);
-  const identified = s.email != null;
+  // Since #466 PostHog holds no email: a session is "signed in" when one of
+  // its events carried a Clerk id (lib/posthog-sessions.ts). The id is shown
+  // shortened — enough to tell two visits apart, no address anywhere.
+  const identified = s.userId != null;
   const replay = s.hasReplay ? sessionReplayUrl(s.id) : null;
 
   return (
     <details className="group border-b border-white/[0.06] last:border-b-0">
-      <summary className="flex cursor-pointer list-none items-center gap-3 py-3.5 [&::-webkit-details-marker]:hidden">
+      <summary className="flex cursor-pointer list-none items-center gap-3 rounded-lg py-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70 [&::-webkit-details-marker]:hidden">
         <span
+          aria-hidden
           className={`h-2 w-2 shrink-0 rounded-full ${
-            identified ? "bg-gold" : "bg-cream/25"
+            identified ? "bg-gold" : "bg-cream/30"
           }`}
         />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            <span className="max-w-[16rem] truncate text-[13px] font-semibold text-cream">
-              {s.email ?? td.anonymous}
+            <span className="text-sm font-semibold text-cream">
+              {identified ? td.signedIn : td.anonymous}
             </span>
-            {s.country ? (
-              <span className="text-[10px] font-bold text-cream/60">
-                {s.country}
+            {s.userId ? (
+              <span
+                className="font-mono text-xs text-cream/60"
+                title={td.signedInTitle(s.userId)}
+              >
+                {shortUserId(s.userId)}
               </span>
             ) : null}
-            <span className={`text-[10px] font-semibold ${source.cls}`}>
+            {s.country ? (
+              <span className="text-xs font-semibold text-cream/70">
+                {countryName(s.country)}
+              </span>
+            ) : null}
+            <span className={`text-xs font-semibold ${source.cls}`}>
               {source.text}
             </span>
-            <span className="text-[10px] text-cream/35">
-              · {timeAgo(now - new Date(s.endedAt).getTime(), td)}
+            <span className="text-xs text-cream/60">
+              · {formatAdminAge(new Date(s.endedAt), new Date(now), locale)}
             </span>
           </div>
-          <div className="mt-1 flex gap-2.5 text-[11px] text-cream/50">
+          <div className="mt-1 flex gap-2.5 text-xs text-cream/60">
             <span className="shrink-0">{td.eventsCount(s.eventCount)}</span>
             <span className="shrink-0">{duration(s, td)}</span>
             {s.device ? <span className="shrink-0">{s.device}</span> : null}
@@ -165,7 +199,8 @@ function SessionRow({
           </div>
         </div>
         <svg
-          className="shrink-0 text-cream/35 transition-transform group-open:rotate-180"
+          aria-hidden
+          className="shrink-0 text-cream/55 transition-transform group-open:rotate-180"
           width="14"
           height="14"
           viewBox="0 0 24 24"
@@ -187,16 +222,17 @@ function SessionRow({
             // latest event — only a complete timeline gets the gold dot.
             latest={i === s.events.length - 1 && s.hiddenEvents === 0}
             td={td}
+            locale={locale}
           />
         ))}
         {s.hiddenEvents > 0 ? (
-          <p className="ml-7 mt-1 text-[11px] text-cream/35">
+          <p className="ml-7 mt-1 text-xs text-cream/60">
             {td.moreEvents(s.hiddenEvents)}
           </p>
         ) : null}
         <div className="ml-7 mt-2 flex flex-wrap items-center gap-3">
           {s.exitPath ? (
-            <span className="text-[11px] italic text-cream/35">
+            <span className="text-xs italic text-cream/60">
               {td.endedOn(s.exitPath)}
             </span>
           ) : null}
@@ -205,7 +241,7 @@ function SessionRow({
               href={replay}
               target="_blank"
               rel="noreferrer"
-              className="text-[11px] font-bold text-gold hover:underline"
+              className="rounded-sm text-xs font-bold text-gold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70"
             >
               {td.replay}
             </a>
@@ -221,6 +257,7 @@ function TimelineItem({
   last,
   latest,
   td,
+  locale,
 }: {
   e: SessionEvent;
   /** Last rendered item — terminates the connecting line. */
@@ -228,6 +265,7 @@ function TimelineItem({
   /** True session end — gets the gold dot. */
   latest: boolean;
   td: SessionsDict;
+  locale: AdminLocale;
 }) {
   const label =
     (td.eventLabels as Record<string, string>)[e.event] ??
@@ -246,27 +284,27 @@ function TimelineItem({
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
           <span className="text-xs font-semibold text-cream">{label}</span>
           {e.showSlug ? (
-            <span className="text-[11px] text-gold/90">/{e.showSlug}</span>
+            <span className="text-xs text-gold/90">/{e.showSlug}</span>
           ) : null}
           {e.episodeNumber != null ? (
-            <span className="text-[10px] text-cream/50">
+            <span className="text-[11px] text-cream/65">
               {td.epShort(e.episodeNumber)}
             </span>
           ) : null}
           {e.mode ? (
-            <span className="text-[10px] text-cream/40">{e.mode}</span>
+            <span className="text-[11px] text-cream/60">{e.mode}</span>
           ) : null}
           {e.auth ? (
-            <span className="text-[10px] text-cream/40">{e.auth}</span>
+            <span className="text-[11px] text-cream/60">{e.auth}</span>
           ) : null}
           {e.path && !e.showSlug ? (
-            <span className="max-w-[18rem] truncate text-[10px] text-cream/35">
+            <span className="max-w-[18rem] truncate text-[11px] text-cream/55">
               {e.path}
             </span>
           ) : null}
         </div>
-        <span className="text-[10px] text-cream/30">
-          {new Date(e.ts).toISOString().slice(11, 19)}
+        <span className="font-mono text-[11px] text-cream/55">
+          {formatTimeOfDay(new Date(e.ts), locale)}
         </span>
       </div>
     </div>
@@ -296,9 +334,9 @@ function sourceLabel(
     } catch {
       // keep the raw value
     }
-    return { text: host, cls: "text-cream/55" };
+    return { text: host, cls: "text-cream/65" };
   }
-  return { text: td.direct, cls: "text-cream/40" };
+  return { text: td.direct, cls: "text-cream/60" };
 }
 
 function duration(s: SessionSummary, td: SessionsDict): string {
@@ -312,38 +350,12 @@ function duration(s: SessionSummary, td: SessionsDict): string {
   return td.durationMin(Math.round(sec / 60));
 }
 
-function timeAgo(ms: number, td: SessionsDict): string {
-  const min = Math.round(ms / 60_000);
-  if (min < 1) return td.timeAgoNow;
-  if (min < 60) return td.timeAgoMin(min);
-  const hr = Math.round(min / 60);
-  if (hr < 24) return td.timeAgoHr(hr);
-  return td.timeAgoDay(Math.round(hr / 24));
-}
-
 // ---- Shells ----------------------------------------------------------------
-
-function Shell({
-  title,
-  children,
-}: {
-  title: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <section className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-5">
-      <div className="mb-2 flex items-baseline justify-between gap-3">
-        <h2 className="text-sm font-bold text-white">{title}</h2>
-      </div>
-      {children}
-    </section>
-  );
-}
 
 function ListSkeleton({ title }: { title: string }) {
   return (
-    <Shell title={title}>
+    <Panel title={title}>
       <div className="h-64 animate-pulse rounded-lg bg-white/[0.03]" />
-    </Shell>
+    </Panel>
   );
 }

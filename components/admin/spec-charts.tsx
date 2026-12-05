@@ -1,9 +1,12 @@
 import type { PulseData, RetentionCurve } from "@/lib/admin-analytics-v2";
+import { niceAxis } from "@/lib/admin-analytics-rules";
 
 // Chart primitives for the spec'd free-mode analytics dashboard. Server
 // components — static SVG, native <title> tooltips, no client JS (same
 // idiom as components/admin/charts.tsx). Labels arrive as props so these
-// stay dict-free.
+// stay dict-free. Each chart is role="img" with an accessible name that
+// states what it shows, its range and its extremes (#512) — the per-day
+// values live in hover-only <title>s that keyboard and touch never reach.
 //
 // Palette (validated against the espresso #0f0a07 surface with the dataviz
 // six-checks script — lightness band, CVD ΔE, normal-vision floor,
@@ -32,14 +35,19 @@ export type PulseLabels = {
   returning: string;
   lost: string;
   release: string;
+  /** The chart's text alternative: range, peak, totals (built by the page). */
+  summary: string;
 };
 
 export function PulseChart({
   data,
   labels,
+  formatDay = (day) => day.slice(5),
 }: {
   data: PulseData;
   labels: PulseLabels;
+  /** x-axis and tooltip day label, e.g. "5 дек." (the admin locale). */
+  formatDay?: (day: string) => string;
 }) {
   const { points, releases } = data;
   const n = points.length;
@@ -54,10 +62,13 @@ export function PulseChart({
   const plotW = W - ML - MR;
   const plotH = H - MT - MB;
 
-  const posMax = Math.max(
-    ...points.map((p) => Math.max(p.wau, p.newUsers + p.returning)),
-    1,
+  // Integer "nice" gridlines with the axis top on a tick: the old
+  // fractions-of-max printed "0, 1, 1, 1" at a max of 1 (duplicate React
+  // keys) and put the label "3" at height 2.5 at a max of 5.
+  const axis = niceAxis(
+    Math.max(...points.map((p) => Math.max(p.wau, p.newUsers + p.returning)), 1),
   );
+  const posMax = axis.max;
   const negMax = Math.max(...points.map((p) => p.lost), 0);
   // Loss lane: proportional, but bounded so a bad week can't crush the
   // main lane (and always visible when any loss exists).
@@ -91,11 +102,7 @@ export function PulseChart({
     releasesByDay.set(r.day, list);
   }
 
-  // Positive-lane gridlines at "nice" fractions.
-  const ticks = [0.25, 0.5, 0.75, 1].map((f) => ({
-    v: Math.round(posMax * f),
-    y: yPos(posMax * f),
-  }));
+  const ticks = axis.ticks.map((v) => ({ v, y: yPos(v) }));
 
   return (
     <div>
@@ -103,7 +110,7 @@ export function PulseChart({
         viewBox={`0 0 ${W} ${H}`}
         className="h-auto w-full"
         role="img"
-        aria-label={labels.wau}
+        aria-label={labels.summary}
       >
         {ticks.map((t) => (
           <g key={t.v}>
@@ -119,7 +126,7 @@ export function PulseChart({
               x={ML - 5}
               y={t.y + 3}
               textAnchor="end"
-              className="fill-cream/35 text-[9px] font-mono"
+              className="fill-cream/55 text-[9px] font-mono"
             >
               {t.v}
             </text>
@@ -225,9 +232,9 @@ export function PulseChart({
                 x={xCenter(i)}
                 y={H - 8}
                 textAnchor="middle"
-                className="fill-cream/35 text-[8.5px] font-mono"
+                className="fill-cream/55 text-[8.5px] font-mono"
               >
-                {p.day.slice(5)}
+                {formatDay(p.day)}
               </text>
             ) : null}
             <rect
@@ -238,14 +245,17 @@ export function PulseChart({
               fill="transparent"
             >
               <title>
-                {`${p.day}\n${labels.wau}: ${p.wau}\n${labels.newUsers}: ${p.newUsers} · ${labels.returning}: ${p.returning} · ${labels.lost}: ${p.lost}`}
+                {`${formatDay(p.day)}\n${labels.wau}: ${p.wau}\n${labels.newUsers}: ${p.newUsers} · ${labels.returning}: ${p.returning} · ${labels.lost}: ${p.lost}`}
               </title>
             </rect>
           </g>
         ))}
       </svg>
       {/* legend */}
-      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-cream/60">
+      <div
+        aria-hidden
+        className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-cream/65"
+      >
         <span className="inline-flex items-center gap-1.5">
           <span
             className="inline-block h-0.5 w-4 rounded-full"
@@ -291,6 +301,8 @@ export type CurveLabels = {
   yAxis: string; // "% of starts"
   views: string;
   noData: string;
+  /** The chart's text alternative: starts and how many remain (the page). */
+  summary: string;
 };
 
 export function RetentionCurveChart({
@@ -347,7 +359,7 @@ export function RetentionCurveChart({
       viewBox={`0 0 ${W} ${H}`}
       className="h-auto w-full"
       role="img"
-      aria-label={labels.yAxis}
+      aria-label={labels.summary}
     >
       {yTicks.map((v) => (
         <g key={v}>
@@ -364,7 +376,7 @@ export function RetentionCurveChart({
             x={ML - 5}
             y={y(v) + 3}
             textAnchor="end"
-            className="fill-cream/35 text-[9px] font-mono"
+            className="fill-cream/55 text-[9px] font-mono"
           >
             {v}%
           </text>
@@ -387,7 +399,7 @@ export function RetentionCurveChart({
             x={x(i)}
             y={H - 8}
             textAnchor="middle"
-            className="fill-cream/35 text-[8.5px] font-mono"
+            className="fill-cream/55 text-[8.5px] font-mono"
           >
             {fmtMmSs(i * curve.bucketSeconds)}
           </text>
@@ -416,9 +428,12 @@ export function RetentionCurveChart({
 export function DurationCompletionPlot({
   items,
   emptyLabel,
+  ariaLabel,
 }: {
   items: { label: string; durationMinutes: number; completionRate: number }[];
   emptyLabel: string;
+  /** Accessible name of the plot (it had none — a nameless role="img"). */
+  ariaLabel: string;
 }) {
   if (items.length === 0) {
     return (
@@ -438,7 +453,12 @@ export function DurationCompletionPlot({
   const y = (pct: number) => MT + plotH - (pct / 100) * plotH;
 
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img">
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      className="h-auto w-full"
+      role="img"
+      aria-label={ariaLabel}
+    >
       {[0, 50, 100].map((v) => (
         <g key={v}>
           <line
@@ -453,7 +473,7 @@ export function DurationCompletionPlot({
             x={ML - 4}
             y={y(v) + 3}
             textAnchor="end"
-            className="fill-cream/35 text-[8.5px] font-mono"
+            className="fill-cream/55 text-[8.5px] font-mono"
           >
             {v}%
           </text>
@@ -465,7 +485,7 @@ export function DurationCompletionPlot({
           x={x(v)}
           y={H - 8}
           textAnchor="middle"
-          className="fill-cream/35 text-[8.5px] font-mono"
+          className="fill-cream/55 text-[8.5px] font-mono"
         >
           {v}m
         </text>

@@ -46,7 +46,7 @@ export function FormErrorBanner({ state }: { state: AdminFormState }) {
   return (
     <p
       role="alert"
-      className="rounded-lg border border-rust/25 bg-rust/[0.08] px-3 py-2 text-sm text-rust"
+      className="rounded-lg border border-admin-red/30 bg-admin-red/[0.08] px-3 py-2 text-sm text-admin-red"
     >
       {t.formErrors[ERROR_KEY[state.code]]}
     </p>
