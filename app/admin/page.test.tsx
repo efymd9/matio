@@ -320,7 +320,10 @@ describe("/admin — deleting a show", () => {
     expect(message).toContain("«Test Show»");
     expect(message).toContain("исчезнет из каталога и из админ-панели");
     expect(message).toContain("Он сейчас опубликован");
-    expect(message).toContain("Главный баннер освободится");
+    expect(message).toContain(
+      "Главный баннер автоматически займёт другой опубликованный сериал",
+    );
+    expect(message).not.toContain("освободится");
     expect(message).toContain("2 сезона и 16 эпизодов останутся в базе");
     expect(message).toContain("только через базу данных");
     expect(message).toContain("/shows/test-show останется занят");

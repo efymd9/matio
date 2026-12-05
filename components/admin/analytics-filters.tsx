@@ -10,7 +10,10 @@ import type {
 } from "@/lib/admin-analytics";
 import { DateRangeInputs } from "./date-range-inputs";
 
-// Sticky filter bar for /admin/analytics. All state lives in the URL search
+// Filter bar for /admin/analytics, sticky from md up only (the SectionNav
+// rule): below md the admin header wraps to two rows (~103px) and a pinned
+// bar would sit under it; from md the one-row header is 63px, so top-16
+// clears it. All state lives in the URL search
 // params (shareable, server-rendered); each control pushes a patched query and
 // the server component re-queries. Native controls — no chart/UI dependency,
 // fully keyboard-accessible, matches the cinema control-room theme.
@@ -92,7 +95,7 @@ export function AnalyticsFilters({
 
   return (
     <div
-      className={`sticky top-[60px] z-20 -mx-2 rounded-2xl border border-white/[0.06] bg-background/85 px-3 py-3 backdrop-blur-xl transition-opacity sm:px-4 ${
+      className={`-mx-2 rounded-2xl border border-white/[0.06] bg-background/85 px-3 py-3 backdrop-blur-xl transition-opacity sm:px-4 md:sticky md:top-16 md:z-20 ${
         pending ? "opacity-60" : ""
       }`}
     >

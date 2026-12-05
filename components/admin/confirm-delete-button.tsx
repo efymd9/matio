@@ -88,11 +88,12 @@ export function ConfirmDeleteButton({
       </AlertDialog.Trigger>
       <AlertDialog.Portal>
         <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs" />
-        {/* scheme-dark again: the portal renders outside the admin shell,
-            so it does not inherit the shell's color-scheme. */}
+        {/* scheme-dark and lang again: the portal renders outside the admin
+            shell, so it inherits neither the shell's color-scheme nor its
+            lang (<html> says "en"; Russian would be voiced as English). */}
         {/* max-h + overflow: a long message (a cascade spelled out) on a
             phone in landscape still leaves the two buttons reachable. */}
-        <AlertDialog.Popup className="scheme-dark fixed left-1/2 top-1/2 z-50 max-h-[85dvh] w-[min(92vw,460px)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-white/10 bg-espresso-2 p-6 shadow-dialog outline-none">
+        <AlertDialog.Popup lang={t.language.lang} className="scheme-dark fixed left-1/2 top-1/2 z-50 max-h-[85dvh] w-[min(92vw,460px)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-white/10 bg-espresso-2 p-6 shadow-dialog outline-none">
           <AlertDialog.Title className="text-base font-bold tracking-tight text-cream">
             {title ?? t.confirm.title}
           </AlertDialog.Title>

@@ -9,8 +9,9 @@ import {
 } from "./analytics-spec-shared";
 
 // The per-block filter scope is a statement about the loaders in
-// lib/admin-analytics-v2.ts. Pinned here so a loader that starts (or stops)
-// honouring a filter has to update the line the page prints with it.
+// lib/admin-analytics-v2.ts. Pinned here so a change to the map is
+// deliberate; lib/admin-analytics-v2.test.ts checks the SQL-filtered blocks
+// against the queries the loaders actually send.
 describe("which filters each dashboard block honours", () => {
   it("pins every block's scope as the loaders apply it", () => {
     expect(BLOCK_FILTER_SCOPE).toEqual({

@@ -108,6 +108,20 @@ export function buildSeasonTree<S extends { id: string }, E extends TreeEpisode>
   });
 }
 
+/** How many branches outlive a delete of `deleted`: episodes NOT being
+ *  deleted whose parent is. episodes.branch_of_episode_id is ON DELETE SET
+ *  NULL, so each one turns into an ordinary episode that the public lists
+ *  show — the delete dialog has to say so. */
+export function branchesLeftBehind(
+  deleted: ReadonlyArray<{ id: string }>,
+  episodes: ReadonlyArray<{ id: string; branchOfEpisodeId: string | null }>,
+): number {
+  const gone = new Set(deleted.map((e) => e.id));
+  return episodes.filter(
+    (e) => !gone.has(e.id) && e.branchOfEpisodeId !== null && gone.has(e.branchOfEpisodeId),
+  ).length;
+}
+
 /** One LEFT JOIN (seasons ⟕ episodes) → the two lists the page works with.
  *  A season with no episodes comes back as a single row with a null
  *  episode; a season with five comes back five times. Order is the query's

@@ -16,7 +16,8 @@ import { ConfirmDeleteButton } from "@/components/admin/confirm-delete-button";
 import { FormSubmitButton } from "@/components/admin/form-submit-button";
 import { RemindersPanel } from "@/components/admin/reminders-panel";
 import { SectionNav } from "@/components/admin/section-nav";
-import { SHOW_FORM_SECTIONS, ShowForm } from "@/components/admin/show-form";
+import { ShowForm } from "@/components/admin/show-form";
+import { SHOW_FORM_SECTIONS } from "@/components/admin/show-form-sections";
 import { TypedActionForm } from "@/components/admin/typed-action-form";
 import {
   AdminPageHeader,
@@ -30,6 +31,7 @@ import {
 import { DangerPanel } from "@/components/admin/ui-server";
 import { Input } from "@/components/ui/input";
 import {
+  branchesLeftBehind,
   buildSeasonTree,
   nextSeasonNumber,
   reminderEpisodeChoices,
@@ -279,6 +281,9 @@ export default async function EditShowPage({
                         message={t.showEdit.deleteSeasonConfirm(season.number, {
                           episodes: counts.total,
                           branches: counts.branches,
+                          // Branches in other seasons whose parent is here
+                          // survive (SET NULL) as ordinary listed episodes.
+                          orphanedBranches: branchesLeftBehind(rows, showEpisodes),
                         })}
                       >
                         {t.showEdit.deleteSeasonLabel}

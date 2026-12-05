@@ -4,7 +4,7 @@ import { count, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { ideaSubmissions, shows } from "@/db/schema";
 import { requireAdmin } from "@/lib/admin";
-import { formatAdminAge, formatAdminDate, formatAdminDateTime } from "@/lib/admin-format";
+import { formatAdminAge, formatAdminDateTime } from "@/lib/admin-format";
 import { newestFirst } from "@/lib/admin-neighbours";
 import { getAdminDict } from "@/lib/i18n/admin-server";
 import { cn } from "@/lib/utils";
@@ -184,9 +184,9 @@ export default async function IdeasPage() {
                       <time dateTime={iso} title={exact} className="text-sm text-cream/85">
                         {age}
                       </time>
-                      <p className="mt-0.5 text-xs text-cream/60">
-                        {formatAdminDate(r.createdAt, locale)}
-                      </p>
+                      {/* The exact UTC time stays VISIBLE: a title tooltip
+                          would sit under the row link's ::after overlay. */}
+                      <p className="mt-0.5 text-xs text-cream/60">{exact}</p>
                     </div>
                     <p className="hidden min-w-0 break-words font-mono text-xs text-cream/65 lg:block">
                       {r.firstSource || r.firstCampaign

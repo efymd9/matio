@@ -11,19 +11,24 @@ import { BlockErrorFallback } from "./block-error-boundary";
 function Fallback({
   title,
   retry,
+  reset,
 }: {
   title: string;
   retry: () => void;
+  reset: () => void;
 }) {
   return BlockErrorFallback(
     { title, message: ru.analyticsSpec.blockError, retryLabel: ru.analyticsSpec.blockRetry },
-    { retry },
+    { retry, reset },
   );
 }
 
 const meta = {
   title: "Admin/Analytics/Block error",
   component: Fallback,
+  // The fallback reads useSearchParams() to reset itself on a filter change;
+  // outside the App Router context that hook returns null.
+  parameters: { nextjs: { appDirectory: true } },
   decorators: [
     (Story) => (
       <div className="max-w-3xl">
@@ -31,7 +36,7 @@ const meta = {
       </div>
     ),
   ],
-  args: { title: ru.analyticsSpec.sectionGeo, retry: fn() },
+  args: { title: ru.analyticsSpec.sectionGeo, retry: fn(), reset: fn() },
 } satisfies Meta<typeof Fallback>;
 
 export default meta;
@@ -43,5 +48,7 @@ export const FailedBlock: Story = {
     await expect(canvas.getByRole("alert")).toHaveTextContent(ru.analyticsSpec.blockError);
     await userEvent.click(canvas.getByRole("button", { name: ru.analyticsSpec.blockRetry }));
     await expect(args.retry).toHaveBeenCalledTimes(1);
+    // The query did not change, so the card never resets itself.
+    await expect(args.reset).not.toHaveBeenCalled();
   },
 };

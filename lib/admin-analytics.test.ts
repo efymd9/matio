@@ -138,6 +138,44 @@ describe("loadDashboard — the subscription snapshots", () => {
     expect(d.kpis.mrr).toBe(100);
   });
 
+  it("leaves an ended access-granting row out of the status donut on the snapshots' clock", async () => {
+    h.log = [];
+    h.answer = () => [{}];
+
+    // "all" — the Subs filter adds no status bound of its own here.
+    await loadDashboard(parseFilters({ status: "all" }, NOW), true);
+
+    const subs = h.log.filter((q) => q.table === "subscriptions" && q.where !== undefined);
+    const donut = subs.filter((q) => q.fields === "n,status").map((q) => render(q.where));
+    expect(donut).toHaveLength(1);
+    // A non-granting row (canceled, incomplete…) still shows whatever its
+    // period; a granting one only while its period runs — the KPI's rule, so
+    // a row left 'active' by a lost deletion webhook is in neither.
+    expect(donut[0].sql).toBe(
+      '("subscriptions"."status" not in ($1, $2, $3) or "subscriptions"."current_period_end" > $4)',
+    );
+    expect(donut[0].params.slice(0, 3)).toEqual(["active", "trialing", "past_due"]);
+    const snapshotClock = subs
+      .filter((q) => q.fields === "n")
+      .map((q) => render(q.where))
+      .find((q) => q.sql.includes('"current_period_end" >'))!;
+    expect(donut[0].params[3]).toBe(snapshotClock.params[snapshotClock.params.length - 1]);
+  });
+
+  it("keeps the Subs filter on the donut next to the period rule", async () => {
+    h.log = [];
+    h.answer = () => [{}];
+
+    await loadDashboard(parseFilters({ status: "active" }, NOW), true);
+
+    const donut = h.log
+      .filter((q) => q.table === "subscriptions" && q.fields === "n,status")
+      .map((q) => render(q.where));
+    expect(donut.map((q) => q.sql)).toEqual([
+      '("subscriptions"."status" in ($1) and ("subscriptions"."status" not in ($2, $3, $4) or "subscriptions"."current_period_end" > $5))',
+    ]);
+  });
+
   it("runs neither snapshot while payments are off", async () => {
     h.log = [];
     h.answer = () => [{}];

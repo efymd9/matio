@@ -43,9 +43,42 @@ describe("deleting a show — a soft delete, in both languages", () => {
     // the show page's danger block.
     expect(ru.showsList.deleteConfirm(args)).toContain("«Test Show»");
     expect(en.showsList.deleteConfirm(args)).toContain('"Test Show"');
-    expect(en.showsList.deleteConfirm({ ...args, published: true, onBanner: true })).toContain(
-      "The home banner will be left empty.",
+    // The banner is never left empty while any show is published:
+    // lib/hero-preview.ts:pickFeaturedShow falls back to another one.
+    const onBanner = { ...args, published: true, onBanner: true };
+    expect(en.showsList.deleteConfirm(onBanner)).toContain(
+      "Another published show, if there is one, will take the home banner automatically.",
     );
+    expect(ru.showsList.deleteConfirm(onBanner)).toContain(
+      "Главный баннер автоматически займёт другой опубликованный сериал, если такой есть.",
+    );
+    expect(en.showsList.deleteConfirm(onBanner)).not.toContain("left empty");
+    // …and the owner is told how to choose it instead.
+    expect(en.showsList.deleteConfirm(onBanner)).toContain(
+      "To choose which, feature it on its page.",
+    );
+    expect(ru.showsList.deleteConfirm(onBanner)).toContain(
+      "поставьте нужный сериал на баннер на его странице",
+    );
+  });
+
+  it("does not count \"0 episodes\" for a show whose seasons are empty", () => {
+    const empty = { ...args, seasons: 2, episodes: 0 };
+    expect(ru.showsList.deleteConfirm(empty)).toContain(
+      "2 сезона останутся в базе, но открыть их будет нельзя.",
+    );
+    expect(en.showsList.deleteConfirm(empty)).toContain(
+      "2 seasons stay in the database, but nothing will be able to open them.",
+    );
+    expect(ru.showsList.deleteConfirm({ ...empty, seasons: 1 })).toContain(
+      "1 сезон останется в базе",
+    );
+    expect(en.showsList.deleteConfirm({ ...empty, seasons: 1 })).toContain(
+      "1 season stays in the database, but nothing will be able to open it.",
+    );
+    for (const text of [ru.showsList.deleteConfirm(empty), en.showsList.deleteConfirm(empty)]) {
+      expect(text).not.toMatch(/0 (эпизод|episode)/u);
+    }
   });
 });
 
@@ -64,6 +97,35 @@ describe("deleting a season — a hard delete, in both languages", () => {
     );
     expect(en.showEdit.deleteSeasonConfirm(1, { episodes: 4, branches: 0 })).toContain(
       "together with 4 episodes.",
+    );
+  });
+
+  it("lists only the non-zero parts: a season of branches only", () => {
+    expect(en.showEdit.deleteSeasonConfirm(2, { episodes: 0, branches: 2 })).toContain(
+      "Season 2 will be deleted for good, together with 2 branches.",
+    );
+    expect(ru.showEdit.deleteSeasonConfirm(2, { episodes: 0, branches: 1 })).toContain(
+      "Сезон 2 будет удалён безвозвратно вместе с 1 веткой.",
+    );
+  });
+
+  it("warns about branches in other seasons that hang off this one", () => {
+    const one = en.showEdit.deleteSeasonConfirm(1, { episodes: 3, branches: 0, orphanedBranches: 1 });
+    expect(one).toContain(
+      "1 branch stored in other seasons comes off this season's episodes: it becomes an ordinary episode listed on the site.",
+    );
+    expect(
+      en.showEdit.deleteSeasonConfirm(1, { episodes: 3, branches: 0, orphanedBranches: 3 }),
+    ).toContain("3 branches stored in other seasons come off this season's episodes: they become ordinary episodes");
+    expect(
+      ru.showEdit.deleteSeasonConfirm(1, { episodes: 3, branches: 0, orphanedBranches: 1 }),
+    ).toContain(
+      "От эпизодов этого сезона отходит 1 ветка из других сезонов: она станет обычным эпизодом и появится в списке эпизодов на сайте.",
+    );
+    // The warning sits before the last word, which stays "cannot be undone".
+    expect(one.split("\n\n").at(-1)).toBe("This cannot be undone.");
+    expect(en.showEdit.deleteSeasonConfirm(1, { episodes: 3, branches: 0 })).not.toContain(
+      "other seasons",
     );
   });
 

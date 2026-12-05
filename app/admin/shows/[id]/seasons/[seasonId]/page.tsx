@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import { episodes, seasons, shows } from "@/db/schema";
 import { EpisodeAccessSelect } from "@/components/admin/access-select";
@@ -22,7 +22,7 @@ import { EpisodeStatusBadge } from "@/components/admin/ui-server";
 import { Input } from "@/components/ui/input";
 import { ADMIN_NUMBER_MAX, nextEpisodeNumber } from "@/lib/admin-episodes";
 import { formatClock } from "@/lib/admin-format";
-import { countEpisodes } from "@/lib/admin-shows";
+import { branchesLeftBehind, countEpisodes } from "@/lib/admin-shows";
 import { BRANCH_NUMBER_FLOOR } from "@/lib/branching";
 import { getAdminDict } from "@/lib/i18n/admin-server";
 import { isUuid } from "@/lib/is-uuid";
@@ -82,6 +82,23 @@ export default async function SeasonPage({
     .from(episodes)
     .where(eq(episodes.seasonId, season.id))
     .orderBy(asc(episodes.number));
+
+  // Branches of this season's episodes, wherever they are stored (a fork's
+  // branch may sit in another season): deleting a parent leaves each one
+  // behind as an ordinary listed episode (SET NULL), and its delete dialog
+  // says how many.
+  const branchRows =
+    seasonEpisodes.length === 0
+      ? []
+      : await db
+          .select({ id: episodes.id, branchOfEpisodeId: episodes.branchOfEpisodeId })
+          .from(episodes)
+          .where(
+            inArray(
+              episodes.branchOfEpisodeId,
+              seasonEpisodes.map((e) => e.id),
+            ),
+          );
 
   const seasonHref = `/admin/shows/${show.id}/seasons/${season.id}`;
   // Branch badge (#143): "branch of E3" when the parent sits in this season,
@@ -255,6 +272,7 @@ export default async function SeasonPage({
                           message={t.season.deleteEpisodeConfirm(
                             episode.number,
                             episode.title,
+                            branchesLeftBehind([episode], branchRows),
                           )}
                         >
                           {t.season.delete}

@@ -113,6 +113,30 @@ describe("deleting — the English dialogs say what the Russian ones say", () =>
       expect(text).toContain("Test Episode");
       expect(text).toContain("Mux");
     }
+    // A fork parent's branches outlive it as ordinary listed episodes.
+    for (const text of [
+      en.season.deleteEpisodeConfirm(3, "Test Episode", 2),
+      en.episode.deleteConfirm(3, "Test Episode", 2),
+      en.episode.deleteDescription(2),
+    ]) {
+      expect(text).toContain(
+        "This episode has 2 branches: the fork disappears and the branches become ordinary episodes listed on the site.",
+      );
+      expect(text).toContain("This cannot be undone.");
+    }
+    expect(en.episode.deleteConfirm(3, "Test Episode", 1)).toContain(
+      "This episode has 1 branch: the fork disappears and the branch becomes an ordinary episode listed on the site.",
+    );
+    expect(ru.episode.deleteDescription(5)).toContain(
+      "У эпизода 5 веток: развилка исчезнет, а ветки станут обычными эпизодами",
+    );
+    for (const text of [
+      en.episode.deleteConfirm(3, "Test Episode"),
+      en.episode.deleteDescription(),
+      ru.season.deleteEpisodeConfirm(3, "Test Episode", 0),
+    ]) {
+      expect(text).not.toMatch(/branch|ветк/u);
+    }
     expect(en.season.deleteEpisodeTitle(3)).toBe("Delete episode 3?");
     expect(en.episode.deleteTitle(3)).toBe("Delete episode 3?");
   });
@@ -123,7 +147,7 @@ describe("deleting — the English dialogs say what the Russian ones say", () =>
       en.ideaDetail.deleteConfirm("Test Title"),
     ]) {
       expect(text).toBe(
-        "Delete the idea “Test Title”? The story text and the author’s name and address will be erased. This cannot be undone.",
+        "Delete the idea “Test Title”? The story text and the author’s name and email will be erased. This cannot be undone.",
       );
     }
     expect(en.careerDetail.deleteConfirm("Test Candidate", "AI Creator")).toBe(

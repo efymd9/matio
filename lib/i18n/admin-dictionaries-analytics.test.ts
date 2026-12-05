@@ -69,8 +69,15 @@ describe("analyticsSpec copy", () => {
     expect(ru.analyticsSpec.pulseNetWeek(5, 1, 2)).toBe(
       "за последние 2 дня периода: +5 новых · −1 потерянный",
     );
+    // A one-day range: no "last 1 days" / «последние 1 день».
     expect(en.analyticsSpec.pulseNetWeek(1, 2, 1)).toBe(
-      "last 1 day of the range: +1 new · −2 lost",
+      "the last day of the range: +1 new · −2 lost",
+    );
+    expect(ru.analyticsSpec.pulseNetWeek(1, 0, 1)).toBe(
+      "за последний день периода: +1 новый · −0 потерянных",
+    );
+    expect(en.analyticsSpec.pulseNetWeek(3, 1, 7)).toBe(
+      "last 7 days of the range: +3 new · −1 lost",
     );
     expect(ru.analyticsSpec.pulseWau(14)).toBe("Активные за 14 дней");
     expect(ru.analyticsSpec.kpiNorthStarSub(1, 1)).toBe("1 из 1 нового аккаунта");
@@ -110,7 +117,8 @@ describe("charts and sessions copy", () => {
     expect(ru.charts.noPrevious).not.toBe(ru.charts.newDelta);
     expect(ru.charts.deltaPoints("5")).toBe("5 п.п.");
     expect(en.charts.deltaPoints("5")).toBe("5 pp");
-    expect(ru.analyticsSessions.signedIn).toBe("Вошёл в аккаунт");
+    // A noun-like label opposite «Аноним», and no gender assumed.
+    expect(ru.analyticsSessions.signedIn).toBe("С аккаунтом");
     expect(en.analyticsSessions.signedInTitle("user_1")).toContain("user_1");
     expect(ru.timeSeriesChart.chartAria("Сессии", "a", "b", "3", "2")).toBe(
       "Сессии с a по b: всего 3, пик 2",

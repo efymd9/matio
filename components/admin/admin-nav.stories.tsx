@@ -70,7 +70,7 @@ export const NoSection: Story = {
 };
 
 // A phone: the six links do not fit, the strip scrolls sideways — and on
-// the last section it opens already scrolled, so «Отклики» is visible.
+// the last section it opens already scrolled, so «Заявки» is visible.
 export const PhoneOnLastSection: Story = {
   args: { active: "careers" },
   globals: { viewport: { value: "mobile", isRotated: false } },

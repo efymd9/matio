@@ -32,8 +32,29 @@ function ruPlural(
   return many;
 }
 
+// What deleting a fork PARENT does to its branches (#512):
+// episodes.branch_of_episode_id is ON DELETE SET NULL, so each branch
+// survives as an ordinary episode — and every public list shows the
+// episodes whose branch_of_episode_id is null. A delete dialog has to say so.
+function ruBranchesNote(b: number): string {
+  return `У эпизода ${b} ${ruPlural(b, ["ветка", "ветки", "веток"])}: развилка исчезнет, а ${
+    b === 1
+      ? "ветка станет обычным эпизодом и появится"
+      : "ветки станут обычными эпизодами и появятся"
+  } в списке эпизодов на сайте.`;
+}
+
+function enBranchesNote(b: number): string {
+  return `This episode has ${b} ${b === 1 ? "branch" : "branches"}: the fork disappears and ${
+    b === 1 ? "the branch becomes an ordinary episode" : "the branches become ordinary episodes"
+  } listed on the site.`;
+}
+
 export const ru = {
   language: {
+    // The panel's BCP 47 tag, for `lang` on subtrees a portal renders
+    // outside the admin shell (dialogs, select popups) — <html> says "en".
+    lang: "ru" as AdminLocale,
     ru: "Русский",
     en: "English",
     switchAria: "Переключить язык админ-панели",
@@ -46,7 +67,7 @@ export const ru = {
     analytics: "Аналитика",
     trackedLinks: "Ссылки",
     ideas: "Идеи",
-    careers: "Отклики",
+    careers: "Заявки",
     backToApp: "На сайт",
     sectionsAria: "Разделы админ-панели",
   },
@@ -67,8 +88,8 @@ export const ru = {
     links: "Ссылки",
     ideas: "Идеи",
     idea: "Идея",
-    careers: "Отклики",
-    application: "Отклик",
+    careers: "Заявки",
+    application: "Заявка",
   },
   notFound: {
     title: "Такой страницы нет",
@@ -170,9 +191,14 @@ export const ru = {
           (p.published
             ? " Он сейчас опубликован — его страница перестанет открываться."
             : "") +
-          (p.onBanner ? " Главный баннер освободится." : ""),
+          (p.onBanner
+            ? " Главный баннер автоматически займёт другой опубликованный сериал, если такой есть. Чтобы выбрать, какой именно, поставьте нужный сериал на баннер на его странице."
+            : ""),
         p.seasons > 0
-          ? `${p.seasons} ${ruPlural(p.seasons, ["сезон", "сезона", "сезонов"])} и ${p.episodes} ${ruPlural(p.episodes, ["эпизод", "эпизода", "эпизодов"])} останутся в базе вместе с прогрессом зрителей, но открыть их будет нельзя.`
+          ? `${p.seasons} ${ruPlural(p.seasons, ["сезон", "сезона", "сезонов"])}` +
+            (p.episodes > 0
+              ? ` и ${p.episodes} ${ruPlural(p.episodes, ["эпизод", "эпизода", "эпизодов"])} останутся в базе вместе с прогрессом зрителей, но открыть их будет нельзя.`
+              : ` ${p.seasons === 1 ? "останется" : "останутся"} в базе, но открыть их будет нельзя.`)
           : null,
         `Вернуть сериал можно только через базу данных. Адрес страницы /shows/${p.slug} останется занят: новый сериал с этим адресом создать не получится.`,
       ]
@@ -478,10 +504,10 @@ export const ru = {
     homeHeroKicker: "Главная страница",
     featuredShowTitle: "Главный баннер",
     heroCurrentDescription:
-      "Этот сериал сейчас на главном баннере главной страницы. Там может быть только один сериал.",
+      "Этот сериал сейчас стоит на баннере главной страницы. Там может быть только один сериал.",
     removeFromHero: "Снять с баннера",
     heroPromoteDescription:
-      "Поставить этот сериал на главный баннер главной страницы. Сериал, который стоит там сейчас, будет снят.",
+      "Поставить этот сериал на баннер главной страницы. Сериал, который стоит там сейчас, будет снят.",
     heroPublishFirstDescription:
       "Сначала опубликуйте сериал — на главный баннер попадают только опубликованные.",
     featureOnHome: "Поставить на баннер",
@@ -492,18 +518,31 @@ export const ru = {
     seasonLabel: (n: number) => `Сезон ${n}`,
     // Удаление сезона — НАСТОЯЩЕЕ: каскад уносит эпизоды, а с ними
     // watch_progress и watch_segments зрителей. Видео в Mux остаются.
-    deleteSeasonConfirm: (n: number, p: { episodes: number; branches: number }) =>
+    // orphanedBranches: branches stored in OTHER seasons whose parent is in
+    // this one — they outlive the delete as ordinary listed episodes.
+    deleteSeasonConfirm: (
+      n: number,
+      p: { episodes: number; branches: number; orphanedBranches?: number },
+    ) =>
       p.episodes + p.branches === 0
         ? `Сезон ${n} пуст — в нём нет эпизодов. Он будет удалён безвозвратно.`
         : [
-            `Сезон ${n} будет удалён безвозвратно вместе с ${p.episodes} ${ruPlural(p.episodes, ["эпизодом", "эпизодами", "эпизодами"])}` +
-              (p.branches > 0
-                ? ` и ${p.branches} ${ruPlural(p.branches, ["веткой", "ветками", "ветками"])}`
-                : "") +
-              ".",
+            `Сезон ${n} будет удалён безвозвратно вместе с ${[
+              p.episodes > 0 &&
+                `${p.episodes} ${ruPlural(p.episodes, ["эпизодом", "эпизодами", "эпизодами"])}`,
+              p.branches > 0 &&
+                `${p.branches} ${ruPlural(p.branches, ["веткой", "ветками", "ветками"])}`,
+            ]
+              .filter(Boolean)
+              .join(" и ")}.`,
             "С эпизодами сотрутся прогресс просмотра зрителей и статистика просмотров по ним, а развилки, которые ведут в эти эпизоды, исчезнут. Сами видео в Mux останутся.",
+            (p.orphanedBranches ?? 0) > 0
+              ? `От эпизодов этого сезона ${ruPlural(p.orphanedBranches!, ["отходит", "отходят", "отходят"])} ${p.orphanedBranches} ${ruPlural(p.orphanedBranches!, ["ветка", "ветки", "веток"])} из других сезонов: ${p.orphanedBranches === 1 ? "она станет обычным эпизодом и появится" : "они станут обычными эпизодами и появятся"} в списке эпизодов на сайте.`
+              : null,
             "Отменить удаление нельзя.",
-          ].join("\n\n"),
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
     seasonNumberPlaceholder: "№",
     seasonNumberAria: "Номер сезона",
     seasonTitlePlaceholder: "Название (необязательно)",
@@ -565,8 +604,8 @@ export const ru = {
     panelKickerContent: "Контент",
     panelTitleEpisodes: "Эпизоды",
     edit: "Изменить",
-    deleteEpisodeConfirm: (number: number, title: string) =>
-      `Удалить эпизод ${number} «${title}»?\n\nВместе с ним удалятся прогресс просмотра зрителей и статистика досмотра этого эпизода. Видеофайл в Mux останется. Отменить удаление нельзя.`,
+    deleteEpisodeConfirm: (number: number, title: string, branches = 0) =>
+      `Удалить эпизод ${number} «${title}»?\n\nВместе с ним удалятся прогресс просмотра зрителей и статистика досмотра этого эпизода.${branches > 0 ? ` ${ruBranchesNote(branches)}` : ""} Видеофайл в Mux останется. Отменить удаление нельзя.`,
     delete: "Удалить",
     addAnEpisode: "Новый эпизод",
     fieldNumber: "Номер",
@@ -629,10 +668,10 @@ export const ru = {
       "Пока воспроизведение в этом промежутке, плеер показывает кнопку «Пропустить заставку», а по нажатию перематывает к точке «Конец».",
     savingPending: "Сохранение…",
     saveChanges: "Сохранить изменения",
-    deleteDescription:
-      "Удалится эпизод вместе с прогрессом просмотра зрителей и статистикой досмотра. Видеофайл в Mux останется. Отменить удаление нельзя.",
-    deleteConfirm: (n: number, title: string) =>
-      `Удалить эпизод ${n} «${title}»?\n\nВместе с ним удалятся прогресс просмотра зрителей и статистика досмотра этого эпизода. Видеофайл в Mux останется. Отменить удаление нельзя.`,
+    deleteDescription: (branches = 0) =>
+      `Удалится эпизод вместе с прогрессом просмотра зрителей и статистикой досмотра.${branches > 0 ? ` ${ruBranchesNote(branches)}` : ""} Видеофайл в Mux останется. Отменить удаление нельзя.`,
+    deleteConfirm: (n: number, title: string, branches = 0) =>
+      `Удалить эпизод ${n} «${title}»?\n\nВместе с ним удалятся прогресс просмотра зрителей и статистика досмотра этого эпизода.${branches > 0 ? ` ${ruBranchesNote(branches)}` : ""} Видеофайл в Mux останется. Отменить удаление нельзя.`,
     deleteThisEpisode: "Удалить этот эпизод",
     // Страница эпизода после переделки (#512).
     deleteTitle: (n: number) => `Удалить эпизод ${n}?`,
@@ -743,7 +782,7 @@ export const ru = {
     pulseHint: (w: number) =>
       `линия — зрители с аккаунтом, смотревшие хоть что-то за последние ${w} ${ruPlural(w, ["день", "дня", "дней"])}; столбцы — новые и вернувшиеся за день, вниз — потерянные (7 дней без просмотра)`,
     pulseNetWeek: (added: number, lost: number, days: number) =>
-      `за последние ${days} ${ruPlural(days, ["день", "дня", "дней"])} периода: +${added} ${ruPlural(added, ["новый", "новых", "новых"])} · −${lost} ${ruPlural(lost, ["потерянный", "потерянных", "потерянных"])}`,
+      `${days === 1 ? "за последний день периода" : `за последние ${days} ${ruPlural(days, ["день", "дня", "дней"])} периода`}: +${added} ${ruPlural(added, ["новый", "новых", "новых"])} · −${lost} ${ruPlural(lost, ["потерянный", "потерянных", "потерянных"])}`,
     pulseWau: (w: number) =>
       `Активные за ${w} ${ruPlural(w, ["день", "дня", "дней"])}`,
     pulseNew: "Новые",
@@ -921,7 +960,7 @@ export const ru = {
       welcome_fallback_shown: "показан резервный вход",
     },
     // #512: «вошёл» читается из Clerk-id событий сессии (после #466 почты нет).
-    signedIn: "Вошёл в аккаунт",
+    signedIn: "С аккаунтом",
     signedInTitle: (id: string) => `Аккаунт ${id}`,
   },
   analyticsFilters: {
@@ -1283,9 +1322,9 @@ export const ru = {
     targetUnpublishedWarning:
       "Сериал ещё не опубликован: пока его не опубликуют, ссылка не откроется. Создать её заранее можно.",
     healthUnpublished: "не опубликован",
-    healthMissing: "сериала нет",
+    healthMissing: "адрес не найден",
     healthHint:
-      "Пометка у адреса — ссылка ведёт на сериал, который сейчас не открывается: он не опубликован или удалён.",
+      "Пометка у адреса — ссылка сейчас не откроется. «Не опубликован» — сериал есть, но не опубликован; «адрес не найден» — сериала с таким адресом больше нет: адрес сериала изменили или сериал удалили.",
     archivePending: "Убираем…",
   },
   reminders: {
@@ -1347,7 +1386,7 @@ export const ru = {
     no: "нет",
     delete: "Удалить",
     deleteConfirm: (title: string) =>
-      `Удалить идею «${title}»? Будут стёрты текст истории, имя и адрес автора. Это действие необратимо.`,
+      `Удалить идею «${title}»? Будут стёрты текст истории, имя и email автора. Это действие необратимо.`,
     retentionNote:
       "Каждая идея удаляется автоматически через 24 месяца после отправки. «Источник · кампания» — первое касание; пусто, если у автора не было маркетингового согласия.",
     colPitch: "Идея",
@@ -1391,7 +1430,7 @@ export const ru = {
     deleteDescription:
       "Удаление стирает идею целиком. Для спама и по просьбе автора (письмо на maksym@matio.tv) — тогда запишите id в реестр заявок. Это действие необратимо.",
     deleteConfirm: (title: string) =>
-      `Удалить идею «${title}»? Будут стёрты текст истории, имя и адрес автора. Это действие необратимо.`,
+      `Удалить идею «${title}»? Будут стёрты текст истории, имя и email автора. Это действие необратимо.`,
     deleteThisIdea: "Удалить идею",
     deleteFailed: "Не удалось удалить идею. Попробуйте ещё раз.",
     pagerLabel: "Соседние идеи",
@@ -1461,6 +1500,7 @@ export type AdminDict = typeof ru;
 
 export const en: AdminDict = {
   language: {
+    lang: "en",
     ru: "Русский",
     en: "English",
     switchAria: "Switch admin language",
@@ -1593,9 +1633,14 @@ export const en: AdminDict = {
           (p.published
             ? " It is published right now — its page will stop opening."
             : "") +
-          (p.onBanner ? " The home banner will be left empty." : ""),
+          (p.onBanner
+            ? " Another published show, if there is one, will take the home banner automatically. To choose which, feature it on its page."
+            : ""),
         p.seasons > 0
-          ? `${p.seasons} ${p.seasons === 1 ? "season" : "seasons"} and ${p.episodes} ${p.episodes === 1 ? "episode" : "episodes"} stay in the database with viewers' progress, but nothing will be able to open them.`
+          ? `${p.seasons} ${p.seasons === 1 ? "season" : "seasons"}` +
+            (p.episodes > 0
+              ? ` and ${p.episodes} ${p.episodes === 1 ? "episode" : "episodes"} stay in the database with viewers' progress, but nothing will be able to open them.`
+              : ` ${p.seasons === 1 ? "stays" : "stay"} in the database, but nothing will be able to open ${p.seasons === 1 ? "it" : "them"}.`)
           : null,
         `The show can only be brought back through the database. The page address /shows/${p.slug} stays taken: a new show cannot be created with it.`,
       ]
@@ -1894,18 +1939,27 @@ export const en: AdminDict = {
     // Deleting a season is a REAL delete: the cascade takes the episodes and,
     // with them, viewers' watch_progress and watch_segments. Mux keeps the
     // videos.
-    deleteSeasonConfirm: (n: number, p: { episodes: number; branches: number }) =>
+    deleteSeasonConfirm: (
+      n: number,
+      p: { episodes: number; branches: number; orphanedBranches?: number },
+    ) =>
       p.episodes + p.branches === 0
         ? `Season ${n} is empty — it has no episodes. It will be deleted for good.`
         : [
-            `Season ${n} will be deleted for good, together with ${p.episodes} ${p.episodes === 1 ? "episode" : "episodes"}` +
-              (p.branches > 0
-                ? ` and ${p.branches} ${p.branches === 1 ? "branch" : "branches"}`
-                : "") +
-              ".",
+            `Season ${n} will be deleted for good, together with ${[
+              p.episodes > 0 && `${p.episodes} ${p.episodes === 1 ? "episode" : "episodes"}`,
+              p.branches > 0 && `${p.branches} ${p.branches === 1 ? "branch" : "branches"}`,
+            ]
+              .filter(Boolean)
+              .join(" and ")}.`,
             "Viewers' watch progress and the viewing statistics for those episodes are erased with them, and the forks leading into those episodes disappear. The videos themselves stay in Mux.",
+            (p.orphanedBranches ?? 0) > 0
+              ? `${p.orphanedBranches} ${p.orphanedBranches === 1 ? "branch" : "branches"} stored in other seasons ${p.orphanedBranches === 1 ? "comes" : "come"} off this season's episodes: ${p.orphanedBranches === 1 ? "it becomes an ordinary episode" : "they become ordinary episodes"} listed on the site.`
+              : null,
             "This cannot be undone.",
-          ].join("\n\n"),
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
     seasonNumberPlaceholder: "No.",
     seasonNumberAria: "Season number",
     seasonTitlePlaceholder: "Title (optional)",
@@ -1966,8 +2020,8 @@ export const en: AdminDict = {
     panelKickerContent: "Content",
     panelTitleEpisodes: "Episodes",
     edit: "Edit",
-    deleteEpisodeConfirm: (number: number, title: string) =>
-      `Delete episode ${number} "${title}"?\n\nViewers' watch progress and the watch statistics of this episode go with it. The video file stays in Mux. This cannot be undone.`,
+    deleteEpisodeConfirm: (number: number, title: string, branches = 0) =>
+      `Delete episode ${number} "${title}"?\n\nViewers' watch progress and the watch statistics of this episode go with it.${branches > 0 ? ` ${enBranchesNote(branches)}` : ""} The video file stays in Mux. This cannot be undone.`,
     delete: "Delete",
     addAnEpisode: "New episode",
     fieldNumber: "Number",
@@ -2029,10 +2083,10 @@ export const en: AdminDict = {
       "The player shows a “Skip intro” pill while playback is in this window and seeks to End on click.",
     savingPending: "Saving…",
     saveChanges: "Save changes",
-    deleteDescription:
-      "The episode is deleted together with viewers' watch progress and its watch statistics. The video file stays in Mux. This cannot be undone.",
-    deleteConfirm: (n: number, title: string) =>
-      `Delete episode ${n} "${title}"?\n\nViewers' watch progress and the watch statistics of this episode go with it. The video file stays in Mux. This cannot be undone.`,
+    deleteDescription: (branches = 0) =>
+      `The episode is deleted together with viewers' watch progress and its watch statistics.${branches > 0 ? ` ${enBranchesNote(branches)}` : ""} The video file stays in Mux. This cannot be undone.`,
+    deleteConfirm: (n: number, title: string, branches = 0) =>
+      `Delete episode ${n} "${title}"?\n\nViewers' watch progress and the watch statistics of this episode go with it.${branches > 0 ? ` ${enBranchesNote(branches)}` : ""} The video file stays in Mux. This cannot be undone.`,
     deleteThisEpisode: "Delete this episode",
     deleteTitle: (n: number) => `Delete episode ${n}?`,
     introIncomplete: "Fill in both fields — or leave both empty.",
@@ -2132,7 +2186,7 @@ export const en: AdminDict = {
     pulseHint: (w: number) =>
       `line — signed-in viewers who watched anything in the last ${w} days; bars — new and returning that day, below — lost (7 days without watching)`,
     pulseNetWeek: (added: number, lost: number, days: number) =>
-      `last ${days} ${days === 1 ? "day" : "days"} of the range: +${added} new · −${lost} lost`,
+      `${days === 1 ? "the last day of the range" : `last ${days} days of the range`}: +${added} new · −${lost} lost`,
     pulseWau: (w: number) => `Active over ${w} days`,
     pulseNew: "New",
     pulseReturning: "Returning",
@@ -2169,7 +2223,7 @@ export const en: AdminDict = {
     matrixCellTitle: (visits: number, regs: number) =>
       `visitors: ${visits}, registrations: ${regs}`,
     matrixCellHint:
-      "Per cell: registrations of visitors · deep watch of the first episode (≥80%). The highlight follows deep watch, from 5 registrations only.",
+      "Per cell: share of visitors who registered · deep watch of the first episode (≥80%). The highlight follows deep watch, from 5 registrations only.",
     sectionContent: "Episodes and retention",
     contentHint:
       "starts and completions — signed-in viewers who first started the episode in the period",
@@ -2217,7 +2271,7 @@ export const en: AdminDict = {
       `Fewer than ${min} people show as a fraction ("how many of how many") instead of a percentage: on a sample that small a percentage means nothing.`,
     smallSampleTitle: (part: number, whole: number) =>
       `${part} of ${whole} — too few for a percentage`,
-    thConversionHint: "Registrations of visitors from this country in the period",
+    thConversionHint: "Share of this country's visitors in the period who registered",
     thCompletionHint:
       "Share of the episodes started in the period that were finished",
     thReleaseRetHint:
@@ -2643,9 +2697,9 @@ export const en: AdminDict = {
     targetUnpublishedWarning:
       "This show isn’t published yet: the link won’t open until it is. You can still create it ahead of time.",
     healthUnpublished: "not published",
-    healthMissing: "no such show",
+    healthMissing: "address not found",
     healthHint:
-      "A mark next to the target means the link points to a show that doesn’t open right now: it’s unpublished or deleted.",
+      "A mark next to the target means the link won’t open right now. “Not published” — the show exists but isn’t published; “address not found” — no show has this address any more: the show’s address was changed or the show was deleted.",
     archivePending: "Archiving…",
   },
   reminders: {
@@ -2704,7 +2758,7 @@ export const en: AdminDict = {
     no: "no",
     delete: "Delete",
     deleteConfirm: (title: string) =>
-      `Delete the idea “${title}”? The story text and the author’s name and address will be erased. This cannot be undone.`,
+      `Delete the idea “${title}”? The story text and the author’s name and email will be erased. This cannot be undone.`,
     retentionNote:
       "Every idea is deleted automatically 24 months after it was sent. “Source · campaign” is first-touch; empty when the fan had no marketing consent.",
     colPitch: "Idea",
@@ -2746,7 +2800,7 @@ export const en: AdminDict = {
     deleteDescription:
       "Deleting erases the idea completely. For spam, and for a fan's request (an email to maksym@matio.tv) — then record the id in the requests log. This cannot be undone.",
     deleteConfirm: (title: string) =>
-      `Delete the idea “${title}”? The story text and the author’s name and address will be erased. This cannot be undone.`,
+      `Delete the idea “${title}”? The story text and the author’s name and email will be erased. This cannot be undone.`,
     deleteThisIdea: "Delete idea",
     deleteFailed: "Couldn’t delete the idea. Try again.",
     pagerLabel: "Neighbouring ideas",

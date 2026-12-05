@@ -38,7 +38,10 @@ function accessItems(t: AdminDict): Record<EpisodeAccess, string> {
 // write that took, and on a failure — a typed `ok: false`, or a thrown
 // action, which production would otherwise turn into the masked error page —
 // the select goes BACK to the tier that is really stored and says it was
-// not saved. Disabled while a write is in flight, so two picks cannot race.
+// not saved. A pick while a write is in flight is ignored, so two picks
+// cannot race — the trigger is NOT disabled for it: a native button that
+// turns disabled under focus drops focus to <body>, and a keyboard admin
+// would start the next Tab from the top of the page on every row.
 export function EpisodeAccessSelect({
   value,
   onChange,
@@ -61,6 +64,9 @@ export function EpisodeAccessSelect({
   }
   const [outcome, setOutcome] = useState<"idle" | "saved" | "failed">("idle");
   const [pending, startTransition] = useTransition();
+  // Set synchronously on a pick, so a second pick in the same tick — before
+  // `pending` has re-rendered — is ignored too.
+  const writing = useRef(false);
   const t = useAdminT();
   const items = accessItems(t);
   return (
@@ -69,6 +75,8 @@ export function EpisodeAccessSelect({
         items={items}
         value={current}
         onValueChange={(v) => {
+          if (writing.current) return;
+          writing.current = true;
           const next = v as EpisodeAccess;
           const previous = current;
           setCurrent(next);
@@ -80,6 +88,7 @@ export function EpisodeAccessSelect({
             } catch {
               saved = false;
             }
+            writing.current = false;
             if (saved) {
               setOutcome("saved");
             } else {
@@ -88,12 +97,18 @@ export function EpisodeAccessSelect({
             }
           });
         }}
-        disabled={pending}
       >
-        <SelectTrigger className="h-9 w-40 text-xs" aria-label={label}>
+        <SelectTrigger
+          className="h-9 w-40 text-xs"
+          aria-label={label}
+          aria-busy={pending}
+        >
           <SelectValue />
         </SelectTrigger>
-        <SelectContent>
+        {/* The popup is portaled out of the admin shell: it needs the
+            panel's lang (else Russian is voiced as English) and dark scheme
+            again. */}
+        <SelectContent lang={t.language.lang} className="scheme-dark">
           {ACCESS_ORDER.map((a) => (
             <SelectItem key={a} value={a}>
               {items[a]}
@@ -150,7 +165,10 @@ export function AccessFormSelect({
         <SelectTrigger id={id} className="w-56">
           <SelectValue />
         </SelectTrigger>
-        <SelectContent>
+        {/* The popup is portaled out of the admin shell: it needs the
+            panel's lang (else Russian is voiced as English) and dark scheme
+            again. */}
+        <SelectContent lang={t.language.lang} className="scheme-dark">
           {ACCESS_ORDER.map((a) => (
             <SelectItem key={a} value={a}>
               {items[a]}

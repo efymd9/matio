@@ -3,7 +3,8 @@
 //
 // The public show page and player open only a PUBLISHED show that is not
 // deleted (lib/show-query.ts, app/watch/[showSlug]). A link made to a draft,
-// or to a show that was unpublished or deleted later, does not open — and
+// or to a show that was unpublished, deleted or given a new slug later
+// ("missing" cannot tell those last two apart), does not open — and
 // the table used to show it exactly like a working one. Only show paths are
 // checked; any other path (/, /ideas, …) is taken as it is.
 //

@@ -50,9 +50,9 @@ vi.mock("@/components/ui/select", () => ({
 
 import { ru } from "@/lib/i18n/admin-dictionaries";
 import type { AdminFormState } from "@/app/admin/actions";
+import { SHOW_FORM_SECTIONS } from "./show-form-sections";
 import {
   EMPTY_SHOW_FORM,
-  SHOW_FORM_SECTIONS,
   ShowForm,
   renamesPublishedShow,
   type ShowFormValues,

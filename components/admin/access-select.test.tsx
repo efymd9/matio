@@ -116,6 +116,36 @@ describe("EpisodeAccessSelect — the instant select in a season row", () => {
     expect(screen.getByRole("alert").textContent).not.toContain("Minified");
   });
 
+  it("keeps the trigger focusable while a write runs, and ignores a second pick", async () => {
+    // A native button that turns disabled under focus drops focus to <body>:
+    // a keyboard admin would restart Tab from the top on every row.
+    let release!: (r: { ok: boolean }) => void;
+    const onChange = vi.fn(
+      () =>
+        new Promise<{ ok: boolean }>((resolve) => {
+          release = resolve;
+        }),
+    );
+    inLocale("ru", <EpisodeAccessSelect value="subscriber" onChange={onChange} label={LABEL} />);
+
+    await pick(ta.free);
+    const trigger = screen.getByRole("combobox");
+    expect(trigger).not.toBeDisabled();
+    expect(trigger).toHaveAttribute("aria-busy", "true");
+
+    await pick(ta.member);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith("free");
+    expect(screen.getByRole("combobox")).toHaveTextContent(ta.free);
+
+    await act(async () => {
+      release({ ok: true });
+    });
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(ta.saved));
+    expect(screen.getByRole("combobox")).toHaveAttribute("aria-busy", "false");
+    expect(screen.getByRole("combobox")).toHaveTextContent(ta.free);
+  });
+
   it("clears the previous outcome when the admin picks again", async () => {
     const onChange = vi
       .fn<(access: string) => Promise<{ ok: boolean }>>()

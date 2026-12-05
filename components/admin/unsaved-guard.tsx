@@ -34,8 +34,9 @@ export function UnsavedGuard({
     >
       <AlertDialog.Portal>
         <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs" />
-        {/* scheme-dark again: the portal renders outside the admin shell. */}
-        <AlertDialog.Popup className="scheme-dark fixed left-1/2 top-1/2 z-50 max-h-[85dvh] w-[min(92vw,460px)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-white/10 bg-espresso-2 p-6 shadow-dialog outline-none">
+        {/* scheme-dark and lang again: the portal renders outside the admin
+            shell (<html> says "en"). */}
+        <AlertDialog.Popup lang={t.language.lang} className="scheme-dark fixed left-1/2 top-1/2 z-50 max-h-[85dvh] w-[min(92vw,460px)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-white/10 bg-espresso-2 p-6 shadow-dialog outline-none">
           <AlertDialog.Title className="text-base font-bold tracking-tight text-cream">
             {t.leaveGuard.title}
           </AlertDialog.Title>

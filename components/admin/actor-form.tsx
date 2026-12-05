@@ -193,16 +193,27 @@ export function ActorForm({
         />
       </Panel>
 
-      <FormErrorBanner state={state} />
-
-      <SaveBar
-        dirty={dirty}
-        status={saveBarStatus(state)}
-        pending={pending}
-        submitLabel={mode === "create" ? t.actorForm.createActor : t.actorForm.saveChanges}
-        icon={mode === "create" ? "plus" : "check"}
-        cancelHref={cancelHref}
-      />
+      {/* The error and the bar pinned together, as in the show form: the
+          bar says «fix the error above», so the error must BE right above
+          it, not in the page flow under the photo panel, off-screen for an
+          admin who saved from the top. The wrapper is the sticky box
+          (SaveBar's own `sticky` is inert inside a parent of its height);
+          the opaque backing keeps the message legible over the fields. */}
+      <div className="sticky bottom-[max(1rem,env(safe-area-inset-bottom))] z-20 space-y-2">
+        {state.status === "error" ? (
+          <div className="rounded-lg bg-espresso-2/95 shadow-dialog backdrop-blur-xl">
+            <FormErrorBanner state={state} />
+          </div>
+        ) : null}
+        <SaveBar
+          dirty={dirty}
+          status={saveBarStatus(state)}
+          pending={pending}
+          submitLabel={mode === "create" ? t.actorForm.createActor : t.actorForm.saveChanges}
+          icon={mode === "create" ? "plus" : "check"}
+          cancelHref={cancelHref}
+        />
+      </div>
     </form>
   );
 }

@@ -133,6 +133,8 @@ describe("UnsavedGuard", () => {
 
     const dialog = question()!;
     expect(dialog).toHaveTextContent(ru.leaveGuard.title);
+    // Portaled outside the shell's lang: it must say Russian itself.
+    expect(dialog.closest("[lang]")).toHaveAttribute("lang", "ru");
     expect(dialog).toHaveTextContent(ru.leaveGuard.message);
     // Never the browser's own box: its buttons cannot be translated.
     expect(confirm).not.toHaveBeenCalled();
@@ -216,6 +218,33 @@ describe("useUnsavedGuard", () => {
     expect(go).not.toHaveBeenCalled();
     // Still armed: nothing was agreed to.
     expect(unload().defaultPrevented).toBe(true);
+  });
+
+  it("with no navigate given (the show form), a confirmed leave is a document load of the held link", () => {
+    // jsdom cannot load another document, and window.location cannot be
+    // spied on, but it does carry out a same-document (#fragment) load. So
+    // the held link is another page while the click is held, and by the
+    // time the admin confirms the test has moved to that page's path: the
+    // only way location.hash can then change is window.location.assign.
+    const start = window.location.href;
+    const { result } = renderHook(() => useUnsavedGuard(true));
+    const target = new URL("/admin/shows/next#cast", start).href;
+    const link = document.body.appendChild(anchor(target));
+
+    try {
+      click(link);
+      expect(result.current.leaving).toBe(target);
+
+      window.history.pushState(null, "", "/admin/shows/next");
+      expect(window.location.hash).toBe("");
+      act(() => result.current.leave());
+
+      expect(result.current.leaving).toBeNull();
+      expect(window.location.href).toBe(target);
+    } finally {
+      link.remove();
+      window.history.pushState(null, "", start);
+    }
   });
 });
 

@@ -111,7 +111,15 @@ describe("ActorForm", () => {
 
     await act(async () => f.submit());
 
-    expect(screen.getByRole("alert")).toHaveTextContent(ru.formErrors.slugTaken);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(ru.formErrors.slugTaken);
+    // The bar says «fix the error above»: the error is pinned with it, in
+    // the same sticky block — not in the page flow under the photo panel.
+    const barLine = screen
+      .getAllByRole("status")
+      .find((el) => el.textContent?.includes(ru.saveBar.notSaved));
+    expect(barLine).toBeDefined();
+    expect(alert.closest(".sticky")!.contains(barLine!)).toBe(true);
     expect(saveBarText()).toContain(ru.saveBar.notSaved);
     expect(f.slug.value).toBe("taken-address");
   });

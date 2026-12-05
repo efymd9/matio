@@ -1,7 +1,7 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ru } from "@/lib/i18n/admin-dictionaries";
+import { en, ru } from "@/lib/i18n/admin-dictionaries";
 import { formatAdminDate, formatAdminNumber } from "@/lib/admin-format";
 
 // /admin/links (#512). The JSX tree is inspected, not rendered. Pinned: the
@@ -167,6 +167,12 @@ describe("/admin/links", () => {
       ["red", ru.links.healthMissing],
       ["red", ru.links.healthMissing],
     ]);
+    // "missing" only knows the address is gone: a renamed show lands here
+    // too, so the copy must not claim the show itself is gone.
+    expect(ru.links.healthMissing).toBe("адрес не найден");
+    expect(en.links.healthMissing).toBe("address not found");
+    expect(ru.links.healthHint).toContain("адрес сериала изменили");
+    expect(en.links.healthHint).toContain("address was changed");
   });
 
   it("copies the stored link and archives through the confirm dialog, worded as an archive", async () => {

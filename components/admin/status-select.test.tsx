@@ -143,3 +143,30 @@ describe("OrientationSelect", () => {
     );
   });
 });
+
+// The option lists are portaled into <body>, outside the shell's lang and
+// colour scheme (<html> says "en"): each popup carries both itself, so a
+// screen reader voices «Черновик» in Russian.
+describe("the portaled option lists", () => {
+  async function openList() {
+    await act(async () => {
+      fireEvent.click(screen.getByRole("combobox"));
+    });
+    return screen.findByRole("listbox");
+  }
+
+  it.each([
+    ["StatusSelect", <StatusSelect key="s" name="status" defaultValue="draft" />],
+    ["OrientationSelect", <OrientationSelect key="o" name="orientation" defaultValue="vertical" />],
+  ] as const)("%s carries the panel's lang and dark scheme", async (_name, ui) => {
+    inLocale("en", ui);
+    const list = await openList();
+    const popup = list.closest("[lang]");
+    expect(popup).toHaveAttribute("lang", "en");
+    expect(popup).toHaveClass("scheme-dark");
+    cleanup();
+
+    render(ui);
+    expect((await openList()).closest("[lang]")).toHaveAttribute("lang", "ru");
+  });
+});

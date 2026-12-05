@@ -13,6 +13,7 @@ import { FormErrorBanner } from "@/components/admin/form-error-banner";
 import { ImageUploadField } from "@/components/admin/image-upload-field";
 import { OrientationSelect } from "@/components/admin/orientation-select";
 import { SaveBar } from "@/components/admin/save-bar";
+import { SHOW_FORM_SECTIONS } from "@/components/admin/show-form-sections";
 import { StatusSelect } from "@/components/admin/status-select";
 import { Field, Panel } from "@/components/admin/ui";
 import { UnsavedGuard } from "@/components/admin/unsaved-guard";
@@ -46,14 +47,6 @@ export const EMPTY_SHOW_FORM: ShowFormValues = {
   justReleased: false,
   popularNow: false,
 };
-
-/** Anchor ids of the form's panels — the show page's section nav links to
- *  them, so they are exported instead of typed twice. */
-export const SHOW_FORM_SECTIONS = {
-  details: "details",
-  artwork: "artwork",
-  visibility: "visibility",
-} as const;
 
 /** Is the admin about to move a LIVE show to another address? Keyed on the
  *  SAVED status and slug (`saved`), never on what the form currently shows:

@@ -312,6 +312,29 @@ describe("/admin/shows/[id]/seasons/[seasonId]", () => {
       expect(confirm.props.message).toMatch(/Видеофайл в Mux останется/u);
     });
 
+    it("tells the delete of a fork parent that its branches — in any season — become listed episodes", async () => {
+      // The fourth select: branches of this season's episodes, wherever stored.
+      h.results = [
+        [SHOW],
+        [SEASON],
+        EPISODES,
+        [
+          { id: "b-1", branchOfEpisodeId: "ep-2" },
+          { id: "b-elsewhere", branchOfEpisodeId: "ep-2" },
+        ],
+      ];
+      const all = rows(await page());
+      const parent = ofType(all[1], ConfirmDeleteButton)[0];
+      expect(parent.props.message).toBe(ts.deleteEpisodeConfirm(2, "Second", 2));
+      expect(parent.props.message).toContain(
+        "У эпизода 2 ветки: развилка исчезнет, а ветки станут обычными эпизодами и появятся в списке эпизодов на сайте.",
+      );
+      // An episode with no branches says nothing about them.
+      const plain = ofType(all[0], ConfirmDeleteButton)[0];
+      expect(plain.props.message).toBe(ts.deleteEpisodeConfirm(1, LONG_TITLE));
+      expect(plain.props.message).not.toMatch(/ветк/u);
+    });
+
     it("deletes in place: the form is bound to the row's ids and told to STAY", async () => {
       // A redirect would remount the page and wipe the add-episode form.
       const all = rows(await page());

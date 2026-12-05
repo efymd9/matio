@@ -77,4 +77,18 @@ describe("legacy AnalyticsFilters", () => {
     fireEvent.click(screen.getByRole("button", { name: tf.reset }));
     expect(nav.push).toHaveBeenCalledWith("/admin/analytics", { scroll: false });
   });
+
+  // Below md the admin header wraps to two rows (~103px tall, z-30); a bar
+  // pinned at 60px slid its preset chips under it. Sticky from md up only,
+  // at top-16 — the same rule as SectionNav.
+  it("pins itself only from md up, clear of the one-row header", () => {
+    const { container } = render(
+      <AnalyticsFilters filters={FILTERS} shows={[]} channels={[]} campaigns={[]} />,
+    );
+    const bar = container.firstElementChild as HTMLElement;
+    const classes = bar.className.split(/\s+/);
+    expect(classes).toEqual(expect.arrayContaining(["md:sticky", "md:top-16", "md:z-20"]));
+    expect(classes).not.toContain("sticky");
+    expect(classes.some((c) => /^top-/.test(c))).toBe(false);
+  });
 });

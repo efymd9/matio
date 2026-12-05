@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  branchesLeftBehind,
   buildSeasonTree,
   countEpisodes,
   nextSeasonNumber,
@@ -134,6 +135,32 @@ describe("buildSeasonTree", () => {
       branches: [],
       counts: { total: 0, ready: 0, branches: 0 },
     });
+  });
+});
+
+describe("branchesLeftBehind", () => {
+  const all = [
+    ep("e1", "s1", 1),
+    ep("e2", "s1", 2),
+    // Branches of e2: one in its own season, two in another.
+    ep("b-1", "s1", 901, { branchOfEpisodeId: "e2" }),
+    ep("b-2", "s2", 902, { branchOfEpisodeId: "e2" }),
+    ep("b-3", "s2", 903, { branchOfEpisodeId: "e2" }),
+    // A branch in s1 whose parent lives in s2.
+    ep("b-4", "s1", 904, { branchOfEpisodeId: "x1" }),
+    ep("x1", "s2", 1),
+  ];
+
+  it("counts the branches of one deleted episode, wherever they are stored", () => {
+    expect(branchesLeftBehind([{ id: "e2" }], all)).toBe(3);
+    expect(branchesLeftBehind([{ id: "e1" }], all)).toBe(0);
+  });
+
+  it("for a whole season, counts only the branches that stay in other seasons", () => {
+    const s1 = all.filter((e) => e.seasonId === "s1");
+    // b-1 is deleted with s1; b-4's parent is not in s1.
+    expect(branchesLeftBehind(s1, all)).toBe(2);
+    expect(branchesLeftBehind(all.filter((e) => e.seasonId === "s2"), all)).toBe(1);
   });
 });
 

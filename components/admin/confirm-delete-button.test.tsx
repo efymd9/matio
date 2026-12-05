@@ -99,6 +99,22 @@ describe("ConfirmDeleteButton — the dialog", () => {
     expect(screen.getByRole("button", { name: en.confirm.confirmDelete })).toBeInTheDocument();
   });
 
+  // The popup is portaled into <body>, outside the shell's lang; <html> says
+  // "en", so without its own lang a screen reader voices «Удалить» in English.
+  it.each([
+    ["ru", undefined],
+    ["en", "en"],
+  ] as const)("carries the panel's lang (%s) on the portaled dialog", async (lang, provided) => {
+    const form = (
+      <form>
+        <ConfirmDeleteButton message="x">Удалить сезон</ConfirmDeleteButton>
+      </form>
+    );
+    render(provided ? <AdminLocaleProvider locale={provided}>{form}</AdminLocaleProvider> : form);
+    const dialog = await openDialog();
+    expect(dialog.closest("[lang]")).toHaveAttribute("lang", lang);
+  });
+
   it("opens with focus on Cancel — Enter on a freshly opened dialog deletes nothing", async () => {
     render(
       <form>

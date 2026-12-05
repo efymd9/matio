@@ -134,6 +134,11 @@ export default async function EditEpisodePage({
   const parent = episode.branchOfEpisodeId
     ? otherEpisodes.find((e) => e.id === episode.branchOfEpisodeId)
     : undefined;
+  // A fork parent's branches outlive its delete (SET NULL) as ordinary
+  // listed episodes; the delete copy says how many.
+  const branchCount = otherEpisodes.filter(
+    (e) => e.branchOfEpisodeId === episode.id,
+  ).length;
 
   const seasonHref = `/admin/shows/${show.id}/seasons/${season.id}`;
   const { prev, next } = episodeNeighbours(
@@ -430,7 +435,7 @@ export default async function EditEpisodePage({
       />
 
       {/* Danger zone */}
-      <DangerPanel description={t.episode.deleteDescription}>
+      <DangerPanel description={t.episode.deleteDescription(branchCount)}>
         {pointedAt ? (
           <p className="text-sm text-cream/70">{t.fork.deleteBlockedByChoices}</p>
         ) : (
@@ -449,7 +454,11 @@ export default async function EditEpisodePage({
             <ConfirmDeleteButton
               size="md"
               title={t.episode.deleteTitle(episode.number)}
-              message={t.episode.deleteConfirm(episode.number, episode.title)}
+              message={t.episode.deleteConfirm(
+                episode.number,
+                episode.title,
+                branchCount,
+              )}
             >
               {t.episode.deleteThisEpisode}
             </ConfirmDeleteButton>

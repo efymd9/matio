@@ -5,7 +5,7 @@ import { ru } from "@/lib/i18n/admin-dictionaries";
 
 // /admin/analytics/sessions (#512). Since #466 PostHog holds no email, so a
 // signed-in visit is recognised by its Clerk id — the row must read
-// «Вошёл в аккаунт» (with a short id), never «Аноним», and never show an
+// «С аккаунтом» (with a short id), never «Аноним», and never show an
 // address. Times, ages and country names follow the admin locale.
 
 vi.mock("server-only", () => ({}));

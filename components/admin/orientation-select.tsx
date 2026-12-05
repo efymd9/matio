@@ -52,7 +52,10 @@ export function OrientationSelect({
         <SelectTrigger id={id} className="w-56">
           <SelectValue />
         </SelectTrigger>
-        <SelectContent>
+        {/* The popup is portaled out of the admin shell: it needs the
+            panel's lang (else Russian is voiced as English) and dark scheme
+            again. */}
+        <SelectContent lang={t.language.lang} className="scheme-dark">
           {ORIENTATION_ORDER.map((o) => (
             <SelectItem key={o} value={o}>
               {items[o]}

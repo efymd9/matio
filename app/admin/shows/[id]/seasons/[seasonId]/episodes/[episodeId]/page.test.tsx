@@ -535,10 +535,30 @@ describe("/admin/shows/[id]/seasons/[seasonId]/episodes/[episodeId]", () => {
       });
       const confirm = ofType(form, ConfirmDeleteButton)[0];
       expect(confirm.props.title).toBe(te.deleteTitle(2));
-      expect(confirm.props.message).toBe(te.deleteConfirm(2, "Second"));
+      // E2 is a fork parent with one branch (BRANCH, E901).
+      expect(confirm.props.message).toBe(te.deleteConfirm(2, "Second", 1));
       expect(confirm.props.message).toMatch(/прогресс просмотра/u);
       // The panel itself says what goes and what stays.
-      expect(said(tree)).toContain(te.deleteDescription);
+      expect(said(tree)).toContain(te.deleteDescription(1));
+    });
+
+    it("says that the fork goes and its branches become listed episodes", async () => {
+      const tree = await page();
+      const confirm = ofType(formFor(tree, "deleteEpisode")!, ConfirmDeleteButton)[0];
+      const branchNote =
+        "У эпизода 1 ветка: развилка исчезнет, а ветка станет обычным эпизодом и появится в списке эпизодов на сайте.";
+      expect(confirm.props.message).toContain(branchNote);
+      expect(said(tree)).toContain(branchNote);
+    });
+
+    it("says nothing about branches for an episode that has none", async () => {
+      queue({ others: OTHERS.filter((o) => o.id !== BRANCH), choices: [] });
+      const tree = await page();
+      const confirm = ofType(formFor(tree, "deleteEpisode")!, ConfirmDeleteButton)[0];
+      expect(confirm.props.message).toBe(te.deleteConfirm(2, "Second"));
+      expect(confirm.props.message).not.toMatch(/ветк/u);
+      expect(said(tree)).toContain(te.deleteDescription());
+      expect(said(tree)).not.toMatch(/ветка станет/u);
     });
 
     it("offers no delete for an episode some choice leads to — and says what to do first", async () => {

@@ -177,7 +177,10 @@ describe("/admin/careers list", () => {
 
     expect(words).toContain(ru.careersList.countLine(1, 1));
     expect(words).toContain(formatAdminAge(ROW.createdAt, NOW, "ru"));
-    expect(words).toContain(formatAdminDate(ROW.createdAt, "ru"));
+    // The exact UTC time is printed, not only a title tooltip: the row
+    // link's ::after overlay covers the cell, so a hover never reaches it.
+    expect(words).toContain(formatAdminDateTime(ROW.createdAt, "ru"));
+    expect(words).not.toContain(formatAdminDate(ROW.createdAt, "ru"));
     expect(words).not.toContain("2026-10-15 10:15 UTC");
     const time = all.find((el) => el.type === "time")!;
     expect(time.props.dateTime).toBe("2026-10-15T10:15:00.000Z");

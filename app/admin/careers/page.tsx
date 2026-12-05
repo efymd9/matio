@@ -6,7 +6,6 @@ import { jobApplications } from "@/db/schema";
 import { requireAdmin } from "@/lib/admin";
 import {
   formatAdminAge,
-  formatAdminDate,
   formatAdminDateTime,
   formatAdminNumber,
 } from "@/lib/admin-format";
@@ -208,9 +207,9 @@ export default async function CareersApplicationsPage({
                       <time dateTime={iso} title={exact} className="text-sm text-cream/85">
                         {age}
                       </time>
-                      <p className="mt-0.5 text-xs text-cream/60">
-                        {formatAdminDate(r.createdAt, locale)}
-                      </p>
+                      {/* The exact UTC time stays VISIBLE: a title tooltip
+                          would sit under the row link's ::after overlay. */}
+                      <p className="mt-0.5 text-xs text-cream/60">{exact}</p>
                     </div>
                     {/* "list": stay here — revalidatePath drops the row. */}
                     <RecordDeleteForm

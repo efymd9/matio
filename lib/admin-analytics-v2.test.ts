@@ -39,7 +39,11 @@ vi.mock("@/db", async () => {
       rec.where = w;
       return c;
     };
-    c.as = (name: string) => subquery(name);
+    c.as = (name: string) => {
+      // a subquery is never awaited, but its WHERE is still part of the query
+      h.log.push({ key: `${key()}:as ${name}`, where: rec.where });
+      return subquery(name);
+    };
     c.then = (res: (v: unknown) => unknown, rej: (e: unknown) => unknown) => {
       h.log.push({ key: key(), where: rec.where });
       return Promise.resolve(h.results.get(key()) ?? []).then(res, rej);
@@ -56,13 +60,16 @@ vi.mock("@/db", async () => {
 });
 
 import {
+  loadContentTable,
   loadReleaseStats,
   loadSourceGeoMatrix,
+  loadSpecFunnel,
   loadSpecGeo,
   parseSpecFilters,
   ymd,
 } from "./admin-analytics-v2";
 import { ANALYTICS_DATE_FLOOR } from "./admin-analytics-rules";
+import { BLOCK_FILTER_SCOPE } from "./analytics-spec-shared";
 
 const NOW = new Date("2026-12-05T10:00:00.000Z");
 const EPISODES_KEY =
@@ -241,5 +248,38 @@ describe("loadSourceGeoMatrix — the deep-watch count", () => {
       deepWatchers: 0,
       deepWatch: null,
     });
+  });
+});
+
+// Each block prints «Учитывает: …; не учитывает: …» from BLOCK_FILTER_SCOPE.
+// That line is a claim about these loaders, so it is checked against the SQL
+// they actually send: run a loader with a source and a country set, and see
+// whether either value reaches any WHERE. Covers the blocks whose filters
+// live in SQL; the KPI / pulse / release / watch-time blocks filter partly in
+// JS or through raw SQL and are not bound here.
+describe("BLOCK_FILTER_SCOPE matches what the loaders filter by", () => {
+  const SOURCE = "tiktok";
+  const COUNTRY = "ZZ";
+  const filtered = () => parseSpecFilters({ src: SOURCE, geo: COUNTRY }, NOW);
+  const sentParams = () =>
+    h.log.flatMap((q) =>
+      q.where ? new PgDialect().sqlToQuery(q.where as SQL).params : [],
+    );
+
+  const cases = [
+    ["funnel", () => loadSpecFunnel(filtered())],
+    ["geo", () => loadSpecGeo(filtered())],
+    ["matrix", () => loadSourceGeoMatrix(filtered())],
+    ["content", () => loadContentTable(filtered())],
+  ] as const;
+
+  it.each(cases)("%s", async (block, run) => {
+    await run();
+    const params = sentParams();
+    // the period always reaches SQL, so a "not applied" below is not vacuous
+    expect(params.some((p) => p instanceof Date || typeof p === "string")).toBe(true);
+    const scope = BLOCK_FILTER_SCOPE[block];
+    expect(params.includes(SOURCE), `${block} source`).toBe(scope.source);
+    expect(params.includes(COUNTRY), `${block} country`).toBe(scope.country);
   });
 });

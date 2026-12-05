@@ -60,7 +60,7 @@ export function AdminNav() {
 
 /** Scrolls the strip — and only the strip, never the page — so the current
  *  section's link is fully visible. On a phone the six links do not fit and
- *  «Отклики» starts past the right edge; without this the admin on that page
+ *  «Заявки» starts past the right edge; without this the admin on that page
  *  sees no highlighted section at all. A no-op when the link already fits. */
 export function revealActiveLink(nav: HTMLElement, link: HTMLElement): void {
   const margin = 8;

@@ -177,7 +177,12 @@ describe("markEpisodeReprocessing — the row once the upload has finished", () 
     const result = await markEpisodeReprocessing("ep-1", "upload-1");
 
     expect(result).toEqual({ ok: true });
-    expect(h.retrieve).toHaveBeenCalledWith("upload-1");
+    // Bounded: the client's defaults (60s, 2 retries) would hold the
+    // widget at 100% for ~3 minutes before the fallback write.
+    expect(h.retrieve).toHaveBeenCalledWith("upload-1", {
+      timeout: 5_000,
+      maxRetries: 0,
+    });
     expect(h.writes).toHaveLength(1);
     expect(h.writes[0].values).toEqual({
       status: "processing",

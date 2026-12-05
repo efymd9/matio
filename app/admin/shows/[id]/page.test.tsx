@@ -81,6 +81,27 @@ vi.mock("@/app/admin/actions", () => {
 vi.mock("@/app/admin/reminder-actions", () => ({
   sendShowReminders: async () => ({ status: "idle" }),
 }));
+// The show form is a "use client" module. In a real server render every
+// export of it is a client reference — a FUNCTION standing in for the value
+// (Next's flight loader: `registerClientReference(function(){throw…}, …)`),
+// so a constant read off it on the server is `undefined`. Vitest imports the
+// real module, so the page's view of it is emulated here: components stay
+// what they are (the tree is matched by identity), every other export
+// becomes such an opaque function. A page that dots into one of them builds
+// `undefined` ids, and the nav test below says so.
+vi.mock("@/components/admin/show-form", async (importOriginal) => {
+  const real = await importOriginal<Record<string, unknown>>();
+  return Object.fromEntries(
+    Object.entries(real).map(([name, value]) => [
+      name,
+      typeof value === "function"
+        ? value
+        : () => {
+            throw new Error(`client reference ${name} read on the server`);
+          },
+    ]),
+  );
+});
 
 import { actors, episodes, seasons, showActors, showReminders, shows } from "@/db/schema";
 import { sendShowReminders } from "@/app/admin/reminder-actions";
@@ -486,7 +507,35 @@ describe("/admin/shows/[id] — deleting a season", () => {
     expect(say(1, 0)).toContain("вместе с 1 эпизодом.");
     expect(say(2, 0)).toContain("вместе с 2 эпизодами.");
     expect(say(5, 2)).toContain("вместе с 5 эпизодами и 2 ветками.");
-    expect(say(0, 1)).toContain("вместе с 0 эпизодами и 1 веткой.");
+    // A season holding only branches does not count "0 episodes".
+    expect(say(0, 1)).toContain("вместе с 1 веткой.");
+    expect(say(0, 1)).not.toContain("0 эпизод");
+  });
+
+  it("warns that branches in OTHER seasons whose parent is here become listed episodes", async () => {
+    queue({
+      seasonRows: [
+        { season: S1, episode: ep("s1e1", "s1", 1) },
+        { season: S1, episode: ep("s1e2", "s1", 2) },
+        // Same-season branch: deleted together with its parent.
+        { season: S1, episode: ep("s1b", "s1", 901, { branchOfEpisodeId: "s1e2" }) },
+        { season: S2, episode: ep("s2e1", "s2", 1) },
+        // Cross-season branches of s1e2: they outlive a delete of season 1.
+        { season: S2, episode: ep("s2b1", "s2", 902, { branchOfEpisodeId: "s1e2" }) },
+        { season: S2, episode: ep("s2b2", "s2", 903, { branchOfEpisodeId: "s1e2" }) },
+      ],
+    });
+    const tree = panel(await page(), ru.showEdit.seasonsTitle);
+    const [first, second] = elements(tree).filter((el) => el.type === ConfirmDeleteButton);
+
+    expect(first.props.message).toBe(
+      ru.showEdit.deleteSeasonConfirm(1, { episodes: 2, branches: 1, orphanedBranches: 2 }),
+    );
+    expect(String(first.props.message)).toContain(
+      "От эпизодов этого сезона отходят 2 ветки из других сезонов: они станут обычными эпизодами и появятся в списке эпизодов на сайте.",
+    );
+    // Season 2's own branches go with it; nothing elsewhere hangs off it.
+    expect(String(second.props.message)).not.toContain("из других сезонов");
   });
 });
 

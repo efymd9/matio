@@ -23,6 +23,8 @@ import {
   isNull,
   lte,
   ne,
+  notInArray,
+  or,
   sql,
   type SQL,
 } from "drizzle-orm";
@@ -798,7 +800,10 @@ export async function loadDashboard(f: AnalyticsFilters, paymentsOn = true) {
             ),
           )
       : Promise.resolve([{ n: 0 }]),
-    // status mix donut — the one place the "Subs" filter scopes.
+    // status mix donut — the one place the "Subs" filter scopes. An
+    // access-granting row whose period has ended is left out on the snapshots'
+    // clock, so the donut's "active" slice is the Active subs KPI's own
+    // population; non-granting rows (canceled, incomplete…) show as before.
     paymentsOn
       ? db
           .select({ status: subscriptions.status, n: count() })
@@ -808,8 +813,12 @@ export async function loadDashboard(f: AnalyticsFilters, paymentsOn = true) {
               ...(statusSet
                 ? [inArray(subscriptions.status, [...statusSet])]
                 : []),
+              or(
+                notInArray(subscriptions.status, [...ACCESS_GRANTING_STATUSES]),
+                ...liveSubscriptionConds(snapshotAt),
+              ),
               ...subAttrConds,
-            ) ?? sql`true`,
+            ),
           )
           .groupBy(subscriptions.status)
       : Promise.resolve(

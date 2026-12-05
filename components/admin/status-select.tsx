@@ -52,7 +52,10 @@ export function StatusSelect({
         <SelectTrigger id={id} className="w-56">
           <SelectValue />
         </SelectTrigger>
-        <SelectContent>
+        {/* The popup is portaled out of the admin shell: it needs the
+            panel's lang (else Russian is voiced as English) and dark scheme
+            again. */}
+        <SelectContent lang={t.language.lang} className="scheme-dark">
           {STATUS_ORDER.map((s) => (
             <SelectItem key={s} value={s}>
               {items[s]}

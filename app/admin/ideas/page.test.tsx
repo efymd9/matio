@@ -167,8 +167,11 @@ describe("/admin/ideas list", () => {
     expect(words).toContain(ROW.email);
     expect(words).toContain("ig · ideas-launch");
     expect(words).toContain(formatAdminAge(ROW.createdAt, NOW, "ru"));
-    expect(words).toContain(formatAdminDate(ROW.createdAt, "ru"));
-    // The exact UTC time is one hover away, the machine value in dateTime.
+    // The exact UTC time is printed, not only a title tooltip: the row
+    // link's ::after overlay covers the cell, so a hover never reaches it.
+    expect(words).toContain(formatAdminDateTime(ROW.createdAt, "ru"));
+    expect(words).not.toContain(formatAdminDate(ROW.createdAt, "ru"));
+    // The machine value in dateTime.
     const time = elements(tree).find((el) => el.type === "time")!;
     expect(time.props.dateTime).toBe("2026-09-27T10:15:00.000Z");
     expect(time.props.title).toBe(formatAdminDateTime(ROW.createdAt, "ru"));

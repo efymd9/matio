@@ -1287,13 +1287,20 @@ export type MarkReprocessingResult = { ok: true } | { ok: false };
 // it in then). The upload id comes from the browser, so it is trusted only
 // when the upload was minted for THIS episode — the passthrough stance of
 // the webhook. Any failure reads as "not known": a Mux hiccup must not turn
-// a finished upload into an error.
+// a finished upload into an error. Bounded on the request itself — the
+// client's defaults (60s × 3 attempts) would hold the widget at 100% for
+// minutes, or outlive the function, before the fallback write ran.
+const UPLOAD_LOOKUP_OPTIONS = { timeout: 5_000, maxRetries: 0 } as const;
+
 async function assetOfUpload(
   uploadId: string,
   episodeId: string,
 ): Promise<string | null> {
   try {
-    const upload = await getMux().video.uploads.retrieve(uploadId);
+    const upload = await getMux().video.uploads.retrieve(
+      uploadId,
+      UPLOAD_LOOKUP_OPTIONS,
+    );
     if (upload.new_asset_settings?.passthrough !== episodeId) return null;
     return upload.asset_id ?? null;
   } catch (e) {
