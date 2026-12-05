@@ -228,7 +228,10 @@ describe("PostHogProvider — a client-side visit to /admin from a public page",
     navigate(rerender, "/admin/ideas/xyz");
     expect(sdk.capture).toHaveBeenCalledTimes(2);
 
-    navigate(rerender, "/");
+    // Back to the very page the visitor left: it counts only because the
+    // admin path was recorded in between — unrecorded, this would look like
+    // the same page as before and send nothing.
+    navigate(rerender, "/shows/some-show");
     expect(sdk.capture.mock.calls).toEqual([["$pageview"], ["$pageview"], ["$pageview"]]);
   });
 
