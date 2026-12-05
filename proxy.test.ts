@@ -842,3 +842,37 @@ describe("proxy — no consent default, in any country (#466)", () => {
     expect(setCookie).not.toContain("cookie_consent");
   });
 });
+
+// The legacy production alias (lib/seo.ts LEGACY_ALIAS_HOST) is consolidated
+// onto the apex with a 308 that keeps the path and the query. The path must
+// stay a PATH on the apex: resolved as a URL, `//evil.com/x` is a
+// protocol-relative reference and would carry the visitor off-site (#513).
+describe("proxy — the legacy alias is 308'd onto the apex", () => {
+  const ALIAS = "matio-ten.vercel.app";
+  const aliasRequest = (path: string) =>
+    new NextRequest(`https://${ALIAS}${path}`, { headers: { host: ALIAS } });
+
+  it("keeps the path and the query on matio.tv", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    const res = await proxy(aliasRequest("/shows/some-show?utm_source=x"), event);
+
+    expect(res?.status).toBe(308);
+    expect(res?.headers.get("location")).toBe(
+      "https://matio.tv/shows/some-show?utm_source=x",
+    );
+  });
+
+  it("never sends a protocol-relative path off-site", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    for (const path of ["//evil.example/x", "//evil.example/x?y=1", "/\\evil.example/x"]) {
+      const res = await proxy(aliasRequest(path), event);
+      expect(res?.status, path).toBe(308);
+      const location = new URL(res!.headers.get("location")!);
+      expect(location.origin, path).toBe("https://matio.tv");
+      // Still the same (unknown) path, now on the apex: a 404 there, no hop.
+      expect(location.pathname, path).toBe("//evil.example/x");
+    }
+  });
+});

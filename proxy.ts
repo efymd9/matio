@@ -233,11 +233,14 @@ const handleRequest = clerkMiddleware(async (auth, req) => {
   // returns 200 — a permanent (308) redirect passes its signals to the apex.
   // Exact host match: never touches the apex, www (Vercel-redirected before
   // this runs), or per-deploy preview hostnames.
+  // The path is SET on the apex URL, never resolved against it: resolved,
+  // `//evil.example/x` is a protocol-relative reference and the 308 would
+  // leave the site (#513).
   if (req.headers.get("host") === LEGACY_ALIAS_HOST) {
-    return NextResponse.redirect(
-      new URL(req.nextUrl.pathname + req.nextUrl.search, SITE_URL),
-      308,
-    );
+    const url = new URL(SITE_URL);
+    url.pathname = req.nextUrl.pathname;
+    url.search = req.nextUrl.search;
+    return NextResponse.redirect(url, 308);
   }
 
   // The app's JSON surface is not a landing: a native client has no banner,
