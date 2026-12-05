@@ -654,7 +654,7 @@ Public catalog (`/`, `/shows/[slug]`) isn't gated — it surfaces only `status='
 - `app/(public)/shows/[slug]/error.tsx` — catches errors in the show detail page (bad DB query, missing show data after a race with soft-delete, etc.). Renders a "Something went wrong" fallback with a retry button.
 - `app/subscribe/error.tsx` — catches errors in the subscribe page (Stripe config issues, missing price IDs, etc.). Same pattern.
 
-Error boundaries are React client components (`"use client"`) that receive `error` and `reset` props. They don't catch errors in `layout.tsx` or in route handlers — only in the page component tree below them.
+Error boundaries are React client components (`"use client"`) that receive `error`, `retry` and `reset` props. They don't catch errors in `layout.tsx` or in route handlers — only in the page component tree below them. "Try again" calls `retry()` (stable since Next 16.3: `router.refresh()` + reset in one transition), never `reset()` — reset re-renders the cached RSC payload without a fetch, so a server-render failure such as a Neon blip comes straight back and the button looks dead (#513).
 
 ## Route groups
 
