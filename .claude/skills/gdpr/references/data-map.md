@@ -146,8 +146,8 @@ Google Pay прямо на paywall создают Checkout Session с `ui_mode: 
 | `cookie_consent` | только баннер (гео-дефолта `proxy.ts` нет с #466 — согласие спрашивается во всех странах) | `{necessary, marketing, ts, v}`, `v` = 2 с #466 (записи v1 читаются как «нет выбора») | 1 год | нет |
 | `matio_aid` | `proxy.ts` | случайный UUID — ключ `visitors` | 395 дней, без продления | да |
 | `trial_session` | `/api/playback-token` (первое воспроизведение `free`-эпизода в браузере, #462) | UUID — ключ `trial_sessions`; `/cookies` с 18.10 описывает его как запись просмотра бесплатных серий (резюм, Continue watching, глубина, стена, привязка к аккаунту), категория «Strictly necessary» наравне с `matio_aid` — вопрос юристу (#168); поля строки — `/privacy` §2 «Usage data» | 1 год (`ONE_YEAR_SECONDS`) | да |
-| `attribution_first` / `attribution_last` | `proxy.ts` (при согласии; читаются тоже только при согласии — `lib/attribution.ts`, #466) | `{s,m,c}` UTM | 90 / 30 дней | нет |
-| `_fbc` | `proxy.ts` из `?fbclid` (при согласии) | click id Meta | 90 дней | нет |
+| `attribution_first` / `attribution_last` | `proxy.ts` (при согласии; читаются тоже только при согласии — `lib/attribution.ts`, #466; «Accept all» на странице с кампанией шлёт её utm_*/`fbclid` — и только их — POST на пустой `/api/consent/attribution`, и `proxy.ts` пишет cookies там, #513) | `{s,m,c}` UTM | 90 / 30 дней | нет |
+| `_fbc` | `proxy.ts` из `?fbclid` (при согласии; в т.ч. на том же POST после «Accept all», #513) | click id Meta | 90 дней | нет |
 | `_fbp` | Meta Pixel | browser id | по Meta | нет |
 | `checkout_claim` | `startGuestCheckout` | токен привязки браузера к Checkout Session | 30 дней (`CLAIM_COOKIE_MAX_AGE`) | да |
 | `admin_locale` | переключатель языка админки | `ru`/`en` | 1 год | нет |

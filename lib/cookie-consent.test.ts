@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   CONSENT_VERSION,
   clearMarketingCookies,
+  consentAttributionUrl,
   hasMarketingConsent,
   parseConsent,
   readConsentFromDocument,
@@ -68,5 +69,46 @@ describe("a consent record of an older version (#466)", () => {
     expect(hasMarketingConsent(no)).toBe(false);
     document.cookie = `cookie_consent=${encodeURIComponent(yes)}; path=/`;
     expect(readConsentFromDocument()?.marketing).toBe(true);
+  });
+});
+
+// #513 — the campaign of the page a visitor accepts on travels to the proxy
+// in a POST of its own. Only what proxy.ts persists goes with it: the three
+// utm_* and the Meta click id — never the rest of the page's query.
+describe("consentAttributionUrl", () => {
+  it("keeps the campaign and the click id, and drops the rest of the query", () => {
+    expect(
+      consentAttributionUrl(
+        "?ep=ep-1&utm_source=tiktok&utm_medium=paid&utm_campaign=c1&utm_content=x&fbclid=abc&resume=42",
+      ),
+    ).toBe(
+      "/api/consent/attribution?utm_source=tiktok&utm_medium=paid&utm_campaign=c1&fbclid=abc",
+    );
+  });
+
+  it("carries the address token of /unsubscribe nowhere", () => {
+    expect(consentAttributionUrl("?e=YWRkcmVzcw&t=hmac&utm_source=email")).toBe(
+      "/api/consent/attribution?utm_source=email",
+    );
+  });
+
+  it("sends a click id alone, and any one utm_* alone", () => {
+    expect(consentAttributionUrl("?fbclid=abc")).toBe("/api/consent/attribution?fbclid=abc");
+    expect(consentAttributionUrl("utm_campaign=c1")).toBe(
+      "/api/consent/attribution?utm_campaign=c1",
+    );
+  });
+
+  it("is null for a page without a campaign — nothing to send", () => {
+    expect(consentAttributionUrl("")).toBeNull();
+    expect(consentAttributionUrl("?ep=ep-1")).toBeNull();
+    // An empty value is no campaign either (the proxy would persist nothing).
+    expect(consentAttributionUrl("?utm_source=&fbclid=")).toBeNull();
+  });
+
+  it("re-encodes what it keeps, so a value cannot smuggle another parameter", () => {
+    expect(consentAttributionUrl("?utm_campaign=a%26ep%3D1")).toBe(
+      "/api/consent/attribution?utm_campaign=a%26ep%3D1",
+    );
   });
 });

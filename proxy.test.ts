@@ -80,7 +80,7 @@ vi.mock("@clerk/nextjs/server", () => ({
 }));
 
 const { default: proxy, config } = await import("./proxy");
-const { CONSENT_VERSION } = await import("./lib/cookie-consent");
+const { CONSENT_VERSION, consentAttributionUrl } = await import("./lib/cookie-consent");
 
 // A cookie_consent record the banner writes: the current version, with the
 // visitor's answer.
@@ -840,6 +840,102 @@ describe("proxy — no consent default, in any country (#466)", () => {
     expect(setCookie).toContain("attribution_last=");
     expect(setCookie).toContain("_fbc=fb.1.");
     expect(setCookie).not.toContain("cookie_consent");
+  });
+});
+
+// #513 — «Accept all» on a campaign landing. The landing request arrives
+// before any answer and writes nothing (the #466 cases above); the banner
+// writes the yes in the browser and then POSTs the landing's campaign to an
+// empty route, so it is THIS file that writes the cookies — the same code,
+// the same consent check, the same attributes as on a consented landing. The
+// request is built with the banner's own URL builder, so what is proved is
+// the request the banner really sends.
+describe("proxy — «Accept all» on a campaign landing persists its campaign (#513)", () => {
+  const LANDING = "/watch/some-show?ep=ep-1&utm_source=tiktok&utm_campaign=c1&fbclid=abc";
+
+  function bannerPost(cookie: string | null) {
+    const url = consentAttributionUrl(new URL(LANDING, "https://x.example").search);
+    if (!url) throw new Error("the landing carries a campaign");
+    return new NextRequest(`https://matio-staging.example${url}`, {
+      method: "POST",
+      headers: cookie ? { cookie } : {},
+    });
+  }
+
+  // name → decoded value, for every cookie the response sets.
+  function written(res: Awaited<ReturnType<typeof proxy>>): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const line of res?.headers.getSetCookie() ?? []) {
+      const [pair] = line.split(";");
+      const eq = pair.indexOf("=");
+      out[pair.slice(0, eq)] = decodeURIComponent(pair.slice(eq + 1));
+    }
+    return out;
+  }
+
+  it("writes the landing's campaign and _fbc once the yes rides along — and nothing before it", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    // The landing: no answer yet, so no campaign (only the audience cookie).
+    const landing = await proxy(request(LANDING), event);
+    expect(Object.keys(written(landing))).toEqual(["matio_aid"]);
+
+    // «Accept all», then the banner's POST.
+    const res = await proxy(
+      bannerPost(`${consentCookie(true)}; matio_aid=already`),
+      event,
+    );
+
+    const cookies = written(res);
+    expect(JSON.parse(cookies.attribution_first)).toEqual({ s: "tiktok", c: "c1" });
+    expect(JSON.parse(cookies.attribution_last)).toEqual({ s: "tiktok", c: "c1" });
+    expect(cookies._fbc).toMatch(/^fb\.1\.\d+\.abc$/);
+    // The same attributes as on a consented landing — one writer.
+    const first = res?.headers.getSetCookie().find((l) => l.startsWith("attribution_first="));
+    expect(first).toContain("Path=/");
+    expect(first?.toLowerCase()).toContain("samesite=lax");
+    // A POST mints no audience cookie, and the proxy writes no consent record.
+    expect(cookies).not.toHaveProperty("matio_aid");
+    expect(cookies).not.toHaveProperty("cookie_consent");
+  });
+
+  it.each([
+    ["no answer", null],
+    ["a v1 record that says yes", consentCookie(true, 1)],
+    ["«Essential only»", consentCookie(false)],
+  ])("writes nothing under %s — the gate is the request's own cookie", async (_label, cookie) => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+
+    const res = await proxy(bannerPost(cookie), event);
+
+    expect(res?.headers.get("Set-Cookie") ?? null).toBeNull();
+  });
+
+  it("keeps an earlier first touch and _fbc, and moves only the last touch", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+    const earlierFirst = encodeURIComponent(JSON.stringify({ s: "google" }));
+
+    const res = await proxy(
+      bannerPost(
+        `${consentCookie(true)}; attribution_first=${earlierFirst}; _fbc=fb.1.1.old; matio_aid=already`,
+      ),
+      event,
+    );
+
+    const cookies = written(res);
+    expect(cookies).not.toHaveProperty("attribution_first");
+    expect(cookies).not.toHaveProperty("_fbc");
+    expect(JSON.parse(cookies.attribution_last)).toEqual({ s: "tiktok", c: "c1" });
+  });
+
+  it("stays inside the matcher and outside the /api/v1 early return", () => {
+    expect(
+      unstable_doesMiddlewareMatch({
+        config,
+        url: "/api/consent/attribution?utm_source=tiktok",
+        nextConfig: {},
+      }),
+    ).toBe(true);
   });
 });
 

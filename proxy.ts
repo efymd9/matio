@@ -314,7 +314,9 @@ const handleRequest = clerkMiddleware(async (auth, req) => {
   // Pixel and GA4 until #341, /unsubscribe for one without any third-party
   // tracker (its URL carries the subscriber's address) — lib/ad-pixels.ts;
   // the cookie work — attribution and _fbc under consent, matio_aid — is
-  // exactly the same.
+  // exactly the same. The banner's POST to /api/consent/attribution (#513)
+  // lands here too: that route is empty, and this is what persists the
+  // campaign of a page the visitor said «Accept all» on.
   const stamp = trackerStampFor(path);
   const extra: Record<string, string> = stamp
     ? { [AD_PIXELS_HEADER]: stamp }

@@ -7,6 +7,7 @@ import {
   COOKIE_PREFS_EVENT,
   broadcastConsentChange,
   clearMarketingCookies,
+  consentAttributionUrl,
   hasStaleConsentRecord,
   writeConsentToDocument,
   type ConsentRecord,
@@ -60,6 +61,18 @@ export function CookieBanner({
       ts: Date.now(),
       v: CONSENT_VERSION,
     });
+    // The campaign this page was opened with: proxy.ts persists it once a
+    // request carries the yes just written AND the campaign (#513 —
+    // lib/cookie-consent.ts consentAttributionUrl). Not router.refresh(),
+    // which would re-render the page (a fresh hero/playback token). Silent by
+    // contract: a lost request costs a campaign, never the visitor's answer;
+    // keepalive survives a navigation that starts right after the tap.
+    const attributionUrl = consentAttributionUrl(window.location.search);
+    if (attributionUrl) {
+      void fetch(attributionUrl, { method: "POST", keepalive: true }).catch(
+        () => undefined,
+      );
+    }
     // Tell the Meta Pixel loader it may start now — no reload needed.
     broadcastConsentChange(true);
     setVisible(false);

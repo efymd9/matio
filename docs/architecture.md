@@ -317,6 +317,8 @@ Funnel touchpoints snapshot the cookies into nullable text cols:
         conversion attribution. New row writes only.
 ```
 
+**Consent that arrives after the landing (#513).** The landing request of a new visitor carries no consent, so `proxy.ts` persists nothing from it; the banner's «Accept all» then writes `cookie_consent` in the browser, which by itself sends no request — and a client-side navigation drops the query. So `accept()` POSTs the landing's campaign — only `utm_source` / `utm_medium` / `utm_campaign` / `fbclid`, nothing else of the page's query (`consentAttributionUrl` in `lib/cookie-consent.ts`) — to `/api/consent/attribution`, an empty route that answers 204. That request carries the fresh yes AND the campaign, so the proxy's catch-all writes the cookies exactly as on a consented landing: one writer, one consent check, the same attributes. Not a server action (one that sets a cookie re-renders the page into its response — a fresh hero/playback token) and not `router.refresh()`. A visitor who answers only after leaving the landing URL loses that landing's campaign: nothing is stored before the answer.
+
 Why first-touch + last-touch both: they answer different questions.
 
 - **First-touch** = "which campaign opened the relationship". Right default for a delayed-conversion product like Matio (60s trial → leave → come back later → subscribe). Last-touch would over-credit retargeting and branded search for users your awareness campaign actually brought in.
@@ -417,6 +419,10 @@ SiteLayout reads cookies()      writeConsentToDocument({ necessary:true,
   → renders CookieBanner            → sets cookie_consent (1y, samesite=lax)
                                     → if marketing=false, also clears any
                                       pre-existing attribution_first/last
+                                    → if marketing=true and the URL has
+                                      utm_*/fbclid, POSTs them to
+                                      /api/consent/attribution — proxy.ts
+                                      writes the pair + _fbc there (#513)
 
 Subsequent visits                 proxy.ts before writing attribution_* cookies:
   → initialConsent = ConsentRecord    if (!hasMarketingConsent(cookie)) return null;
