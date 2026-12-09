@@ -1,7 +1,7 @@
 "use server";
 
 import type Stripe from "stripe";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { cookies, headers } from "next/headers";
 import { db } from "@/db";
 import { subscriptions, users } from "@/db/schema";
@@ -57,12 +57,16 @@ import {
   toPosthogConsentMetadata,
 } from "@/lib/posthog-server";
 import { getStripe } from "@/lib/stripe";
-import { ACCESS_GRANTING_STATUSES } from "@/lib/subscription-access";
+import { liveAccessCondition } from "@/lib/subscription-access";
 
+// Stripe statuses that mean "this customer still has a subscription": every
+// one the mirror maps to access (`paused` → past_due) plus `unpaid`, which is
+// still open at Stripe — paying its invoice brings it back to active.
 const STRIPE_HAS_SUBSCRIPTION_STATUSES = new Set([
   "active",
   "trialing",
   "past_due",
+  "paused",
   "unpaid",
 ]);
 
@@ -132,16 +136,16 @@ async function prepareAuthCheckout(
     return { kind: "rate_limited" };
   }
 
-  // Layer 1: prevent duplicate subscriptions from our DB mirror.
+  // Layer 1: prevent duplicate subscriptions from our DB mirror. Only a row
+  // that still grants access counts (liveAccessCondition, #515 №108): a stale
+  // "active" row whose period is over used to bounce its owner home forever.
+  // A subscription that IS still live at Stripe behind such a row is caught by
+  // Layer 2 below, and the webhook mirror reconciles the stale row on the next
+  // purchase.
   const [existing] = await db
     .select({ id: subscriptions.id })
     .from(subscriptions)
-    .where(
-      and(
-        eq(subscriptions.userId, userId),
-        inArray(subscriptions.status, [...ACCESS_GRANTING_STATUSES]),
-      ),
-    )
+    .where(and(eq(subscriptions.userId, userId), liveAccessCondition()))
     .limit(1);
   if (existing) return { kind: "redirect", to: "/" };
 
@@ -564,7 +568,7 @@ export async function createAuthCheckoutSession(
 // Checkout Session object as /checkout, built by the SAME
 // buildCheckoutSessionParams: price, automatic_tax, billing_address_collection,
 // customer_update, locale and the whole subscription_data.metadata channel are
-// identical, so planFromPriceId still resolves, Stripe Tax still persists on the
+// identical, so planFromPrice still resolves, Stripe Tax still persists on the
 // subscription, and the webhook mirror / attribution / CAPI / PostHog machinery
 // downstream is untouched. Only the consent pair moves into our own UI, because
 // Stripe will not render it here (see lib/checkout-session-params.ts).

@@ -25,8 +25,12 @@ const fake = await vi.hoisted(async () =>
 );
 const st = fake.state;
 
+// A queued answer may be a function of the WHERE the code built — how the
+// #515 №108 cases below play a database that filters a stale row out.
+type QueuedSelect = unknown[] | ((where: unknown) => unknown[]);
+
 const h = vi.hoisted(() => ({
-  selects: [] as unknown[][],
+  selects: [] as QueuedSelect[],
   userCustomerId: "cus_existing" as string | null,
   userUpdates: [] as unknown[],
   userAgent: "Mozilla/5.0 (iPhone) Safari",
@@ -45,13 +49,18 @@ const h = vi.hoisted(() => ({
 }));
 
 function select() {
-  const result = h.selects.shift() ?? [];
+  const queued = h.selects.shift() ?? [];
+  let where: unknown;
+  const result = () => (typeof queued === "function" ? queued(where) : queued);
   const chain = {
     from: () => chain,
-    where: () => chain,
-    limit: async () => result,
+    where: (cond: unknown) => {
+      where = cond;
+      return chain;
+    },
+    limit: async () => result(),
     then: (res: (v: unknown) => unknown, rej: (e: unknown) => unknown) =>
-      Promise.resolve(result).then(res, rej),
+      Promise.resolve(result()).then(res, rej),
   };
   return chain;
 }
@@ -160,6 +169,9 @@ vi.mock("@/lib/posthog-server", () => ({
   },
   toPosthogConsentMetadata: () => ({ ph_consent: "1" }),
 }));
+
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 
 import { AUTH_CHECKOUT_RATELIMIT_PER_HOUR } from "@/lib/checkout-rate-limit";
 import { CheckoutRateLimitedError } from "@/lib/checkout-session";
@@ -296,6 +308,16 @@ describe("createAuthWalletCheckoutSession — refusals reach Stripe as silence",
 
   it("redirects a buyer who already holds an access-granting row", async () => {
     h.selects = [[{ id: "sub_existing" }]];
+
+    expect(await createAuthWalletCheckoutSession(INPUT, true)).toEqual({
+      kind: "redirect",
+      to: "/",
+    });
+    expect(st.sessions).toHaveLength(0);
+  });
+
+  it("redirects when Stripe shows a PAUSED subscription — the mirror keeps it access-granting", async () => {
+    st.stripeSubs = [{ status: "paused" }];
 
     expect(await createAuthWalletCheckoutSession(INPUT, true)).toEqual({
       kind: "redirect",
@@ -919,5 +941,50 @@ describe("createAuthCheckoutSession — unchanged by the wallet refactor", () =>
     const res = await createAuthCheckoutSession(INPUT);
 
     expect(res.kind).toBe("embedded");
+  });
+});
+
+// #515 №108 — a stale "active" row (its period is over: a lost
+// customer.subscription.deleted, a mirror that froze) is no subscriber. The
+// played database below holds exactly such a row and returns it only to a
+// query that does NOT ask for a running period — so these cases fail if
+// Layer 1 stops asking.
+describe("prepareAuthCheckout — a stale access-granting row (#515 №108)", () => {
+  const STALE_ROW = { id: "sub_stale" };
+  const asksForRunningPeriod = (where: unknown) =>
+    /"current_period_end" > \$\d+/.test(
+      new PgDialect().sqlToQuery(where as SQL).sql,
+    );
+  const staleRowUnlessPeriodAsked = (where: unknown) =>
+    asksForRunningPeriod(where) ? [] : [STALE_ROW];
+
+  it("Layer 1 lets the stale row through: a session is created", async () => {
+    h.selects = [staleRowUnlessPeriodAsked];
+
+    const res = await createAuthWalletCheckoutSession(INPUT, true);
+
+    expect(res.kind).toBe("wallet");
+    expect(st.sessions).toHaveLength(1);
+  });
+
+  it("Layer 2 still refuses when the subscription behind the stale row is live at Stripe", async () => {
+    h.selects = [staleRowUnlessPeriodAsked];
+    st.stripeSubs = [{ status: "active" }];
+
+    expect(await createAuthWalletCheckoutSession(INPUT, true)).toEqual({
+      kind: "redirect",
+      to: "/",
+    });
+    expect(st.sessions).toHaveLength(0);
+  });
+
+  it("a row inside its period still refuses at Layer 1", async () => {
+    h.selects = [(where) => (asksForRunningPeriod(where) ? [STALE_ROW] : [])];
+
+    expect(await createAuthWalletCheckoutSession(INPUT, true)).toEqual({
+      kind: "redirect",
+      to: "/",
+    });
+    expect(st.sessions).toHaveLength(0);
   });
 });

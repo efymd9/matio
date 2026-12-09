@@ -1,5 +1,7 @@
 /** @vitest-environment jsdom */
 import { cleanup, render, screen } from "@testing-library/react";
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Subscription } from "@/db/schema";
@@ -12,7 +14,10 @@ import { isNextLink, prefetchOf } from "@/tools/test/next-link-probe";
 // module boundary; the markup under test is the page's own.
 vi.mock("next/link", async () => await import("@/tools/test/next-link-probe"));
 
-const h = vi.hoisted(() => ({ rows: [] as unknown[] }));
+// `rows` may be a function of the WHERE the page built (#515 №108 below).
+const h = vi.hoisted(() => ({
+  rows: [] as unknown[] | ((where: unknown) => unknown[]),
+}));
 
 vi.mock("server-only", () => ({}));
 vi.mock("next/navigation", () => ({
@@ -24,8 +29,11 @@ vi.mock("@/db", () => ({
   db: {
     select: () => ({
       from: () => ({
-        where: () => ({
-          orderBy: () => ({ limit: async () => h.rows }),
+        where: (where: unknown) => ({
+          orderBy: () => ({
+            limit: async () =>
+              typeof h.rows === "function" ? h.rows(where) : h.rows,
+          }),
         }),
       }),
     }),
@@ -77,5 +85,28 @@ describe("/subscribe for an existing subscriber — the portal button (#259)", (
     expect(back.getAttribute("href")).toBe("/");
     expect(isNextLink(back)).toBe(true);
     expect(prefetchOf(back)).toBe("default");
+  });
+});
+
+describe("/subscribe for the owner of a STALE row (#515 №108)", () => {
+  it("shows the membership card, not «You're subscribed», when the row's period is over", async () => {
+    // The played database returns the row only to a query that does not ask
+    // for a running period — an "active" row whose term has ended.
+    h.rows = (where) =>
+      /"current_period_end" > \$\d+/.test(
+        new PgDialect().sqlToQuery(where as SQL).sql,
+      )
+        ? []
+        : [activeSub];
+    render(await SubscribePage({ searchParams: Promise.resolve({}) }));
+
+    expect(
+      screen.queryByRole("link", { name: en.subscribe.manageSubscription }),
+    ).toBeNull();
+    expect(
+      screen
+        .getAllByRole("link")
+        .some((a) => a.getAttribute("href")?.startsWith("/checkout")),
+    ).toBe(true);
   });
 });

@@ -34,7 +34,7 @@ Schemas live in `db/schema/`, one file per logical domain (CLAUDE.md convention)
 |---|---|---|
 | `users` | Clerk-id-keyed mirror of Clerk users | `id` (Clerk user id, PK), `email`, `role` (`user`\|`admin`), `stripe_customer_id`, `signup_origin` (`clerk_signup`\|`guest_checkout` — how the account came to exist; admin "Signups" metrics scope to `clerk_signup` because guest accounts materialize AT purchase) |
 | `subscriptions` | Stripe-mirrored subscription state | `user_id`, `stripe_subscription_id`, `status`, `plan`, `current_period_end`, `cancel_at_period_end`, `created_at` (independent of `updated_at` so churn analytics don't drift on later webhook updates) |
-| `stripe_events` | Webhook idempotency log | `event_id` (PK, the Stripe event id) — claimed via INSERT … ON CONFLICT DO NOTHING before the handler runs; conflicts return 200 OK with no work. Rolled back (DELETE) on handler exception so Stripe's retry can re-attempt |
+| `stripe_events` | Webhook idempotency log | `event_id` (PK, the Stripe event id), `received_at`, `processed_at` (nullable, default `now()` — #515) — claimed via INSERT … ON CONFLICT DO NOTHING with `processed_at` NULL before the handler runs, stamped when it finishes. A conflict on a processed row = 200 with no work; on an unprocessed one = 503 while the claim is younger than the 10-minute lease, taken over by a conditional UPDATE after it. Rolled back (DELETE, one retry, then a `STRIPE_WEBHOOK_ALERT` line + Sentry) on handler exception so Stripe's retry can re-attempt |
 | `erased_customers` | Art. 17 tombstones (#164) | `stripe_customer_id` (PK), `erased_at`. Written by the Clerk `user.deleted` handler BEFORE `DELETE FROM users`, write-if-absent. No FK on purpose (the referenced row is the one being deleted) and never pruned. `claimGuestCheckout`'s callers (`mirrorSubscription`, `/welcome`) check it first so a later Stripe webhook for the customer cannot re-create the account |
 | `guest_checkout_sessions` | The guest half of "one open Checkout Session per buyer" (#224, [ADR 0002](./adr/0002-single-open-checkout-session.md)) | `claim_token_hash` (PK — HMAC of the `checkout_claim` cookie, never the value), `session_id` (the guest's last Checkout Session), `created_at` (reset on every claim). A pay-first guest has no Stripe customer to `list` sessions by, so `claimSoleGuestSession` swaps the new id in and hands the old one back in ONE statement (`INSERT … ON CONFLICT DO UPDATE … RETURNING old.session_id`, Postgres 18) and the action expires the old one by id. Self-pruned after 24h — a Checkout Session's own maximum life |
 | `idea_submissions` | Story ideas fans send through the public `/ideas` landing (#297) — the only writer is `app/(public)/ideas/actions.ts:submitIdea` | `kind` (`continuation`\|`new_series`), `show_id` (SET NULL on `shows`), `working_title`, `logline`, `story`, `author_name`, `email` (trimmed + lowercased), `locale`, `terms_version` (always the server's `IDEA_TERMS_VERSION`), `marketing_opt_in`, `content_hash`, `attribution_{first,last}_*`, `created_at`. Anonymous by design: no `user_id`, no FK on `users`, no IP — the hourly brake keeps `idea:` + HMAC(IP) in `guest_checkout_attempts`. Natural key `unique(email, content_hash)` is the `ON CONFLICT DO NOTHING` target, so a double tap or retry never writes a second row. Erased EXPLICITLY by the account's address in `eraseUser` (no cascade can reach it), reset by `unsubscribeEmail` (`marketing_opt_in = false`, rows kept), expired by the retention cron 24 months after `created_at` |
@@ -518,7 +518,8 @@ startCheckout (app/subscribe/actions.ts)
    │
    ├── validate ?show= slug against published, non-deleted shows
    │     (open-redirect guard — slug flows into success/cancel URL)
-   ├── Layer 1: DB dedupe (no existing access-granting row)
+   ├── Layer 1: DB dedupe (no access-granting row still inside its period —
+   │           liveAccessCondition; a stale row no longer blocks, #515)
    ├── Layer 2: Stripe-list dedupe (catches the race where our DB
    │           mirror is behind because the previous webhook hasn't
    │           landed)
@@ -542,9 +543,10 @@ startCheckout (app/subscribe/actions.ts)
    ▼ Stripe Checkout (hosted)
    │
    ▼ Webhook → app/api/webhooks/stripe/route.ts
-Idempotency: claim stripe_events.event_id before processing; conflicts
-return 200 without re-applying. On handler exception the claim is
-DELETED so Stripe's retry can re-attempt.
+Idempotency: claim stripe_events.event_id before processing and stamp
+processed_at after it; a conflict on a processed row returns 200 without
+re-applying, an unfinished one 503 (taken over after a 10-minute lease).
+On handler exception the claim is DELETED so Stripe's retry can re-attempt.
    │
    │  Events handled:
    │  - checkout.session.completed: retrieves the subscription and
@@ -565,11 +567,21 @@ file so /welcome can run the same idempotent mirror inline):
    - require current_period_end on access-granting statuses (throws if
        missing, so Stripe retries — defaulting to now() locked out
        just-paid users)
-   - duplicate guard: a sub (guest, or a signed-in one coming back from
-       unpaid) transitioning into an access-granting status while the user
-       already holds a DIFFERENT access-granting row is NOT mirrored (loud console.error, manual refund —
-       alert-only by design; mirroring would violate the partial unique
-       index and 500-loop the webhook)
+   - price → plan: STRIPE_PRICE_MONTHLY or the price's metadata.plan
+       ("monthly"); an unrecognised price keeps an EXISTING row mirrored on
+       its stored plan, and refuses only a NEW row (STRIPE_MIRROR_ALERT +
+       Sentry, ids only — paid without access, #514; the event is stamped
+       processed, so a plain Resend does nothing: recognise the price, then
+       edit the subscription in Stripe (a fresh .updated) or delete that
+       event's stripe_events row before Resend)
+   - duplicate guard: a sub transitioning into an access-granting status
+       while the user already holds a DIFFERENT access-granting row asks
+       Stripe about that row first (#515): not live there → the row is
+       closed and this sub mirrored; live → a real double purchase, guest
+       or signed-in alike: NOT mirrored, PAY_FIRST_ALERT + Sentry (ids
+       only), event consumed — alert-only by design, manual refund (ADR
+       0002). No throw: the reconcile already covers a new `created`
+       landing before the old `deleted`, so a retry could not heal it
    - upsert subscriptions row keyed on stripe_subscription_id
      (partial unique index on (user_id) WHERE status IN active/trialing/
      past_due — only one access-granting row per user at a time)
@@ -615,7 +627,9 @@ a guest sub is never warn-and-returned):
        reports `created` — the ticket-minting gate
    - users mirror upsert; stripeCustomerId is REBOUND only for churned
        users (an active subscriber keeps their original binding so their
-       real sub keeps mirroring + the billing portal stays correct)
+       real sub keeps mirroring + the billing portal stays correct; a row
+       past its period counts as active while Stripe still holds its sub —
+       asked by id, #515)
    - linkTrialSessionsByToken (exact token from metadata — no IP fallback)
        + applyUserAttributionPayload (attr_* metadata → users columns)
    ▼
@@ -638,7 +652,7 @@ sign-up.
 
 **Subscription gate (read path).** Every place we check "is this user a subscriber?" — `/api/playback-token`, `app/watch/[showSlug]/page.tsx`, `saveWatchProgress` — goes through `hasActiveSubscription(userId)` in `lib/subscription-access.ts`. The filter is `status IN ACCESS_GRANTING_STATUSES AND current_period_end > now()`, ordered by `updated_at DESC LIMIT 1`. `ACCESS_GRANTING_STATUSES = ["active","trialing","past_due"]` — past_due grants access because Stripe is mid-retry on a failed invoice and locking the user out makes Customer-Portal recovery impossible. Defense-in-depth: even if a `customer.subscription.deleted` webhook is dropped and the row stays in an access-granting state in our DB, the period-end check expires playback at the user's actual term.
 
-**Billing portal.** `/api/billing-portal` is the only entry — a GET handler that does auth + customer lookup + `stripe.billingPortal.sessions.create` + 302 in one server hop. The Clerk user-menu's "Manage subscription" item, the `/subscribe` "you're already subscribed" CTA, and any future "manage billing" affordance all link straight to it. There is no `/account` page.
+**Billing portal.** `/api/billing-portal` is the only entry — a GET handler that does auth + customer lookup + `stripe.billingPortal.sessions.create` + 302 in one server hop. A customer id alone does not open the portal (the signed-in checkout creates the Customer when `/checkout` mounts, before any payment — #515): it needs a `subscriptions` row of any status (a former subscriber still reaches invoices) or, when the mirror has none, a subscription at Stripe (`subscriptions.list({customer, status:'all', limit:1})` — the mirror can lag or refuse); otherwise the viewer goes where a customer-less one does (`/subscribe`, or `/` in free mode). Any failure (user sync, the read, Stripe) is logged as `billing-portal: failed` with the user id and the error's class/code/status, reported to Sentry, and redirected to `/support`; every exit is `no-store` (#266). The origin comes from `lib/checkout-origin.ts`. The Clerk user-menu's "Manage subscription" item, the `/subscribe` "you're already subscribed" CTA, and any future "manage billing" affordance all link straight to it. There is no `/account` page.
 
 `subscriptions.cancel_at_period_end` is OR'd from both `sub.cancel_at_period_end` and `sub.cancel_at != null` because the Customer Portal sets the timestamp form, not the boolean. See [gotchas](./gotchas.md#stripe-portal-cancel).
 

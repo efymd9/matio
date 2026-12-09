@@ -188,8 +188,13 @@ dead when it comes back into view, exactly like a signed-in buyer's.
   Meta dedups on the session id, PostHog counts a reload as a new start.
 - Accepted residuals: a buyer who pays in tab A and, inside the ~1s before
   Stripe lists the new subscription, creates *and* pays in tab B — the
-  mirror's partial unique index refuses the second row and the refund is
-  manual (the same residual exists for a guest whose first session is
+  mirror's duplicate guard asks Stripe about the first subscription, finds it
+  live and refuses the second row (#515): it prints
+  `PAY_FIRST_ALERT SUBSCRIPTION DUPLICATE` with ids, reports it to Sentry and
+  returns — the event is consumed, the second subscription stays unmirrored
+  and the refund is manual, prompted by that alert (no throw: the guard's
+  reconcile already handles the ordering a retry could heal, so a retry would
+  only redeliver the same event for days) (the same residual exists for a guest whose first session is
   `complete` when the second is created — `expireIfOpen` sees it closed and
   the second session lives; the mirror's duplicate guard is the backstop);
   a guest's rollback after a failed expire displacing a THIRD tab's id (that

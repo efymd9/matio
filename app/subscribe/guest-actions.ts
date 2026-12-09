@@ -2,7 +2,7 @@
 
 import crypto from "node:crypto";
 import { auth } from "@clerk/nextjs/server";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { cookies, headers } from "next/headers";
 import { db } from "@/db";
 import { subscriptions, trialSessions } from "@/db/schema";
@@ -45,7 +45,7 @@ import {
 } from "@/lib/posthog-server";
 import { guestCheckoutRateLimited } from "@/lib/checkout-rate-limit";
 import { getStripe } from "@/lib/stripe";
-import { ACCESS_GRANTING_STATUSES } from "@/lib/subscription-access";
+import { liveAccessCondition } from "@/lib/subscription-access";
 import { getClientIp, hashClientIp, TRIAL_COOKIE } from "@/lib/trial";
 
 // Pay-first ("invisible account") checkout entry point: NO auth — the
@@ -134,7 +134,9 @@ export async function createGuestCheckoutSession(
       .where(
         and(
           eq(trialSessions.sessionToken, trialToken),
-          inArray(subscriptions.status, [...ACCESS_GRANTING_STATUSES]),
+          // A subscription that still grants access — a stale row whose
+          // period is over is no subscriber to route away (#515 №108).
+          liveAccessCondition(),
         ),
       )
       .limit(1);

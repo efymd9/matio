@@ -1,3 +1,5 @@
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -21,7 +23,7 @@ const fake = await vi.hoisted(async () =>
 const st = fake.state;
 
 const h = vi.hoisted(() => ({
-  selects: [] as unknown[][],
+  selects: [] as (unknown[] | ((where: unknown) => unknown[]))[],
   userAgent: "Mozilla/5.0 (iPhone) Safari",
   clientIp: "203.0.113.7",
   authUserId: null as string | null,
@@ -42,12 +44,17 @@ const h = vi.hoisted(() => ({
 }));
 
 function select() {
-  const result = h.selects.shift() ?? [];
+  const queued = h.selects.shift() ?? [];
+  let where: unknown;
   const chain = {
     from: () => chain,
     innerJoin: () => chain,
-    where: () => chain,
-    limit: async () => result,
+    where: (cond: unknown) => {
+      where = cond;
+      return chain;
+    },
+    // A queued answer may be a function of the WHERE the code built (#515).
+    limit: async () => (typeof queued === "function" ? queued(where) : queued),
   };
   return chain;
 }
@@ -554,6 +561,23 @@ describe("createGuestCheckoutSession — refusals reach Stripe as silence", () =
     expect(a).toBe(b);
     expect(other).not.toBe(a);
     expect(a).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("does not route away a browser whose linked subscription row is stale (#515 №108)", async () => {
+    // The played database returns the row only to a query that does not ask
+    // for a running period — a subscription whose term is over.
+    h.cookies.trial_session = "trial-token-1";
+    h.selects = [
+      (where: unknown) =>
+        /"current_period_end" > \$\d+/.test(
+          new PgDialect().sqlToQuery(where as SQL).sql,
+        )
+          ? []
+          : [{ id: "sub_stale" }],
+    ];
+
+    expect((await createGuestCheckoutSession(INPUT)).kind).not.toBe("redirect");
+    expect(st.sessions).toHaveLength(1);
   });
 
   it("routes a browser whose trial is linked to a live subscriber into the auth flow", async () => {

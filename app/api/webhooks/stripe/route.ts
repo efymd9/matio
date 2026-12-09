@@ -1,6 +1,7 @@
+import * as Sentry from "@sentry/nextjs";
 import type Stripe from "stripe";
 import type { NextRequest } from "next/server";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { stripeEvents } from "@/db/schema";
 import { describeDbError } from "@/lib/db-errors";
@@ -11,6 +12,14 @@ import { mirrorSubscription } from "@/lib/subscription-mirror";
 // Stripe needs the raw body to verify the signature; DB writes hit postgres-js.
 // Both want Node runtime.
 export const runtime = "nodejs";
+// Bounded so the claim lease below is safely longer than any one attempt's
+// life: a claim older than the lease can only belong to an attempt that died.
+export const maxDuration = 60;
+
+// How long an unfinished claim belongs to the attempt that made it. Until
+// then a second delivery answers 503 (Stripe retries later) rather than
+// processing the same event concurrently; after it, the claim is taken over.
+const CLAIM_LEASE_MINUTES = 10;
 
 // mirrorSubscription lives in lib/subscription-mirror.ts — shared with the
 // /welcome guest-checkout success page, which runs the same idempotent
@@ -83,6 +92,79 @@ function describeHandlerFailure(err: unknown) {
   };
 }
 
+type Claim = "process" | "duplicate" | "in_flight";
+
+// Idempotency: claim the event row before processing. A fresh insert (with
+// processed_at NULL — explicitly, the column's default reads as "processed")
+// is ours. On a conflict the row decides: processed → a duplicate delivery,
+// 200 with no work (a replayed delete after a re-subscribe must not flip an
+// active row back to canceled); unprocessed → another attempt holds it, or
+// held it and died (a killed function, a connection lost after the insert
+// committed). A claim older than the lease is taken over by ONE conditional
+// UPDATE — two takers cannot both get the row back — and a fresh one is left
+// to its owner.
+async function claimEvent(eventId: string): Promise<Claim> {
+  const inserted = await db
+    .insert(stripeEvents)
+    .values({ eventId, processedAt: null })
+    .onConflictDoNothing({ target: stripeEvents.eventId })
+    .returning({ eventId: stripeEvents.eventId });
+  if (inserted.length > 0) return "process";
+
+  const [row] = await db
+    .select({ processedAt: stripeEvents.processedAt })
+    .from(stripeEvents)
+    .where(eq(stripeEvents.eventId, eventId))
+    .limit(1);
+  // Gone between the insert and the read: the attempt holding it failed and
+  // released it. Stripe's retry claims it afresh.
+  if (!row) return "in_flight";
+  if (row.processedAt) return "duplicate";
+
+  const taken = await db
+    .update(stripeEvents)
+    .set({ receivedAt: sql`now()` })
+    .where(
+      and(
+        eq(stripeEvents.eventId, eventId),
+        isNull(stripeEvents.processedAt),
+        lt(
+          stripeEvents.receivedAt,
+          sql`now() - make_interval(mins => ${CLAIM_LEASE_MINUTES}::int)`,
+        ),
+      ),
+    )
+    .returning({ eventId: stripeEvents.eventId });
+  return taken.length > 0 ? "process" : "in_flight";
+}
+
+// Hands a failed event back to Stripe's retry: without its row the next
+// delivery claims it afresh at once. One retry; if the DELETE still fails,
+// the row stays unprocessed and the lease frees it later — but that is the
+// moment an operator must hear about, so it goes to Sentry and to a line with
+// a fixed prefix carrying the event id and type only.
+async function releaseClaim(event: Stripe.Event) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await db.delete(stripeEvents).where(eq(stripeEvents.eventId, event.id));
+      return;
+    } catch (err) {
+      if (attempt < 2) continue;
+      Sentry.captureException(err, {
+        level: "error",
+        tags: { eventId: event.id, eventType: event.type },
+      });
+      // Resend in the Stripe Dashboard re-sends the SAME evt_ id, so the row
+      // has to be deleted first (docs/gotchas.md → Webhook idempotency).
+      console.error(
+        "STRIPE_WEBHOOK_ALERT claim stuck — delete its stripe_events row, then Resend",
+        { eventId: event.id, eventType: event.type },
+      );
+      return;
+    }
+  }
+}
+
 export async function POST(req: NextRequest) {
   const sig = req.headers.get("stripe-signature");
   if (!sig) return new Response("Missing signature", { status: 400 });
@@ -115,19 +197,10 @@ export async function POST(req: NextRequest) {
     return new Response("Bad signature", { status: 400 });
   }
 
-  // Idempotency: claim the event row before processing. If the INSERT
-  // returns no row, this event_id has already been processed (or is
-  // mid-processing on another instance) — either way it's safe to 200-OK
-  // without re-applying state. Stripe retries with backoff on non-2xx, so
-  // a replayed delete after a re-subscribe was previously able to flip
-  // an active sub back to canceled; the unique constraint stops that.
-  const claimed = await db
-    .insert(stripeEvents)
-    .values({ eventId: event.id })
-    .onConflictDoNothing({ target: stripeEvents.eventId })
-    .returning({ eventId: stripeEvents.eventId });
-  if (claimed.length === 0) {
-    return new Response("OK", { status: 200 });
+  const claim = await claimEvent(event.id);
+  if (claim === "duplicate") return new Response("OK", { status: 200 });
+  if (claim === "in_flight") {
+    return new Response("Event in progress — retry later", { status: 503 });
   }
 
   try {
@@ -157,18 +230,24 @@ export async function POST(req: NextRequest) {
         await mirrorInvoiceSubscription(event.data.object);
         break;
     }
+    // Every branch that returned normally is finished — the event types this
+    // route ignores and the events the mirror consumed with a warning too.
+    // A failed stamp falls into the release below: re-running a finished
+    // event is safe (the mirror upserts by subscription id and reports a
+    // conversion only on the transition into access).
+    await db
+      .update(stripeEvents)
+      .set({ processedAt: sql`now()` })
+      .where(eq(stripeEvents.eventId, event.id));
   } catch (err) {
     console.error("Stripe webhook handler error:", {
       eventId: event.id,
       eventType: event.type,
       ...describeHandlerFailure(err),
     });
-    // Roll back the idempotency claim so Stripe's retry can re-attempt.
-    // Without this, a transient DB failure would leave the event marked
-    // processed even though we didn't actually apply the state change.
-    await db
-      .delete(stripeEvents)
-      .where(eq(stripeEvents.eventId, event.id));
+    // Roll back the idempotency claim so Stripe's retry can re-attempt at
+    // once instead of waiting out the lease.
+    await releaseClaim(event);
     return new Response("Handler error", { status: 500 });
   }
 

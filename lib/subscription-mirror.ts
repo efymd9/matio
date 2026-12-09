@@ -1,5 +1,6 @@
 import "server-only";
 import crypto from "node:crypto";
+import * as Sentry from "@sentry/nextjs";
 import type Stripe from "stripe";
 import { and, eq, inArray, ne } from "drizzle-orm";
 import { db } from "@/db";
@@ -28,6 +29,7 @@ import {
 } from "@/lib/posthog-server";
 import { getStripe } from "@/lib/stripe";
 import { ACCESS_GRANTING_STATUSES } from "@/lib/subscription-access";
+import { liveAtStripe } from "@/lib/subscription-status";
 import { markUserTrialsConverted } from "@/lib/trial";
 
 // mirrorSubscription used to live inside app/api/webhooks/stripe/route.ts.
@@ -72,10 +74,31 @@ const STATUS_MAP: Record<
 // We only sell the single monthly membership now. The 'annual' enum
 // value is retained in db/schema/subscriptions.ts for historical rows
 // (pre-launch test data) but isn't issued for any new subscription.
-function planFromPriceId(priceId: string | undefined): "monthly" | null {
-  if (!priceId) return null;
-  if (priceId === process.env.STRIPE_PRICE_MONTHLY) return "monthly";
+//
+// A price is the membership when it is the one checkout sells today
+// (STRIPE_PRICE_MONTHLY) OR it says so itself: scripts/stripe-setup.ts stamps
+// `metadata.plan` on every price it creates, and a price change leaves every
+// existing subscription on its OLD price id (#514) — the env var alone would
+// stop recognising them the moment it moves. Deliberately NOT "any monthly
+// recurring price": that would grant the membership for whatever else the
+// Stripe account ever bills. `metadata` is optional-chained because fixtures
+// (and, in principle, a payload) can carry a price without it.
+function planFromPrice(price: Stripe.Price | undefined): "monthly" | null {
+  if (!price) return null;
+  if (price.id === process.env.STRIPE_PRICE_MONTHLY) return "monthly";
+  if (price.metadata?.plan === "monthly") return "monthly";
   return null;
+}
+
+// The item the mirror reads price, period and amount from. Item order is not
+// a Stripe contract, so the membership item is looked for rather than assumed
+// to be first; with none recognised, the first item still supplies the period
+// (an existing row keeps being mirrored on its stored plan — below).
+function membershipItem(
+  sub: Stripe.Subscription,
+): Stripe.SubscriptionItem | undefined {
+  const items = sub.items.data;
+  return items.find((i) => planFromPrice(i.price) !== null) ?? items[0];
 }
 
 // Stable UUID-shaped string from a seed, so PostHog can de-dupe an event
@@ -135,15 +158,8 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
     }
   }
 
-  const item = sub.items.data[0];
-  const plan = planFromPriceId(item?.price.id);
-  if (!plan) {
-    console.warn("Stripe webhook: unknown plan for subscription", {
-      subId: sub.id,
-      priceId: item?.price.id,
-    });
-    return;
-  }
+  const item = membershipItem(sub);
+  const resolvedPlan = planFromPrice(item?.price);
 
   const mappedStatus = STATUS_MAP[sub.status];
 
@@ -151,8 +167,10 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
   // For access-granting statuses it is mandatory: defaulting to now()
   // would make the gate `currentPeriodEnd > now()` evaluate false the
   // instant we wrote the row, locking a just-paid user out of the
-  // product they paid for. Throw so Stripe retries; the field is
-  // typically present by the second delivery. For canceled-track
+  // product they paid for. Throw so Stripe retries — and every caller
+  // mirrors a fresh retrieve except customer.subscription.deleted, whose
+  // snapshot is terminal (so never access-granting), so a retry reads the
+  // subscription again rather than the same payload. For canceled-track
   // statuses (canceled / incomplete / incomplete_expired) the field
   // may legitimately be absent — store the epoch so the gate is
   // definitely false without an explicit branch.
@@ -184,13 +202,52 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
   // firing unconditionally here would double-count subscriptions in Ads
   // Manager.
   const [priorRow] = await db
-    .select({ status: subscriptions.status })
+    .select({ status: subscriptions.status, plan: subscriptions.plan })
     .from(subscriptions)
     .where(eq(subscriptions.stripeSubscriptionId, sub.id))
     .limit(1);
   const priorWasAccessGranting = priorRow
     ? (ACCESS_GRANTING_STATUSES as readonly string[]).includes(priorRow.status)
     : false;
+
+  // A price the mirror does not recognise (#514). A row that already exists
+  // keeps being mirrored — status, period, cancellation — on the plan stored
+  // when it was created: freezing it would lock a subscriber out at the end
+  // of the period while Stripe goes on charging them. Only CREATING a row
+  // for an unrecognised price is refused, and loudly: Stripe took the money
+  // and nobody gets access until an operator looks (Sentry + the log, ids
+  // only). The guest claim above has already run on purpose — the buyer has
+  // an account to sign in to once the price is recognised.
+  //
+  // The route stamps the event processed after this return, so a plain
+  // Dashboard Resend of it is answered as a duplicate and does nothing. The
+  // recovery the alert names: recognise the price (metadata.plan=monthly, or
+  // STRIPE_PRICE_MONTHLY), then touch the subscription in Stripe — any
+  // metadata edit fires a fresh customer.subscription.updated, mirrored from
+  // a retrieve — or delete that event's stripe_events row before Resend.
+  const plan = resolvedPlan ?? priorRow?.plan ?? null;
+  if (!plan) {
+    const ids = {
+      subId: sub.id,
+      priceId: item?.price.id,
+      customerId,
+    };
+    console.error(
+      "STRIPE_MIRROR_ALERT unknown price — subscription NOT mirrored (paid without access). Recognise the price, then edit the subscription in Stripe (fires a fresh customer.subscription.updated) or delete the event's stripe_events row before Resend — a plain Resend is answered as a duplicate.",
+      ids,
+    );
+    Sentry.captureMessage(
+      "STRIPE_MIRROR_ALERT unknown price — subscription NOT mirrored",
+      { level: "error", tags: ids },
+    );
+    return;
+  }
+  if (!resolvedPlan) {
+    console.warn(
+      "Stripe webhook: unrecognised price — mirrored on the row's stored plan",
+      { subId: sub.id, priceId: item?.price.id },
+    );
+  }
 
   // Guest checkouts bypass the signed-in flow's two duplicate-purchase
   // guards (there was no user to check), so the guard moves here: if this
@@ -201,12 +258,27 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
   // come back too — `unpaid` (stored `canceled`, no access) returns to
   // `active` when its open invoice is paid, and by then the same user may
   // hold another access-granting row (bought while the first one granted
-  // nothing). Any write this guard skips would have failed on the index
-  // anyway; skipping it turns an endless 500 into one alert. Alert-only by
-  // deliberate choice (LIVE Stripe, solo operator): the duplicate keeps
+  // nothing).
+  //
+  // The other row is RECONCILED before it is believed (#515 №108): its status
+  // may be stale (a lost customer.subscription.deleted, a webhook outage past
+  // Stripe's retries), and a stale row would otherwise refuse a paying buyer
+  // forever. So Stripe is asked about it by id. Not live there → that row is
+  // closed (one UPDATE) and this subscription is mirrored as usual. Live there
+  // → a real duplicate, guest or signed-in alike: alert and return, by
+  // deliberate choice (LIVE Stripe, solo operator) — the duplicate keeps
   // charging in Stripe until manually refunded/canceled, but the customer
   // keeps access via their original row and nothing crashes. Never
-  // auto-refund from a webhook.
+  // auto-refund from a webhook. No throw for the signed-in kind either: the
+  // ordering case a retry could heal (a new subscription's `created` landing
+  // before the old one's `deleted`) is already handled above — the reconcile
+  // asks Stripe and closes the stale row itself — so what reaches the alert
+  // is a real double purchase, and a throw would only make Stripe redeliver
+  // the same event for days. The alert also goes to Sentry (ids only), since
+  // a duplicate needs a manual refund.
+  // The query asks the INDEX's predicate (status only), not
+  // liveAccessCondition: a row past its period still occupies the index, and
+  // is exactly the row that has to be reconciled.
   //
   // Keyed on !priorWasAccessGranting (NOT !priorRow): the dangerous write
   // is any TRANSITION into an access-granting status — including the UPDATE
@@ -216,10 +288,13 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
   // onConflictDoUpdate flip it into the index → permanent 500. A sub
   // whose OWN row is already access-granting (priorWasAccessGranting=true,
   // i.e. a renewal/update) is safe to update in place — it's the user's
-  // single row inside the index predicate.
+  // single row inside the index predicate — and costs no extra read.
   if (grantsAccess && !priorWasAccessGranting) {
     const [other] = await db
-      .select({ id: subscriptions.id })
+      .select({
+        id: subscriptions.id,
+        stripeSubscriptionId: subscriptions.stripeSubscriptionId,
+      })
       .from(subscriptions)
       .where(
         and(
@@ -229,14 +304,23 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
         ),
       )
       .limit(1);
-    if (other) {
+    if (other && (await otherSubscriptionStillLive(user.id, other))) {
+      const ids = {
+        userId: user.id,
+        existingRowId: other.id,
+        existingStripeSubId: other.stripeSubscriptionId,
+        duplicateStripeSubId: sub.id,
+        duplicateCustomerId: customerId,
+      };
       console.error(
         "PAY_FIRST_ALERT SUBSCRIPTION DUPLICATE: user already has an access-granting subscription — this Stripe sub NOT mirrored. User keeps access via the existing row; the duplicate Stripe sub needs a manual refund/cancel.",
+        ids,
+      );
+      Sentry.captureMessage(
+        "PAY_FIRST_ALERT SUBSCRIPTION DUPLICATE — not mirrored, needs a manual refund",
         {
-          userId: user.id,
-          existingRowId: other.id,
-          duplicateStripeSubId: sub.id,
-          duplicateCustomerId: customerId,
+          level: "error",
+          tags: { ...ids, guest: isGuestSubscription(sub) ? "1" : "0" },
         },
       );
       return;
@@ -437,6 +521,47 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
   if (purchaseMomentPassed) {
     await scrubCapiIdentity(sub);
   }
+}
+
+// Asks Stripe whether the subscription behind ANOTHER access-granting row of
+// the same user is still live (#515 №108). Not live — Stripe stopped it, or no
+// longer knows it (`resource_missing`) — closes that row with one UPDATE so
+// the caller's upsert fits the partial unique index, and answers false. Any
+// other failure to ask throws: guessing either way is wrong (closing a live
+// row hands out a second subscription; keeping a dead one refuses a buyer), so
+// the event goes back to Stripe for a retry. No recursion into
+// mirrorSubscription: the old subscription may sit on another customer or an
+// unrecognised price, and the only fact needed here is whether it is live.
+async function otherSubscriptionStillLive(
+  userId: string,
+  other: { id: string; stripeSubscriptionId: string },
+): Promise<boolean> {
+  let stripeSub: Stripe.Subscription | null = null;
+  try {
+    stripeSub = await getStripe().subscriptions.retrieve(
+      other.stripeSubscriptionId,
+    );
+  } catch (err) {
+    if (describeError(err).code !== "resource_missing") throw err;
+  }
+  if (stripeSub && liveAtStripe(stripeSub.status)) return true;
+
+  const periodEnd = stripeSub ? membershipItem(stripeSub)?.current_period_end : undefined;
+  await db
+    .update(subscriptions)
+    .set({
+      status: "canceled",
+      currentPeriodEnd: periodEnd ? new Date(periodEnd * 1000) : new Date(0),
+      updatedAt: new Date(),
+    })
+    .where(eq(subscriptions.id, other.id));
+  console.warn("Stripe webhook: stale access-granting row closed — not live at Stripe", {
+    userId,
+    rowId: other.id,
+    stripeSubscriptionId: other.stripeSubscriptionId,
+    stripeStatus: stripeSub?.status ?? "missing",
+  });
+  return false;
 }
 
 // Best-effort and self-healing, like CAPI itself: a Stripe failure is logged

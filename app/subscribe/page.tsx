@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { subscriptions, type Subscription } from "@/db/schema";
 import { MatioLogo } from "@/components/site/matio-logo";
@@ -11,7 +11,7 @@ import { applyUserAttribution, readAttributionCookies } from "@/lib/attribution"
 import { paymentsEnabled } from "@/lib/free-mode";
 import { getDict } from "@/lib/i18n/server";
 import type { Dict } from "@/lib/i18n/dictionaries";
-import { ACCESS_GRANTING_STATUSES } from "@/lib/subscription-access";
+import { liveAccessCondition } from "@/lib/subscription-access";
 import { linkTrialSessionsToCurrentUser } from "@/lib/trial";
 
 export default async function SubscribePage({
@@ -45,15 +45,13 @@ export default async function SubscribePage({
 
   const { t } = await getDict();
 
+  // "Already subscribed" = a row that still grants access (#515 №108): a
+  // stale row whose period is over shows the membership card instead, so its
+  // owner can buy again (the checkout's own guards still ask Stripe).
   const [existing] = await db
     .select()
     .from(subscriptions)
-    .where(
-      and(
-        eq(subscriptions.userId, userId),
-        inArray(subscriptions.status, [...ACCESS_GRANTING_STATUSES]),
-      ),
-    )
+    .where(and(eq(subscriptions.userId, userId), liveAccessCondition()))
     .orderBy(desc(subscriptions.updatedAt))
     .limit(1);
 

@@ -1,0 +1,16 @@
+-- stripe_events.processed_at: the "this event finished" marker of the Stripe
+-- webhook's claim (#515, audit №109). The claim now inserts processed_at NULL
+-- and stamps it after the handler; an unprocessed claim older than the lease
+-- is taken over instead of being answered 200 for ever.
+--
+-- EXPAND-ONLY, safe to apply BEFORE the deploy that carries the code (staging
+-- first, then production before that release). Nullable WITH DEFAULT now() on
+-- purpose: every existing row, and every row the previous build inserts
+-- between this migration and the deploy (it names only event_id), reads as
+-- processed. A NULL column plus a one-off backfill would leave the rows of
+-- that window NULL, and the new code would later take them over and apply
+-- them a second time. now() is STABLE, so Postgres stores it as a fast
+-- default: no table rewrite.
+--
+-- No index: the claim path reads and updates by the primary key only.
+ALTER TABLE "stripe_events" ADD COLUMN "processed_at" timestamp with time zone DEFAULT now();

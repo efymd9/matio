@@ -54,6 +54,7 @@ const {
   stripeSearch,
   stripeSessionList,
   stripeSessionExpire,
+  billingPortalCreate,
   erasedCustomer,
   sentryMessage,
   sentryException,
@@ -70,6 +71,7 @@ const {
   stripeSearch: vi.fn(),
   stripeSessionList: vi.fn(),
   stripeSessionExpire: vi.fn(),
+  billingPortalCreate: vi.fn(),
   erasedCustomer: vi.fn(),
   sentryMessage: vi.fn(),
   sentryException: vi.fn(),
@@ -109,6 +111,9 @@ vi.mock("@/lib/stripe", () => ({
     },
     // The Stripe webhook route's signature check (#385 drives the real route).
     webhooks: { constructEvent: guestClaimAudit.constructEvent },
+    // /api/billing-portal's session (#515 №100) — a spy, so its refusal can
+    // carry a marker.
+    billingPortal: { sessions: { create: billingPortalCreate } },
     checkout: {
       sessions: {
         create: async () => ({
@@ -356,6 +361,7 @@ import { GET as retentionCron } from "@/app/api/cron/retention/route";
 import { GET as readyz } from "@/app/api/readyz/route";
 import { POST as clerkWebhook } from "@/app/api/webhooks/clerk/route";
 import { POST as stripeWebhook } from "@/app/api/webhooks/stripe/route";
+import { GET as billingPortal } from "@/app/api/billing-portal/route";
 import { POST as deleteAccount } from "@/app/api/v1/account/delete/route";
 import { POST as saveProgress } from "@/app/api/v1/progress/route";
 import { POST as saveSegments } from "@/app/api/v1/watch-segments/route";
@@ -447,6 +453,7 @@ beforeEach(() => {
   stripeSearch.mockReset().mockResolvedValue({ data: [], has_more: false });
   stripeSessionList.mockReset().mockResolvedValue({ data: [] });
   stripeSessionExpire.mockReset().mockResolvedValue({ id: "cs_test_dummy" });
+  billingPortalCreate.mockReset();
   erasedCustomer.mockReset().mockResolvedValue(false);
   // mockReset puts back the refusing implementation the claim spy was built with.
   guestClaimAudit.claim.mockReset();
@@ -2525,6 +2532,172 @@ describe("log audit · Stripe subscription mirror (CAPI identity scrub, #165)", 
   });
 });
 
+describe("log audit · Stripe mirror — unrecognised price and the duplicate guard (#514, #515 №108)", () => {
+  // The users row the mirror reads carries the address, and a webhook payload
+  // can carry the customer expanded — address and name included. Every line
+  // below reports a money problem to the operator; ids are what they act on.
+  function selectChain(rows: unknown[]) {
+    const chain = {
+      from: () => chain,
+      where: () => chain,
+      limit: async () => rows,
+    };
+    return chain;
+  }
+
+  const dirtySub = (over: Record<string, unknown> = {}) =>
+    ({
+      id: "sub_marker",
+      customer: {
+        id: "cus_marker",
+        object: "customer",
+        email: MARKER_EMAIL,
+        name: MARKER_NAME,
+      },
+      status: "active",
+      start_date: 1_800_000_000,
+      cancel_at_period_end: false,
+      cancel_at: null,
+      metadata: {},
+      items: {
+        data: [
+          {
+            price: { id: "price_marker_retired", unit_amount: 2500, currency: "usd" },
+            current_period_end: 1_900_000_000,
+          },
+        ],
+      },
+      ...over,
+    }) as never;
+
+  beforeEach(() => {
+    vi.stubEnv("STRIPE_PRICE_MONTHLY", "price_monthly_dummy");
+    insert.mockImplementation(() => ({
+      values: () => ({ onConflictDoUpdate: async () => undefined }),
+    }));
+    update.mockImplementation(() => ({ set: () => ({ where: async () => undefined }) }));
+  });
+
+  function expectIdsOnly(text: string) {
+    for (const marker of [MARKER_EMAIL, MARKER_NAME]) {
+      expect(text).not.toContain(marker);
+    }
+  }
+
+  it("a NEW subscription on an unknown price: the alert line and the Sentry message carry ids only", async () => {
+    select
+      .mockImplementationOnce(() => selectChain([{ id: "user_1", email: MARKER_EMAIL }]))
+      .mockImplementationOnce(() => selectChain([])); // no prior row
+    const logged = captureConsole();
+
+    await mirrorSubscription(dirtySub());
+
+    const sentry = sentryMessage.mock.calls.map(render).join("\n");
+    expect(logged()).toContain("STRIPE_MIRROR_ALERT unknown price");
+    expect(sentry).toContain("STRIPE_MIRROR_ALERT unknown price");
+    for (const id of ["sub_marker", "price_marker_retired", "cus_marker"]) {
+      expect(logged()).toContain(id);
+      expect(sentry).toContain(id);
+    }
+    expectIdsOnly(logged());
+    expectIdsOnly(sentry);
+  });
+
+  it("an EXISTING row on an unknown price: the degraded-mirror warning carries ids only", async () => {
+    select
+      .mockImplementationOnce(() => selectChain([{ id: "user_1", email: MARKER_EMAIL }]))
+      .mockImplementationOnce(() => selectChain([{ status: "active", plan: "monthly" }]));
+    const logged = captureConsole();
+
+    await mirrorSubscription(dirtySub());
+
+    expect(logged()).toContain("unrecognised price");
+    expect(logged()).toContain("sub_marker");
+    expect(logged()).toContain("price_marker_retired");
+    expectIdsOnly(logged());
+    expect(sentryMessage).not.toHaveBeenCalled();
+  });
+
+  it("closing a stale row the duplicate guard found: the line carries ids and Stripe's status only", async () => {
+    select
+      .mockImplementationOnce(() => selectChain([{ id: "user_1", email: MARKER_EMAIL }]))
+      .mockImplementationOnce(() => selectChain([])) // no prior row: a transition into access
+      .mockImplementationOnce(() =>
+        selectChain([{ id: "row_other", stripeSubscriptionId: "sub_other" }]),
+      );
+    stripeRetrieve.mockResolvedValue(
+      dirtySub({ id: "sub_other", status: "canceled" }),
+    );
+    const logged = captureConsole();
+
+    await mirrorSubscription(
+      dirtySub({
+        items: {
+          data: [
+            {
+              price: { id: "price_monthly_dummy", unit_amount: 2500, currency: "usd" },
+              current_period_end: 1_900_000_000,
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(logged()).toContain("stale access-granting row closed");
+    for (const id of ["user_1", "row_other", "sub_other", "canceled"]) {
+      expect(logged()).toContain(id);
+    }
+    expectIdsOnly(logged());
+  });
+
+  it.each([
+    ["signed-in", {}],
+    ["guest", { guest: "1" }],
+  ] as const)(
+    "a %s duplicate of a live subscription: the alert line and the Sentry message name ids only",
+    async (_kind, metadata) => {
+      select
+        .mockImplementationOnce(() => selectChain([{ id: "user_1", email: MARKER_EMAIL }]))
+        .mockImplementationOnce(() => selectChain([]))
+        .mockImplementationOnce(() =>
+          selectChain([{ id: "row_other", stripeSubscriptionId: "sub_other" }]),
+        );
+      stripeRetrieve.mockResolvedValue(dirtySub({ id: "sub_other", status: "active" }));
+      const logged = captureConsole();
+
+      await expect(
+        mirrorSubscription(
+          dirtySub({
+            metadata,
+            items: {
+              data: [
+                {
+                  price: { id: "price_monthly_dummy", unit_amount: 2500, currency: "usd" },
+                  current_period_end: 1_900_000_000,
+                },
+              ],
+            },
+          }),
+        ),
+      ).resolves.toBeUndefined();
+
+      expect(insert).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+      // The operator's signal for a real double purchase, in the runtime log
+      // and in Sentry.
+      const sentry = sentryMessage.mock.calls.map(render).join("\n");
+      expect(logged()).toContain("PAY_FIRST_ALERT SUBSCRIPTION DUPLICATE");
+      expect(sentry).toContain("PAY_FIRST_ALERT SUBSCRIPTION DUPLICATE");
+      for (const id of ["user_1", "row_other", "sub_other", "sub_marker", "cus_marker"]) {
+        expect(logged()).toContain(id);
+        expect(sentry).toContain(id);
+      }
+      expectIdsOnly(logged());
+      expectIdsOnly(sentry);
+    },
+  );
+});
+
 describe("log audit · subject-access export summary (scripts/export-user-data.ts, #163)", () => {
   // The export FILE is the person's data by definition — the address, the
   // name, the billing address are supposed to be in it. What the script
@@ -3183,6 +3356,62 @@ describe("log audit · Stripe webhook signature failure", () => {
   });
 });
 
+describe("log audit · /api/billing-portal (#515 №100)", () => {
+  it("a refused portal session is logged by user id and class — none of the response the StripeError carries", async () => {
+    // The signed-in user (the @/lib/admin mock) carries the address; the
+    // SDK's own factory builds the refusal with the markers in its message,
+    // its param and its headers — where Stripe puts what it was sent.
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://matio.test");
+    select.mockImplementation(() => ({
+      from: () => ({ where: () => ({ limit: async () => [{ id: "row_dummy" }] }) }),
+    }));
+    billingPortalCreate.mockRejectedValue(
+      Stripe.errors.StripeError.generate({
+        statusCode: 400,
+        type: "invalid_request_error",
+        code: "resource_missing",
+        param: MARKER_EMAIL,
+        message: `No such customer for ${MARKER_EMAIL} (${MARKER_NAME})`,
+        requestId: "req_dummy_marker",
+        headers: { "request-id": "req_dummy_marker", "x-echo": MARKER_NAME },
+      } as never),
+    );
+    const lines: string[] = [];
+    for (const method of ["log", "info", "warn", "error", "debug"] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+        lines.push(format(...args));
+      });
+    }
+
+    const res = await billingPortal();
+
+    expect(res.headers.get("location")).toBe("https://matio.test/support");
+    const printed = lines.join("\n");
+    for (const marker of [MARKER_EMAIL, MARKER_NAME]) {
+      expect(printed).not.toContain(marker);
+    }
+    const line = vi
+      .mocked(console.error)
+      .mock.calls.find((call) => call[0] === "billing-portal: failed");
+    // The id, the class, the vendor code and the status — and nothing else.
+    expect(Object.keys(line?.[1] as object).sort()).toEqual([
+      "code",
+      "name",
+      "statusCode",
+      "userId",
+    ]);
+    expect(line?.[1]).toMatchObject({
+      userId: "user_1",
+      code: "resource_missing",
+      statusCode: 400,
+    });
+    // Sentry's tags are ids and codes as well.
+    expect(sentryException).toHaveBeenCalledTimes(1);
+    expect(render(sentryException.mock.calls[0][1])).not.toContain(MARKER_EMAIL);
+    expect(sentryException.mock.calls[0][1].tags.userId).toBe("user_1");
+  });
+});
+
 describe("log audit · Stripe webhook handler failure", () => {
   // A failure INSIDE the handler (after the signature check) is printed by the
   // route and the event is handed back to Stripe. What it prints is formatted
@@ -3330,6 +3559,72 @@ describe("log audit · Stripe webhook handler failure", () => {
     expect(printed).toContain("Stripe webhook handler error");
     expect(printed).toContain("DrizzleQueryError");
     expect(printed).toContain("57P01");
+  });
+
+  it("a claim that cannot be released (#515) raises the alert line by event id and type only — not the failure that preceded it", async () => {
+    // The handler fails with the buyer's address in the driver's text (the
+    // class Drizzle wraps a failed statement in), and both attempts to
+    // release the claim fail after it.
+    class DrizzleQueryError extends Error {
+      constructor(message: string, cause: unknown) {
+        super(message, { cause });
+        this.name = "DrizzleQueryError";
+      }
+    }
+    select.mockImplementation(() => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => {
+            throw new DrizzleQueryError(
+              `Failed query: select … params: ${MARKER_EMAIL}`,
+              Object.assign(new Error(`connection lost for ${MARKER_NAME}`), {
+                name: "PostgresError",
+                code: "57P01",
+              }),
+            );
+          },
+        }),
+      }),
+    }));
+    const asNode = captureConsoleAsNode();
+
+    const pending = deliverGuestSub();
+    // deliverGuestSub installs a succeeding DELETE; replaced before the route
+    // gets past its first await, so both release attempts fail.
+    del.mockImplementation(() => ({
+      where: async () => {
+        throw Object.assign(new Error('Failed query: delete from "stripe_events"'), {
+          cause: Object.assign(new Error("terminating connection"), {
+            name: "PostgresError",
+            code: "57P01",
+          }),
+        });
+      },
+    }));
+    const res = await pending;
+
+    expect(res.status).toBe(500);
+    expect(del).toHaveBeenCalledTimes(2); // one retry, then the alert
+    const printed = asNode();
+    for (const marker of [MARKER_EMAIL, MARKER_NAME]) {
+      expect(printed).not.toContain(marker);
+    }
+    const alert = vi
+      .mocked(console.error)
+      .mock.calls.find((call) => String(call[0]).startsWith("STRIPE_WEBHOOK_ALERT claim stuck"));
+    expect(alert).toBeDefined();
+    // Exactly the event's id and type — nothing else rides on the line.
+    expect(alert?.slice(1)).toEqual([
+      { eventId: "evt_marker", eventType: "customer.subscription.created" },
+    ]);
+    // Sentry gets the DELETE's own failure (it binds the event id alone), tagged by ids.
+    expect(sentryException).toHaveBeenCalledTimes(1);
+    const [reported, context] = sentryException.mock.calls[0];
+    expect(render(reported)).not.toContain(MARKER_EMAIL);
+    expect(context).toEqual({
+      level: "error",
+      tags: { eventId: "evt_marker", eventType: "customer.subscription.created" },
+    });
   });
 });
 

@@ -18,3 +18,21 @@ export const ACCESS_GRANTING_STATUSES = [
   "trialing",
   "past_due",
 ] as const;
+
+// Stripe statuses under which a subscription still holds its owner's access
+// slot — exactly the ones the mirror writes as an access-granting status
+// (`paused` → past_due; `unpaid` → canceled, lib/subscription-mirror.ts).
+// Asked of ANOTHER subscription before a stale row of it is believed or
+// ignored (#515 №108): by the mirror's duplicate guard and by the guest
+// claim's rebind check. lib/subscription-mirror.status.test.ts pins it to
+// the mirror's mapping, status by status.
+const STRIPE_STATUSES_HOLDING_ACCESS: readonly string[] = [
+  "active",
+  "trialing",
+  "past_due",
+  "paused",
+];
+
+export function liveAtStripe(status: string): boolean {
+  return STRIPE_STATUSES_HOLDING_ACCESS.includes(status);
+}
