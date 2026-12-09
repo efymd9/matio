@@ -334,10 +334,10 @@ export default defineConfig({
       //   CI прогона 48310513273 этой ветки: 84.22/81.27/76.33/82.85, минус
       //   0.1, вниз до десятых).
       thresholds: {
-        lines: 84.5,
-        functions: 81.3,
-        branches: 76.6,
-        statements: 83.1,
+        lines: 85.0,
+        functions: 81.5,
+        branches: 77.2,
+        statements: 83.6,
       },
     },
 
