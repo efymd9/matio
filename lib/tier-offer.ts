@@ -135,5 +135,11 @@ export function buildCheckoutHref(p: {
   return qs ? `/checkout?${qs}` : "/checkout";
 }
 
-/** Width at which the chooser switches from rows to cards — `--breakpoint-tablet` in app/globals.css (pinned by a test). */
+/**
+ * Width at which the chooser switches from rows to cards. Tailwind compiles only
+ * class strings written out in full, so components/site/tier-chooser.tsx writes
+ * this number as a literal; this constant is the value those literals are
+ * checked against, and it is itself pinned to `--breakpoint-tablet` in
+ * app/globals.css (both by lib/tier-offer.test.ts).
+ */
 export const TIER_CARDS_MIN_WIDTH_PX = 834;

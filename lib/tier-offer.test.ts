@@ -235,4 +235,16 @@ describe("TIER_CARDS_MIN_WIDTH_PX", () => {
     const css = readFileSync(join(__dirname, "..", "app", "globals.css"), "utf8");
     expect(css).toContain(`--breakpoint-tablet: ${TIER_CARDS_MIN_WIDTH_PX}px;`);
   });
+
+  it("is the width every container query in the tier chooser uses", () => {
+    const src = readFileSync(
+      join(__dirname, "..", "components", "site", "tier-chooser.tsx"),
+      "utf8",
+    );
+    const widths = [...src.matchAll(/@container\(min-width:(\d+)px/g)].map(
+      (m) => Number(m[1]),
+    );
+    expect(widths.length).toBeGreaterThan(0);
+    expect(new Set(widths)).toEqual(new Set([TIER_CARDS_MIN_WIDTH_PX]));
+  });
 });
