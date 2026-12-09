@@ -281,6 +281,64 @@ describe("Paywall — several plans on sale: the chooser is the wall (#537)", ()
     ).toBeNull();
   });
 
+  it("hands the chooser the offer's greetings flag: off — no greeting promised", () => {
+    const { container } = render(
+      <Paywall showSlug="the-scarlet-oath" variant="tier" tierOffer={MULTI} />,
+    );
+
+    expect(screen.getByTestId("tier-rows")).toBeTruthy();
+    expect(container.textContent).not.toMatch(/greeting/i);
+  });
+
+  it("hands the chooser the offer's greetings flag: on — the greeting perks are listed", () => {
+    const { container } = render(
+      <Paywall
+        showSlug="the-scarlet-oath"
+        variant="tier"
+        tierOffer={{ ...MULTI, greetings: true }}
+      />,
+    );
+
+    expect(container.textContent).toMatch(/greeting/i);
+    expect(
+      within(screen.getByTestId("tier-cards")).getByText(
+        "A monthly video greeting from Adrian & Victoria",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("carries the show, the episode and the playhead into every chooser link", () => {
+    render(
+      <Paywall
+        showSlug="the-scarlet-oath"
+        episodeId="ep-3"
+        resumeSeconds={128}
+        variant="tier"
+        tierOffer={MULTI}
+      />,
+    );
+
+    const rows = within(screen.getByTestId("tier-rows"));
+    const cta = () => rows.getByRole("link", { name: /^Continue with/ });
+    expect(cta().getAttribute("href")).toBe(
+      "/checkout?show=the-scarlet-oath&ep=ep-3&resume=128",
+    );
+    fireEvent.click(rows.getByRole("radio", { name: /^Standard/ }));
+    expect(cta().getAttribute("href")).toBe(
+      "/checkout?show=the-scarlet-oath&ep=ep-3&resume=128&tier=standard",
+    );
+
+    const card = within(screen.getByTestId("tier-cards")).getByRole("link", {
+      name: /^Choose Standard/,
+    });
+    const params = new URL(card.getAttribute("href")!, "https://matio.test")
+      .searchParams;
+    expect(params.get("show")).toBe("the-scarlet-oath");
+    expect(params.get("ep")).toBe("ep-3");
+    expect(params.get("resume")).toBe("128");
+    expect(params.get("tier")).toBe("standard");
+  });
+
   it("the legacy trial wall never offers a plan choice", () => {
     render(
       <Paywall showSlug="the-scarlet-oath" variant="trial" tierOffer={MULTI} />,

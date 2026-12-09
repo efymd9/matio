@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { prerender } from "react-dom/static";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -130,6 +132,15 @@ describe("«Last updated»", () => {
     expect(s5).toContain("before you confirm");
     expect(s5).toContain("If you became a member before December 9, 2026");
     expect(s5.toLowerCase()).not.toContain("greeting");
+  });
+
+  // The §5 cut-off is the tiers edition's own date, a constant of its own —
+  // never the page's moving «Last updated», which a later edit will change.
+  it("/terms §5 dates the cut-off from the tiers edition, not «Last updated»", () => {
+    const src = readFileSync(join(__dirname, "terms", "page.tsx"), "utf8");
+    expect(src).toContain('const TIERS_EDITION_DATE = "December 9, 2026";');
+    expect(src).toContain("If you became a member before {TIERS_EDITION_DATE}");
+    expect(src).not.toContain("If you became a member before {LAST_UPDATED}");
   });
 
   // #466 — the banner for every country is a new edition of /cookies.

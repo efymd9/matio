@@ -122,11 +122,15 @@ describe("TierChooser — cards (desktop)", () => {
     renderChooser();
 
     const standard = within(cards().getByRole("region", { name: "Standard" }));
-    expect(standard.getByRole("link", { name: "Choose Standard" }).getAttribute("href")).toBe(
+    expect(standard.getByRole("link", { name: "Choose Standard · $14.99/mo" }).getAttribute("href")).toBe(
       "/checkout?show=s&ep=e&resume=128&tier=standard",
     );
+    // The price rides in the accessible name, after the visible words.
+    expect(standard.getByRole("link", { name: /^Choose Standard/ }).textContent).toBe(
+      "Choose Standard",
+    );
     const premium = within(cards().getByRole("region", { name: "Premium" }));
-    expect(premium.getByRole("link", { name: "Choose Premium" }).getAttribute("href")).toBe(
+    expect(premium.getByRole("link", { name: "Choose Premium · $25/mo" }).getAttribute("href")).toBe(
       "/checkout?show=s&ep=e&resume=128",
     );
     expect(premium.getByText("$25")).toBeTruthy();
@@ -186,7 +190,7 @@ describe("TierChooser — analytics", () => {
 
   it("a card reports the cards layout", () => {
     renderChooser();
-    fireEvent.click(cards().getByRole("link", { name: "Choose Superfan" }));
+    fireEvent.click(cards().getByRole("link", { name: "Choose Superfan · $49/mo" }));
 
     expect(posthog.capturePostHog).toHaveBeenCalledWith("signup_cta_clicked", {
       auth: "signed_in",
@@ -199,7 +203,7 @@ describe("TierChooser — analytics", () => {
   it("on /subscribe nothing is reported (that page has its own measurement)", () => {
     renderChooser({ surface: "subscribe" });
     fireEvent.click(rowsCta());
-    fireEvent.click(cards().getByRole("link", { name: "Choose Standard" }));
+    fireEvent.click(cards().getByRole("link", { name: "Choose Standard · $14.99/mo" }));
 
     expect(posthog.capturePostHog).not.toHaveBeenCalled();
   });

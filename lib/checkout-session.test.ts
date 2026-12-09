@@ -4,6 +4,7 @@ vi.mock("server-only", () => ({}));
 
 import {
   getOfferedTiers,
+  getTierOffer,
   resolveCheckoutPrice,
   warnOnTierAmountDrift,
 } from "./checkout-session";
@@ -41,6 +42,28 @@ describe("getOfferedTiers", () => {
     const tiers = getOfferedTiers();
     expect(tiers.map((t) => t.key)).toEqual(["standard", "premium", "superfan"]);
     expect(JSON.stringify(tiers)).not.toContain("price_");
+  });
+});
+
+describe("getTierOffer", () => {
+  it.each([[undefined], ["0"], ["true"]])(
+    "announces no greetings with TIER_GREETINGS_ENABLED=%j",
+    (value) => {
+      offer({ premium: "price_monthly", superfan: "price_dummy_superfan" });
+      if (value === undefined) vi.stubEnv("TIER_GREETINGS_ENABLED", undefined);
+      else vi.stubEnv("TIER_GREETINGS_ENABLED", value);
+
+      expect(getTierOffer().greetings).toBe(false);
+    },
+  );
+
+  it('announces greetings with TIER_GREETINGS_ENABLED="1" — and still offers the configured tiers', () => {
+    offer({ premium: "price_monthly", superfan: "price_dummy_superfan" });
+    vi.stubEnv("TIER_GREETINGS_ENABLED", "1");
+
+    const o = getTierOffer();
+    expect(o.greetings).toBe(true);
+    expect(o.tiers.map((t) => t.key)).toEqual(["premium", "superfan"]);
   });
 });
 

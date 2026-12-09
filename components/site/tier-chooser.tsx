@@ -117,13 +117,19 @@ export function TierChooser({
 
   const paywall = surface === "paywall";
   // Literal class strings (Tailwind only sees what is written out). The
-  // wall's breakpoint has a height clause: a landscape phone is wide enough
-  // for cards but not tall enough. /subscribe scrolls, so width alone.
+  // wall's breakpoint has a height clause: the cards' panel does not scroll
+  // in practice, so cards show only where all three "Choose" buttons fit
+  // in the box — a landscape phone or a short tablet gets rows, whose CTA
+  // is pinned. Measured in Chromium, three plans: the tallest need is 620px
+  // at the narrowest width (834) with the greeting perks on (563 off; from
+  // 1024 wide 572 on / 524 off), so 640 leaves 20px for text wrapping a
+  // line differently — and a 1366×768 laptop's ~650px box still gets cards.
+  // /subscribe scrolls, so width alone.
   const rowsAuto = paywall
-    ? "[@container(min-width:834px)_and_(min-height:520px)]:hidden"
+    ? "[@container(min-width:834px)_and_(min-height:640px)]:hidden"
     : "[@container(min-width:834px)]:hidden";
   const cardsAuto = paywall
-    ? "hidden [@container(min-width:834px)_and_(min-height:520px)]:flex"
+    ? "hidden [@container(min-width:834px)_and_(min-height:640px)]:flex"
     : "hidden [@container(min-width:834px)]:flex";
 
   const rows =
@@ -410,6 +416,9 @@ function Cards({
               href={buildCheckoutHref({ ...checkout, tier: tier.key })}
               prefetch={false}
               onClick={() => onChoose(tier.key, "cards")}
+              // The visible text names the plan; the accessible name adds
+              // its price after it (label-in-name: the visible words first).
+              aria-label={`${tiersEn.chooser.choose(tiersEn.names[tier.key])} · ${formatTierPrice(tier.priceCents)}${tiersEn.chooser.perMonthShort}`}
               className={highlighted ? TIER_PRIMARY_CTA : SECONDARY_CTA}
             >
               {tiersEn.chooser.choose(tiersEn.names[tier.key])}

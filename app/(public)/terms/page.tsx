@@ -40,6 +40,13 @@ export async function generateMetadata(): Promise<Metadata> {
 
 const LAST_UPDATED = "December 9, 2026";
 
+// The edition that introduced the three plans (#537): §5's cut-off for
+// members who joined before it and so stay on Premium at $25. A fixed date
+// in the past — it must NEVER move with LAST_UPDATED, or a later edit of
+// the Terms would silently re-date the sentence and make it false for
+// everyone who bought another plan in between.
+const TIERS_EDITION_DATE = "December 9, 2026";
+
 export default async function TermsPage() {
   const { t } = await getDict();
   const embed = await isAppEmbed();
@@ -192,7 +199,7 @@ function TermsEn() {
           browser and connection.
         </p>
         <p>
-          If you became a member before {LAST_UPDATED}, your membership became
+          If you became a member before {TIERS_EDITION_DATE}, your membership became
           the Premium plan at USD $25 per month; this version of the Terms
           does not change your plan or your price, and you stay on it unless
           you change plans.

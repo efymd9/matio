@@ -251,6 +251,32 @@ describe("/subscribe for a buyer — plans on sale (#537)", () => {
     ).toBeNull();
   });
 
+  it("greeting perks off while TIER_GREETINGS_ENABLED is unset: no greeting anywhere", async () => {
+    PLANS_ON_SALE();
+    vi.stubEnv("TIER_GREETINGS_ENABLED", undefined);
+    h.rows = [];
+    const { container } = render(
+      await SubscribePage({ searchParams: Promise.resolve({}) }),
+    );
+
+    expect(screen.getAllByRole("radio")).toHaveLength(3);
+    expect(container.textContent).not.toMatch(/greeting/i);
+  });
+
+  it('greeting perks on with TIER_GREETINGS_ENABLED="1": Premium promises the monthly greeting', async () => {
+    PLANS_ON_SALE();
+    vi.stubEnv("TIER_GREETINGS_ENABLED", "1");
+    h.rows = [];
+    render(await SubscribePage({ searchParams: Promise.resolve({}) }));
+
+    const premiumCard = within(
+      screen.getByTestId("tier-cards"),
+    ).getByRole("region", { name: "Premium" });
+    expect(
+      within(premiumCard).getByText(tiersEn.perk.monthlyGreeting),
+    ).toBeTruthy();
+  });
+
   it("preselects the plan named in ?tier", async () => {
     PLANS_ON_SALE();
     h.rows = [];

@@ -205,7 +205,7 @@ export const PaywallLaptopCards: Story = {
     await expect(canvas.getAllByRole("region")).toHaveLength(3);
     for (const name of ["Standard", "Premium", "Superfan"]) {
       const link = within(canvas.getByRole("region", { name })).getByRole("link", {
-        name: `Choose ${name}`,
+        name: new RegExp(`^Choose ${name} · \\$[\\d.]+/mo$`),
       });
       const bg = getComputedStyle(link).backgroundImage;
       if (name === "Premium") await expect(bg).toContain("linear-gradient");
@@ -213,6 +213,80 @@ export const PaywallLaptopCards: Story = {
     }
     await expect(readTierLayout(frameOf(canvasElement))).toBe("cards");
   },
+};
+
+// The wall's breakpoint (TIER_PAYWALL_CARDS_MIN_HEIGHT_PX): cards only where
+// every card's button is in view without scrolling, with or without the
+// greeting perks — 834 wide is the narrowest, so the tallest, case. Just
+// above it: cards, all three Choose links inside the frame and the panel.
+// Just below: rows, the pinned CTA inside the frame.
+async function expectCardsWithButtonsInView(canvasElement: HTMLElement) {
+  const canvas = within(canvasElement);
+  await expect(display(canvas.getByTestId("tier-rows"))).toBe("none");
+  await expect(display(canvas.getByTestId("tier-cards"))).not.toBe("none");
+  await expect(readTierLayout(frameOf(canvasElement))).toBe("cards");
+  const frame = frameOf(canvasElement).getBoundingClientRect();
+  const panel = canvas
+    .getByTestId("tier-cards")
+    .firstElementChild!.getBoundingClientRect();
+  const links = within(canvas.getByTestId("tier-cards")).getAllByRole("link", {
+    name: /^Choose /,
+  });
+  await expect(links).toHaveLength(3);
+  for (const link of links) {
+    const rect = link.getBoundingClientRect();
+    await expect(inside(rect, frame)).toBe(true);
+    await expect(inside(rect, panel)).toBe(true);
+  }
+}
+
+async function expectRowsWithCtaInView(canvasElement: HTMLElement) {
+  const canvas = within(canvasElement);
+  await expect(display(canvas.getByTestId("tier-cards"))).toBe("none");
+  await expect(display(canvas.getByTestId("tier-rows"))).not.toBe("none");
+  await expect(readTierLayout(frameOf(canvasElement))).toBe("rows");
+  await expect(
+    inside(
+      rowsCta(canvasElement).getBoundingClientRect(),
+      frameOf(canvasElement).getBoundingClientRect(),
+    ),
+  ).toBe(true);
+}
+
+export const PaywallBreakpointCards: Story = {
+  parameters: { frame: { w: 834, h: 640 } },
+  play: async ({ canvasElement }) => expectCardsWithButtonsInView(canvasElement),
+};
+
+export const PaywallBreakpointRows: Story = {
+  parameters: { frame: { w: 834, h: 639 } },
+  play: async ({ canvasElement }) => expectRowsWithCtaInView(canvasElement),
+};
+
+export const PaywallBreakpointCardsGreetings: Story = {
+  args: { greetings: true },
+  parameters: { frame: { w: 834, h: 640 } },
+  play: async ({ canvasElement }) => expectCardsWithButtonsInView(canvasElement),
+};
+
+export const PaywallBreakpointRowsGreetings: Story = {
+  args: { greetings: true },
+  parameters: { frame: { w: 834, h: 639 } },
+  play: async ({ canvasElement }) => expectRowsWithCtaInView(canvasElement),
+};
+
+// The box the reviewer saw fail: 834×520 used to get cards with every
+// button below the fold. Rows now.
+export const PaywallShortTablet: Story = {
+  parameters: { frame: { w: 834, h: 520 } },
+  play: async ({ canvasElement }) => expectRowsWithCtaInView(canvasElement),
+};
+
+// A 1366×768 laptop's player box keeps cards, greetings on too.
+export const PaywallLaptopCardsGreetings: Story = {
+  args: { greetings: true },
+  parameters: { frame: { w: 1366, h: 650 } },
+  play: async ({ canvasElement }) => expectCardsWithButtonsInView(canvasElement),
 };
 
 // 834×1112 tablet portrait: exactly the tablet breakpoint — cards.

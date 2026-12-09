@@ -143,3 +143,12 @@ export function buildCheckoutHref(p: {
  * app/globals.css (both by lib/tier-offer.test.ts).
  */
 export const TIER_CARDS_MIN_WIDTH_PX = 834;
+
+/**
+ * Height from which the in-player paywall shows cards instead of rows (the
+ * /subscribe page scrolls and has no height clause). Below it the three
+ * "Choose" buttons would not all fit in the wall's box. Same arrangement as
+ * the width: the component writes the literal, lib/tier-offer.test.ts pins
+ * it to this value.
+ */
+export const TIER_PAYWALL_CARDS_MIN_HEIGHT_PX = 640;

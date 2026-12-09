@@ -7,6 +7,7 @@ import {
   defaultOfferedTier,
   formatTierPrice,
   TIER_CARDS_MIN_WIDTH_PX,
+  TIER_PAYWALL_CARDS_MIN_HEIGHT_PX,
   tierGreetingsEnabled,
   tierPerks,
   tierSummary,
@@ -246,5 +247,13 @@ describe("TIER_CARDS_MIN_WIDTH_PX", () => {
     );
     expect(widths.length).toBeGreaterThan(0);
     expect(new Set(widths)).toEqual(new Set([TIER_CARDS_MIN_WIDTH_PX]));
+    const heights = [...src.matchAll(/@container\(min-width:\d+px\)_and_\(min-height:(\d+)px/g)].map(
+      (m) => Number(m[1]),
+    );
+    // The paywall's two literals: rows hidden, cards shown.
+    expect(heights).toEqual([
+      TIER_PAYWALL_CARDS_MIN_HEIGHT_PX,
+      TIER_PAYWALL_CARDS_MIN_HEIGHT_PX,
+    ]);
   });
 });
