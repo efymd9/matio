@@ -4,6 +4,8 @@
 // retries the invoice over several days; during that window the user
 // should still be able to watch and to update their card via the
 // Customer Portal (which is where they'll go to fix the situation).
+// Once Stripe gives up retrying (`unpaid`) the mirror writes `canceled`, so
+// that state never lands in this set (lib/subscription-mirror.ts).
 //
 // Universal on purpose (no `server-only`): the constant is read by the
 // account-erasure core (lib/erase-user.ts), which `scripts/erase-user.ts`

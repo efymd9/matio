@@ -14,10 +14,13 @@ import {
   trialSessions,
 } from "@/db/schema";
 import { stampVisitorWallSeen } from "@/lib/visitor";
+import { EMAIL_RE, normalizeEmailAddress } from "@/lib/email-address";
+import { isUuid } from "@/lib/is-uuid";
 import { paymentsEnabled, signupRequired } from "@/lib/free-mode";
 import { getLocale } from "@/lib/i18n/server";
 import {
   clampPositionSeconds,
+  parseWatchProgressInput,
   saveWatchProgressForUser,
 } from "@/lib/watch-progress";
 import { saveWatchSegmentsFor } from "@/lib/watch-segments-write";
@@ -46,11 +49,21 @@ export async function saveWatchProgress(
   const { userId } = await auth();
   if (!userId) return;
 
+  // The shape check the app's POST /api/v1/progress runs, shared: a server
+  // action is a public POST endpoint, and a forged argument must end here
+  // as the same silent return, never as a database throw.
+  const parsed = parseWatchProgressInput({ episodeId, positionSeconds, completed });
+  if (!parsed.ok) return;
+
   // The SITE's view of payments — never the app's APP_FREE_WITH_ACCOUNT
   // lever (#476): the web stays paid whatever the app is told.
-  await saveWatchProgressForUser(userId, episodeId, positionSeconds, completed, {
-    paymentsOn: paymentsEnabled(),
-  });
+  await saveWatchProgressForUser(
+    userId,
+    parsed.value.episodeId,
+    parsed.value.positionSeconds,
+    parsed.value.completed,
+    { paymentsOn: paymentsEnabled() },
+  );
 }
 
 // Audience-retention counter flush. The player marks each 10s bucket the
@@ -110,6 +123,10 @@ export async function saveTrialPosition(
   const sessionToken = (await cookies()).get(TRIAL_COOKIE)?.value;
   if (!sessionToken) return;
 
+  // The id's shape before it reaches `episodes.id = …` (a non-uuid is a
+  // database throw there) — the same isUuid the signed-in save and the
+  // app's routes check with.
+  if (!isUuid(episodeId)) return;
   const clamped = clampPositionSeconds(positionSeconds);
   if (clamped === null) return;
 
@@ -185,11 +202,9 @@ export async function saveTrialPosition(
     );
 }
 
-// RFC 5322 email regex would be 100+ chars and still wouldn't fully
-// validate. We just need to reject obvious garbage before the DB
-// constraint catches duplicates — keep this lax and let Resend do the
-// real deliverability check at send time.
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// The address's shape: the lax check every public form shares
+// (lib/email-address.ts) — Resend does the real deliverability check at send
+// time.
 const EMAIL_MAX_LEN = 254; // RFC 3696 — full address upper bound
 
 export type ShowReminderResult =
@@ -222,10 +237,10 @@ export async function subscribeToShowReminder(input: {
   showId: string;
   email: string;
 }): Promise<ShowReminderResult> {
-  const rawEmail = typeof input.email === "string" ? input.email.trim() : "";
-  // Lowercase before hitting the unique constraint — otherwise
-  // "Alice@Example.com" and "alice@example.com" map to two rows.
-  const email = rawEmail.toLowerCase();
+  // Lowercased before hitting the unique constraint — otherwise
+  // "Alice@Example.com" and "alice@example.com" map to two rows — and NUL
+  // removed, which Postgres text refuses (a 22021 on the upsert).
+  const email = normalizeEmailAddress(input?.email);
   if (
     !email ||
     email.length > EMAIL_MAX_LEN ||
@@ -234,8 +249,9 @@ export async function subscribeToShowReminder(input: {
     return { ok: false, reason: "invalid_email" };
   }
 
-  const showId =
-    typeof input.showId === "string" && input.showId ? input.showId : null;
+  // A uuid before the lookup: anything else is a 22P02 in `shows.id = …`,
+  // which would leave the action as a throw instead of this typed answer.
+  const showId = isUuid(input?.showId) ? input.showId : null;
   if (!showId) return { ok: false, reason: "invalid_show" };
 
   // Verify the show exists, is published, and not soft-deleted. Without
@@ -335,7 +351,7 @@ export async function markSignupWallShown(showId: string) {
   await stampVisitorWallSeen();
   const sessionToken = (await cookies()).get(TRIAL_COOKIE)?.value;
   if (!sessionToken) return;
-  if (typeof showId !== "string" || showId.length === 0) return;
+  if (!isUuid(showId)) return;
   try {
     await stampSignupWall(sessionToken, showId);
   } catch {

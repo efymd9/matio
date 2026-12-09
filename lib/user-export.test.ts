@@ -366,7 +366,7 @@ describe("export and erasure find the same rows (#340)", () => {
     const erase = eraseRecorder();
     await previewErasure(USER_ID, {
       db: erase.db,
-      getStripe: () => ({ subscriptions: { update: vi.fn() }, customers: { search: vi.fn(async () => ({ data: [], has_more: false })) } }),
+      getStripe: () => ({ subscriptions: { update: vi.fn(), retrieve: vi.fn() }, customers: { search: vi.fn(async () => ({ data: [], has_more: false })) } }),
       posthog: null,
     });
 

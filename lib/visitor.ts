@@ -4,6 +4,8 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { cookies, headers } from "next/headers";
 import { db } from "@/db";
 import { users, visitorDays, visitors } from "@/db/schema";
+import { checkoutRateLimited } from "@/lib/checkout-rate-limit";
+import { getClientIp, hashClientIp } from "@/lib/trial";
 import { isValidAid, VISITOR_COOKIE } from "@/lib/visitor-cookie";
 
 // ---------------------------------------------------------------------------
@@ -11,6 +13,20 @@ import { isValidAid, VISITOR_COOKIE } from "@/lib/visitor-cookie";
 // best-effort by contract: callers sit on hot paths (beacon route, watch
 // page render, signup-wall mount) and a failed write must never surface.
 // ---------------------------------------------------------------------------
+
+// New visitors (aids with no `visitors` row yet) the ledger accepts per
+// client-IP bucket per clock-hour — the bucket is lib/ip-bucket.ts:ipBucket
+// (IPv4 by address, IPv6 by /64), counted in guest_checkout_attempts under
+// `visit:` + its HMAC, like every other per-IP brake. The aid's shape is
+// not what bounds how many visitor rows one network can add — this count
+// is. Generous on purpose: a mobile-carrier CGNAT pool or a campus wifi
+// puts many REAL new visitors behind one address, and a visitor over the cap
+// is simply not recorded (an undercount of the Visitors KPI, never a broken
+// page). Env-overridable so a false positive can be answered without a code
+// change. Known aids never touch the counter.
+export const VISIT_RATELIMIT_PER_HOUR = Number(
+  process.env.VISIT_RATELIMIT_PER_HOUR ?? 100,
+);
 
 const REFERRER_MAX_LEN = 300;
 const PATH_MAX_LEN = 200;
@@ -48,12 +64,30 @@ export type FirstVisitMeta = {
 // meta-less wall write permanently NULL the UTM/referrer columns for
 // exactly the ad-sourced cohort the dashboard slices by. Flags are
 // monotonic within a day: false → true, never back.
+//
+// Every writer of the ledger comes through here (the beacon route, the wall
+// stamp from the SignupWall server action and the token route's 403), so the
+// new-visitor brake lives here too: an aid with no row yet is counted against
+// its client-IP bucket first, and over VISIT_RATELIMIT_PER_HOUR nothing is
+// written at all. The brake fails open (checkoutRateLimited). Reads the
+// request's headers itself — every caller runs inside a request.
 export async function recordVisitorDay(
   aid: string,
   flags: VisitorDayFlags,
   meta: FirstVisitMeta = {},
 ): Promise<void> {
   if (!isValidAid(aid)) return;
+  const [known] = await db
+    .select({ aid: visitors.aid })
+    .from(visitors)
+    .where(eq(visitors.aid, aid))
+    .limit(1);
+  if (!known) {
+    const ip = getClientIp({ headers: await headers() });
+    if (await checkoutRateLimited("visit:" + hashClientIp(ip), VISIT_RATELIMIT_PER_HOUR)) {
+      return;
+    }
+  }
   await db
     .insert(visitors)
     .values({

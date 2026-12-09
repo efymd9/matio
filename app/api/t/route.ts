@@ -8,9 +8,12 @@ export const runtime = "nodejs";
 
 // First-party visit beacon ("t" for tracking). Called by VisitBeacon via
 // navigator.sendBeacon on every route change. The aid comes ONLY from the
-// httpOnly cookie (never the body), so a hostile client can dirty its own
-// visit row and nothing else. Always 204 — a beacon has no reader, and an
-// analytics failure must never surface as a network error in the console.
+// httpOnly cookie (never the body), so a request writes the visit row of the
+// aid it carries and no other. How many NEW visitor rows one network can add
+// per hour is bounded in the shared writer
+// (lib/visitor.ts:recordVisitorDay, VISIT_RATELIMIT_PER_HOUR). Always 204 — a
+// beacon has no reader, and an analytics failure must never surface as a
+// network error in the console.
 //
 // Body (JSON): { p: pathname, r: document.referrer, q: location.search }.
 // r/q are used exclusively for the write-once first-visit meta on the

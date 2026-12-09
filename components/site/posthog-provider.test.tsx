@@ -1,8 +1,12 @@
-/** @vitest-environment jsdom */
+/**
+ * @vitest-environment jsdom
+ * @vitest-environment-options { "url": "https://matio.tv/" }
+ */
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CONSENT_VERSION, type ConsentRecord } from "@/lib/cookie-consent";
+import { documentLoadedOn } from "@/lib/test-support/navigation-entry";
 
 // The provider dynamic-imports posthog-js after consent; the mock records the
 // init call so the suite can read the options the real SDK would receive,
@@ -325,5 +329,102 @@ describe("PostHogProvider — before_send drops what an admin screen produced", 
 
     const unparsable = { event: "show_viewed", properties: { $current_url: "not a url" } };
     expect(send(unparsable)).toBe(unparsable);
+  });
+
+  it("keeps an event whose /admin URL is ANOTHER site's — a referrer from a CMS admin page is not one of our screens", async () => {
+    const send = await beforeSend();
+
+    const fromElsewhere = {
+      event: "$pageview",
+      properties: {
+        $current_url: "https://matio.tv/",
+        $referrer: "https://partner.example/admin/campaigns/42",
+        $set_once: { $initial_referrer: "https://partner.example/admin/campaigns/42" },
+      },
+    };
+    expect(send(fromElsewhere)).toBe(fromElsewhere);
+    // Our own origin's admin URL in the same slot is still dropped.
+    expect(
+      send({
+        event: "$pageview",
+        properties: { $current_url: "https://matio.tv/", $referrer: ADMIN },
+      }),
+    ).toBeNull();
+  });
+});
+
+// lib/ad-pixels.ts: /unsubscribe's URL carries the subscriber's address. A
+// document loaded on it never starts the SDK — not even when a root-layout
+// refresh mounts this provider there later, on an ordinary page — and in any
+// other document it is treated like an admin screen.
+describe("PostHogProvider — /unsubscribe and documents born on a tracker-free page", () => {
+  const UNSUBSCRIBE = "https://matio.tv/unsubscribe?e=ZXhhbXBsZQ&t=dummy-token";
+  let undo: (() => void) | null = null;
+  afterEach(() => {
+    undo?.();
+    undo = null;
+  });
+
+  it("a document loaded on /unsubscribe never imports the SDK, wherever it goes next", async () => {
+    undo = documentLoadedOn(UNSUBSCRIBE);
+    const { rerender } = render(<PostHogProvider initialConsent={consented} />);
+    await settle();
+    navigate(rerender, "/unsubscribe");
+    navigate(rerender, "/shows/some-show");
+    await settle();
+
+    expect(ph.imports).toBe(0);
+    expect(ph.init).not.toHaveBeenCalled();
+  });
+
+  it("a document loaded on an admin page never imports it either", async () => {
+    undo = documentLoadedOn("https://matio.tv/admin/careers/abc");
+    render(<PostHogProvider initialConsent={consented} />);
+    await settle();
+    expect(ph.imports).toBe(0);
+  });
+
+  it("a client-side visit to /unsubscribe sends no $pageview and pauses replay; the way out counts", async () => {
+    const view = render(<PostHogProvider initialConsent={consented} />);
+    await waitFor(() => expect(ph.init).toHaveBeenCalledTimes(1));
+    const options = ph.init.mock.calls[0][1] as Record<string, unknown>;
+    const sdk = fakeSdk();
+    await act(async () => {
+      (options.loaded as (instance: typeof sdk) => void)(sdk);
+    });
+
+    navigate(view.rerender, "/unsubscribe");
+    expect(sdk.capture.mock.calls).toEqual([["$pageview"]]);
+    expect(sdk.stopSessionRecording).toHaveBeenCalledTimes(1);
+
+    navigate(view.rerender, "/");
+    expect(sdk.capture.mock.calls).toEqual([["$pageview"], ["$pageview"]]);
+    expect(sdk.startSessionRecording.mock.calls).toEqual([[]]);
+  });
+
+  it("before_send drops an event that carries a tracker-free URL in any property", async () => {
+    const options = await initOptions();
+    const send = options.before_send as (event: unknown) => unknown;
+
+    for (const properties of [
+      { $current_url: UNSUBSCRIBE },
+      { $current_url: "https://matio.tv/", $referrer: UNSUBSCRIBE },
+      { $current_url: "https://matio.tv/", $session_entry_url: UNSUBSCRIBE },
+      { $current_url: "https://matio.tv/", $set_once: { $initial_current_url: UNSUBSCRIBE } },
+      { $current_url: "https://matio.tv/", $set: { $referrer: UNSUBSCRIBE } },
+    ]) {
+      expect(send({ event: "$pageview", properties }), JSON.stringify(properties)).toBeNull();
+    }
+
+    const ordinary = {
+      event: "$pageview",
+      properties: {
+        $current_url: "https://matio.tv/shows/some-show",
+        $referrer: "https://matio.tv/",
+        $session_entry_url: "https://matio.tv/?utm_source=x",
+        $set_once: { $initial_current_url: "https://matio.tv/" },
+      },
+    };
+    expect(send(ordinary)).toBe(ordinary);
   });
 });

@@ -19,3 +19,18 @@ describe("isUuid", () => {
     expect(isUuid(value)).toBe(false);
   });
 });
+
+describe("isUuid — a value that is not a string", () => {
+  it.each([undefined, null, 42, {}, ["3f0c2a4e-8b1d-4c6a-9e2f-5a7b8c9d0e1f"]])(
+    "rejects %j without throwing",
+    (value) => {
+      expect(isUuid(value)).toBe(false);
+    },
+  );
+
+  it("accepts any version, as the Postgres uuid type does", () => {
+    // v7 (time-ordered) and the nil UUID — neither is v1–5.
+    expect(isUuid("018f3c4e-8b1d-7c6a-9e2f-5a7b8c9d0e1f")).toBe(true);
+    expect(isUuid("00000000-0000-0000-0000-000000000000")).toBe(true);
+  });
+});

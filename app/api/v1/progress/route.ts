@@ -8,9 +8,12 @@ import type { EpisodeProgressResponse, SaveProgressResponse } from "@/lib/api/ty
 import { apiError, apiOk, appPaymentsEnabled } from "@/lib/api/v1";
 import { isForeignKeyViolation } from "@/lib/db-errors";
 import { describeError } from "@/lib/observability";
+import { isUuid } from "@/lib/is-uuid";
 import {
+  parseWatchProgressInput,
   saveWatchProgressForUser,
   type SaveWatchProgressOutcome,
+  type WatchProgressInput,
 } from "@/lib/watch-progress";
 
 // POST /api/v1/progress — the app's watch-progress save.
@@ -35,8 +38,11 @@ import {
 
 export const runtime = "nodejs";
 
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const BAD_FIELD_MESSAGE: Record<keyof WatchProgressInput, string> = {
+  episodeId: "A valid episodeId is required.",
+  positionSeconds: "positionSeconds must be a number.",
+  completed: "completed must be a boolean.",
+};
 
 export async function GET(req: NextRequest) {
   const { userId } = await auth();
@@ -45,7 +51,7 @@ export async function GET(req: NextRequest) {
   }
 
   const episodeId = req.nextUrl.searchParams.get("episodeId");
-  if (!episodeId || !UUID_RE.test(episodeId)) {
+  if (!isUuid(episodeId)) {
     return apiError("bad_request", "A valid episodeId is required.");
   }
 
@@ -79,19 +85,17 @@ export async function POST(req: NextRequest) {
       ? (body as { episodeId?: unknown; positionSeconds?: unknown; completed?: unknown })
       : {};
 
-  if (typeof input.episodeId !== "string" || !UUID_RE.test(input.episodeId)) {
-    return apiError("bad_request", "A valid episodeId is required.");
-  }
-  if (typeof input.positionSeconds !== "number") {
-    return apiError("bad_request", "positionSeconds must be a number.");
-  }
-  if (typeof input.completed !== "boolean") {
-    return apiError("bad_request", "completed must be a boolean.");
+  // The same shape check the web's server action runs (lib/watch-progress.ts).
+  const parsed = parseWatchProgressInput({
+    episodeId: input.episodeId,
+    positionSeconds: input.positionSeconds,
+    completed: input.completed,
+  });
+  if (!parsed.ok) {
+    return apiError("bad_request", BAD_FIELD_MESSAGE[parsed.field]);
   }
 
-  const episodeId = input.episodeId;
-  const positionSeconds = input.positionSeconds;
-  const completed = input.completed;
+  const { episodeId, positionSeconds, completed } = parsed.value;
   // The APP's view of payments (#476) — the one the token route mints by:
   // under APP_FREE_WITH_ACCOUNT=1 an account plays a subscriber episode, so
   // its progress must save too, or «Up next» would break.

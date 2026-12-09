@@ -2,6 +2,7 @@ import "server-only";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { episodes, seasons, shows, watchDays, watchProgress } from "@/db/schema";
+import { isUuid } from "@/lib/is-uuid";
 import { hasActiveSubscription } from "@/lib/subscription-access";
 
 // The watch-progress write, shared by the web's server action
@@ -28,6 +29,41 @@ export function clampPositionSeconds(n: unknown): number | null {
   if (typeof n !== "number" || !Number.isFinite(n)) return null;
   if (n < 0 || n > POSITION_SECONDS_MAX) return null;
   return Math.floor(n);
+}
+
+// The shape check both surfaces run on a save's arguments BEFORE anything
+// is read: the app's POST /api/v1/progress answers a 400 naming the field,
+// the web's server action returns silently. Both are client-invocable, so a
+// forged argument must end here — an id that is not a uuid would otherwise
+// reach `episodes.id = …` as a 22P02 and leave the web action as a masked
+// throw in the error tracker. The position's RANGE is the write's own clamp
+// (clampPositionSeconds); only its type is checked here.
+export type WatchProgressInput = {
+  episodeId: string;
+  positionSeconds: number;
+  completed: boolean;
+};
+
+export function parseWatchProgressInput(input: {
+  episodeId: unknown;
+  positionSeconds: unknown;
+  completed: unknown;
+}):
+  | { ok: true; value: WatchProgressInput }
+  | { ok: false; field: keyof WatchProgressInput } {
+  if (!isUuid(input.episodeId)) return { ok: false, field: "episodeId" };
+  if (typeof input.positionSeconds !== "number") {
+    return { ok: false, field: "positionSeconds" };
+  }
+  if (typeof input.completed !== "boolean") return { ok: false, field: "completed" };
+  return {
+    ok: true,
+    value: {
+      episodeId: input.episodeId,
+      positionSeconds: input.positionSeconds,
+      completed: input.completed,
+    },
+  };
 }
 
 // Why a save did not happen. The web action ignores this (its contract is

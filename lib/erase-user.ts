@@ -45,8 +45,10 @@ import { isSubjectId } from "@/lib/user-export";
 //
 // Order, since #161/#179 (step 4 since #297, 4b since #376) and pinned by
 // the tests:
-//   1. a live Stripe subscription is set to cancel at period end
-//      (best-effort — the erasure never waits for Stripe);
+//   1. a live Stripe subscription is set to cancel at period end — and so
+//      is one the mirror stored as `canceled` that Stripe still holds open
+//      (`unpaid`), found by asking Stripe (best-effort — the erasure never
+//      waits for Stripe);
 //   2. EVERY Stripe customer the account can be reached through is
 //      tombstoned in erased_customers BEFORE the users row goes — the id
 //      the row holds plus every customer Stripe itself finds for the
@@ -89,6 +91,11 @@ export type EraseDb = Pick<
 
 export type EraseStripeLike = {
   subscriptions: {
+    retrieve: (
+      id: string,
+      params: Record<string, never>,
+      options: { timeout: number; maxNetworkRetries: number },
+    ) => Promise<{ status: string }>;
     update: (
       id: string,
       params: { cancel_at_period_end: true },
@@ -343,6 +350,82 @@ function liveSubscriptionWhere(userId: string) {
 }
 
 /**
+ * Rows stored as `canceled` whose period has not ended. The local status
+ * cannot tell "cancelled at Stripe" from "Stripe holds it `unpaid`": the
+ * mirror writes `canceled` for both (lib/subscription-mirror.ts STATUS_MAP),
+ * because an unpaid subscription grants no access. But an unpaid
+ * subscription is still open at Stripe — paying its open invoice brings it
+ * back to `active`, and from then on it renews. Only Stripe can say which
+ * of the two a row is, so the erasure asks it for these rows (and only
+ * these: an open subscription's period is kept current at Stripe, so a
+ * period that has ended is a subscription that did end).
+ */
+function stoppedButNotEndedWhere(userId: string) {
+  return and(
+    eq(subscriptions.userId, userId),
+    eq(subscriptions.status, "canceled"),
+    gt(subscriptions.currentPeriodEnd, new Date()),
+  );
+}
+
+// How many such rows one erasure checks at Stripe. One account holds one
+// subscription at a time; a handful is every case there is, and the bound
+// keeps the calls inside the function budget the DELETEs still need.
+export const STOPPED_SUBSCRIPTION_CHECKS = 3;
+
+// Stripe statuses under which a subscription can still charge the customer
+// (now, or after its open invoice is paid). Everything else — `canceled`,
+// `incomplete_expired`, `incomplete` — has nothing left to stop.
+const OPEN_AT_STRIPE = new Set(["active", "trialing", "past_due", "unpaid", "paused"]);
+
+/**
+ * The subscriptions among `stoppedButNotEndedWhere`'s rows that Stripe still
+ * holds open. A failed retrieve is not guessed at: it is reported by id (the
+ * log AND Sentry, like the cancellation itself) and counted, so the result
+ * says a step was left for a human.
+ */
+async function openStoppedSubscriptions(
+  userId: string,
+  db: EraseDb,
+  getStripe: () => EraseStripeLike,
+): Promise<{ open: string[]; uncheckedIds: string[] }> {
+  const rows = await db
+    .select({ stoppedSubscriptionId: subscriptions.stripeSubscriptionId })
+    .from(subscriptions)
+    .where(stoppedButNotEndedWhere(userId))
+    .limit(STOPPED_SUBSCRIPTION_CHECKS);
+  const open: string[] = [];
+  const uncheckedIds: string[] = [];
+  for (const { stoppedSubscriptionId } of rows) {
+    try {
+      const sub = await getStripe().subscriptions.retrieve(
+        stoppedSubscriptionId,
+        {},
+        {
+          timeout: STRIPE_CANCEL_TIMEOUT_MS,
+          maxNetworkRetries: STRIPE_CANCEL_RETRIES,
+        },
+      );
+      if (OPEN_AT_STRIPE.has(sub.status)) open.push(stoppedSubscriptionId);
+    } catch (err) {
+      uncheckedIds.push(stoppedSubscriptionId);
+      console.error(
+        "erase user: could NOT check a subscription stored as canceled at Stripe — check it and cancel it at Stripe by hand",
+        { userId, stripeSubscriptionId: stoppedSubscriptionId, error: describeError(err) },
+      );
+      Sentry.captureMessage(
+        "erase user: subscription stored as canceled NOT checked at Stripe — check by hand",
+        {
+          level: "error",
+          tags: { userId, stripeSubscriptionId: stoppedSubscriptionId },
+        },
+      );
+    }
+  }
+  return { open, uncheckedIds };
+}
+
+/**
  * Reminder rows the account owns: by its (lowercased) address OR by user_id.
  * `before` (a late erasure, EraseUserOptions) bounds the address arm only.
  */
@@ -415,23 +498,33 @@ export async function eraseUser(
     .from(subscriptions)
     .where(liveSubscriptionWhere(userId))
     .limit(1);
-  let cancelRequested = false;
-  if (liveSub) {
+  // Without a live row, a row stored as `canceled` may still be open at
+  // Stripe (`unpaid` — see stoppedButNotEndedWhere); Stripe is asked, and
+  // an open one gets the same cancel-at-period-end as a live one: paying its
+  // open invoice then ends at the period's end instead of restarting renewals.
+  const stopped = liveSub
+    ? { open: [], uncheckedIds: [] }
+    : await openStoppedSubscriptions(userId, db, deps.getStripe);
+  const toCancel = liveSub ? [liveSub.stripeSubscriptionId] : stopped.open;
+  let cancelled = 0;
+  for (const stripeSubscriptionId of toCancel) {
     const ids = {
       userId,
       stripeCustomerId: user.stripeCustomerId,
-      stripeSubscriptionId: liveSub.stripeSubscriptionId,
+      stripeSubscriptionId,
     };
+    let requested = false;
     try {
       await deps.getStripe().subscriptions.update(
-        liveSub.stripeSubscriptionId,
+        stripeSubscriptionId,
         { cancel_at_period_end: true },
         {
           timeout: STRIPE_CANCEL_TIMEOUT_MS,
           maxNetworkRetries: STRIPE_CANCEL_RETRIES,
         },
       );
-      cancelRequested = true;
+      requested = true;
+      cancelled += 1;
       console.info(
         "erase user: live Stripe subscription set to cancel at period end",
         ids,
@@ -447,19 +540,25 @@ export async function eraseUser(
       );
     }
     Sentry.captureMessage(
-      cancelRequested
+      requested
         ? "erase user: live Stripe subscription set to cancel at period end"
         : "erase user: live Stripe subscription NOT cancelled — cancel by hand",
       {
-        level: cancelRequested ? "info" : "error",
+        level: requested ? "info" : "error",
         tags: {
           userId,
-          stripeSubscriptionId: liveSub.stripeSubscriptionId,
-          cancelRequested: String(cancelRequested),
+          stripeSubscriptionId,
+          cancelRequested: String(requested),
         },
       },
     );
   }
+  // What the result reports as "the live subscription": one found locally,
+  // one Stripe holds open behind a `canceled` row, or one that could not be
+  // checked — the last two are why a dry run's "no" was not the whole answer.
+  const liveSubscription = toCancel.length > 0 || stopped.uncheckedIds.length > 0;
+  const cancelRequested =
+    liveSubscription && cancelled === toCancel.length && stopped.uncheckedIds.length === 0;
 
   // Tombstone EVERY Stripe customer BEFORE the users row goes: from here on
   // a customer's webhooks (the cancel-at-period-end update just requested,
@@ -563,7 +662,7 @@ export async function eraseUser(
     ideaSubmissionRows: ideas.length,
     jobApplicationRows: applications.length,
     stripeCustomer: user.stripeCustomerId !== null,
-    liveSubscription: liveSub !== undefined,
+    liveSubscription,
     cancelRequested,
     stripeSearch: search.status,
     stripeCustomersTombstoned,
@@ -577,7 +676,7 @@ export async function eraseUser(
     ideaSubmissionRows: ideas.length,
     jobApplicationRows: applications.length,
     stripeCustomer: user.stripeCustomerId !== null,
-    liveSubscription: liveSub !== undefined,
+    liveSubscription,
     cancelRequested,
     stripeSearch: search.status,
     stripeCustomersTombstoned,
@@ -651,6 +750,12 @@ export type ErasePreview = {
   /** A subscription Stripe is still billing — --apply asks Stripe to cancel it. */
   liveSubscription: boolean;
   /**
+   * Rows stored as `canceled` whose period has not ended — Stripe may still
+   * hold one open (`unpaid`); without a live row, --apply asks Stripe and
+   * cancels an open one at period end. The dry run counts them, it does not ask.
+   */
+  stoppedSubscriptions: number;
+  /**
    * The Stripe customer search by the account's address, read-only — the
    * only way to see the tombstone's scope before --apply. null without a
    * users row: there is no address to search by.
@@ -693,7 +798,7 @@ export async function previewErasure(
     .where(eq(users.id, userId))
     .limit(1);
 
-  const [reminders, ideas, applications, subs, progress, days, trials, visits, links, live] =
+  const [reminders, ideas, applications, subs, progress, days, trials, visits, links, live, stopped] =
     await Promise.all([
       total(
         user
@@ -718,6 +823,7 @@ export async function previewErasure(
       total(eq(visitors.userId, userId), visitors),
       total(eq(marketingLinks.createdBy, userId), marketingLinks),
       total(liveSubscriptionWhere(userId), subscriptions),
+      total(stoppedButNotEndedWhere(userId), subscriptions),
     ]);
   const tombstoned = user?.stripeCustomerId
     ? (await total(
@@ -745,6 +851,7 @@ export async function previewErasure(
     stripeCustomer: Boolean(user?.stripeCustomerId),
     tombstoned,
     liveSubscription: live > 0,
+    stoppedSubscriptions: stopped,
     // The same footprint rule as the erasure, from the counts above: a
     // customer id on the row, or any subscriptions row.
     stripeSearch: user
@@ -783,7 +890,7 @@ export function summarizeErasePreview(
     `subject: ${userId}${p.found ? "" : " (no users row — already erased or never mirrored)"}`,
     `would delete: ${counts(p.deleted)}`,
     `would de-identify (user_id → NULL): ${counts(p.deidentified)}`,
-    `stripe: customer=${p.stripeCustomer ? (p.tombstoned ? "yes (tombstoned)" : "yes") : "none"} live_subscription=${p.liveSubscription ? "yes (would be set to cancel at period end)" : "no"}${p.stripeSearch ? ` ${searchSummary(p.stripeSearch)}` : ""}`,
+    `stripe: customer=${p.stripeCustomer ? (p.tombstoned ? "yes (tombstoned)" : "yes") : "none"} live_subscription=${p.liveSubscription ? "yes (would be set to cancel at period end)" : "no"}${!p.liveSubscription && p.stoppedSubscriptions > 0 ? ` stored_canceled_not_ended=${p.stoppedSubscriptions} (would be checked at Stripe; an open one set to cancel at period end)` : ""}${p.stripeSearch ? ` ${searchSummary(p.stripeSearch)}` : ""}`,
     `posthog: ${p.posthog.status}${p.posthog.personIds.length > 0 ? ` persons=${p.posthog.personIds.length}` : ""}${p.posthog.httpStatus ? ` http=${p.posthog.httpStatus}` : ""}${p.posthog.error ? ` error=${p.posthog.error.name}` : ""}`,
   ].join("\n");
 }

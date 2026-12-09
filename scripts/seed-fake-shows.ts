@@ -1,5 +1,4 @@
-import { config } from "dotenv";
-config({ path: ".env.local" });
+import { checkSeedTarget } from "../lib/seed-target";
 
 // Seeds the catalog with placeholder shows for layout/density testing. Every
 // row gets slug `demo-*` so they're trivial to wipe later
@@ -106,6 +105,13 @@ function parsePlaybackIds(raw: string | undefined): SeedEpisode[] {
 }
 
 async function main() {
+  const target = checkSeedTarget(process.env.DATABASE_URL, process.argv);
+  if (!target.ok) {
+    console.error(target.message);
+    process.exit(2);
+  }
+  console.log(`Seeding ${target.host}.`);
+
   const reset = process.argv.includes("--reset");
   const episodeSpecs = parsePlaybackIds(
     readArg("playback-ids") ?? process.env.SEED_PLAYBACK_IDS,
@@ -120,7 +126,7 @@ async function main() {
     process.exit(1);
   }
 
-  // Dynamic import so DATABASE_URL is populated before db/index loads it.
+  // Dynamic import so the database client loads only after the gate above.
   const { db } = await import("../db/index.js");
   const { shows, seasons, episodes } = await import("../db/schema/index.js");
   const { and, eq, like } = await import("drizzle-orm");

@@ -9,6 +9,7 @@ import {
   type ConsentRecord,
 } from "@/lib/cookie-consent";
 import { META_PIXEL_IDS } from "@/lib/meta-pixel-events";
+import { useTrackerFree } from "@/lib/use-tracker-free";
 
 // Consent-gated Meta Pixel loader. The fbevents.js base code is injected ONLY
 // after the visitor accepts marketing cookies (ePrivacy/PECR/AEPD/CNIL), which
@@ -21,17 +22,29 @@ import { META_PIXEL_IDS } from "@/lib/meta-pixel-events";
 // Note: Meta's tag cannot be fully unloaded once injected, so the clean path
 // is to never inject before consent and to call fbq('consent','revoke') if the
 // user withdraws consent after it has loaded this session.
+//
+// Nothing goes out from a tracker-free page (lib/ad-pixels.ts): in a document
+// born on one the tag is never injected, and elsewhere it is injected only
+// off a tracker-free path and revoked while the visitor is on one.
 export function MetaPixel({
   initialConsent,
 }: {
   initialConsent: ConsentRecord | null;
 }) {
   const pathname = usePathname();
-  // `enabled` controls whether the tag is injected (load-once — Meta's tag
-  // can't be unloaded mid-session). `consentRef` tracks LIVE consent so we
-  // stop emitting events the instant the user withdraws, without unmounting.
+  const trackerFree = useTrackerFree(pathname);
+  // `enabled` is the consent half of whether the tag is injected; `injected`
+  // latches once it is (load-once — Meta's tag can't be unloaded
+  // mid-session), and it is never set on a tracker-free page. `consentRef`
+  // tracks LIVE consent so we stop emitting events the instant the user
+  // withdraws, without unmounting.
   const [enabled, setEnabled] = useState(initialConsent?.marketing === true);
+  const [injected, setInjected] = useState(enabled && !trackerFree);
+  if (enabled && !trackerFree && !injected) setInjected(true);
   const consentRef = useRef(initialConsent?.marketing === true);
+  // Read by the consent handler, which must not re-grant on a tracker-free
+  // page. Written by the pause effect below.
+  const trackerFreeRef = useRef(trackerFree);
   // Path the inline base snippet already fired its PageView for, so the
   // route-change effect below doesn't double-count the first page.
   const trackedPathRef = useRef<string | null>(null);
@@ -47,8 +60,9 @@ export function MetaPixel({
         // Resume tracking if it was revoked earlier this session. No-op before
         // fbq has loaded — the freshly-mounted tag grants by default — but
         // essential for an off→on toggle, where the tag is already loaded and
-        // sitting in the revoked state.
-        window.fbq?.("consent", "grant");
+        // sitting in the revoked state. Not on a tracker-free page: leaving it
+        // grants (the pause effect).
+        if (!trackerFreeRef.current) window.fbq?.("consent", "grant");
         setEnabled(true);
       } else {
         // Withdrawn after the tag loaded this session: halt tracking. We can't
@@ -60,22 +74,40 @@ export function MetaPixel({
     return () => window.removeEventListener(CONSENT_CHANGED_EVENT, onChange);
   }, []);
 
+  // An injected tag is revoked while the visitor is on a tracker-free page and
+  // granted again on the way out (under live consent). Declared before the
+  // PageView effect so the grant lands before the way out's PageView.
+  const pausedRef = useRef(false);
+  useEffect(() => {
+    trackerFreeRef.current = trackerFree;
+    if (!injected) return;
+    if (trackerFree && !pausedRef.current) {
+      pausedRef.current = true;
+      window.fbq?.("consent", "revoke");
+    } else if (!trackerFree && pausedRef.current) {
+      pausedRef.current = false;
+      if (consentRef.current) window.fbq?.("consent", "grant");
+    }
+  }, [injected, trackerFree]);
+
   // Fire PageView on client-side route changes. The base snippet fires the
   // first PageView itself; we record that path on activation and only fire for
   // genuinely new paths thereafter. Gated on LIVE consent so navigations after
-  // a withdrawal don't keep emitting track calls.
+  // a withdrawal don't keep emitting track calls. A tracker-free page is no
+  // page view — its path is still recorded, so the way out counts as new.
   useEffect(() => {
-    if (!enabled || !consentRef.current) return;
+    if (!injected || !consentRef.current) return;
     if (trackedPathRef.current === null) {
       trackedPathRef.current = pathname;
       return;
     }
     if (trackedPathRef.current === pathname) return;
     trackedPathRef.current = pathname;
+    if (trackerFree) return;
     window.fbq?.("track", "PageView");
-  }, [enabled, pathname]);
+  }, [injected, pathname, trackerFree]);
 
-  if (!enabled || META_PIXEL_IDS.length === 0) return null;
+  if (!injected || META_PIXEL_IDS.length === 0) return null;
 
   // One fbq('init', …) per pixel. The single fbq('track', 'PageView') after
   // them fires to all init'd pixels (as do all trackPixel() call sites).

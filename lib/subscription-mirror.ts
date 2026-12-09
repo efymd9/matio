@@ -21,6 +21,7 @@ import {
   isGuestSubscription,
 } from "@/lib/guest-checkout";
 import { sendCapiEvents } from "@/lib/meta-capi";
+import { describeError } from "@/lib/observability";
 import {
   captureServerEvent,
   metadataHasPosthogConsent,
@@ -50,7 +51,14 @@ const STATUS_MAP: Record<
   active: "active",
   trialing: "trialing",
   past_due: "past_due",
-  unpaid: "past_due",
+  // `unpaid` is where Stripe leaves a subscription once every payment retry
+  // has failed (with the "mark as unpaid" recovery setting): Stripe no
+  // longer collects, so the status is what ends access. past_due
+  // grants access BECAUSE Stripe is still retrying; unpaid is the state where
+  // it has stopped, so it grants none. Paying the open invoice later moves the
+  // sub back to `active`, and that update restores access (without a second
+  // conversion — see `reentersAccess` below).
+  unpaid: "canceled",
   canceled: "canceled",
   incomplete: "canceled",
   incomplete_expired: "canceled",
@@ -188,7 +196,13 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
   // guards (there was no user to check), so the guard moves here: if this
   // user already holds a DIFFERENT access-granting subscription, do NOT
   // mirror this one — the upsert would push this row into the partial
-  // unique index predicate and 500 the webhook forever. Alert-only by
+  // unique index predicate and 500 the webhook forever. It guards EVERY
+  // transition into access, guest or not: a signed-in subscription can
+  // come back too — `unpaid` (stored `canceled`, no access) returns to
+  // `active` when its open invoice is paid, and by then the same user may
+  // hold another access-granting row (bought while the first one granted
+  // nothing). Any write this guard skips would have failed on the index
+  // anyway; skipping it turns an endless 500 into one alert. Alert-only by
   // deliberate choice (LIVE Stripe, solo operator): the duplicate keeps
   // charging in Stripe until manually refunded/canceled, but the customer
   // keeps access via their original row and nothing crashes. Never
@@ -199,11 +213,11 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
   // path where a non-access-granting row for this sub already exists
   // (e.g. created(incomplete)→'canceled' mirrored first, then a later
   // active edge). !priorRow would skip the guard there and let the
-  // onConflictDoUpdate flip it into the index → permanent 500. A guest sub
+  // onConflictDoUpdate flip it into the index → permanent 500. A sub
   // whose OWN row is already access-granting (priorWasAccessGranting=true,
   // i.e. a renewal/update) is safe to update in place — it's the user's
   // single row inside the index predicate.
-  if (isGuestSubscription(sub) && grantsAccess && !priorWasAccessGranting) {
+  if (grantsAccess && !priorWasAccessGranting) {
     const [other] = await db
       .select({ id: subscriptions.id })
       .from(subscriptions)
@@ -217,7 +231,7 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
       .limit(1);
     if (other) {
       console.error(
-        "PAY_FIRST_ALERT GUEST CHECKOUT DUPLICATE: user already has an access-granting subscription — new Stripe sub NOT mirrored. User keeps access via the existing row; the duplicate Stripe sub needs a manual refund/cancel.",
+        "PAY_FIRST_ALERT SUBSCRIPTION DUPLICATE: user already has an access-granting subscription — this Stripe sub NOT mirrored. User keeps access via the existing row; the duplicate Stripe sub needs a manual refund/cancel.",
         {
           userId: user.id,
           existingRowId: other.id,
@@ -279,8 +293,25 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
   // Gated on the capi_consent sentinel startCheckout writes only with marketing
   // consent. Best-effort: sendCapiEvents never throws and the block is
   // try/caught, so a Meta failure can't roll back the idempotency claim.
+  //
+  // One row CAN leave the access-granting set and come back: `unpaid` (no
+  // access) → the customer pays the open invoice → `active`. That is a
+  // recovery, not a purchase, and must not report a second conversion. Every
+  // other way back from a non-granting row starts inside the first billing
+  // period — `incomplete` resolves within 23 hours of creation; `canceled` and
+  // `incomplete_expired` are terminal at Stripe — whereas a subscription can
+  // only reach `unpaid` after a later period's renewal failed (no trials are
+  // sold, so period 1 is paid at creation or the sub expires). So a row we
+  // have mirrored before, entering access in a period that began after the
+  // subscription started, is a re-entry.
+  const periodStart = item?.current_period_start;
+  const reentersAccess =
+    priorRow !== undefined &&
+    typeof periodStart === "number" &&
+    periodStart > sub.start_date;
   const becameAccessGranting =
     !priorWasAccessGranting &&
+    !reentersAccess &&
     (ACCESS_GRANTING_STATUSES as readonly string[]).includes(mappedStatus);
   if (becameAccessGranting) {
     // The conversion is reported at what the subscription actually charges:
@@ -328,7 +359,12 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
           });
         }
       } catch (err) {
-        console.warn("Meta CAPI Purchase threw", { subId: sub.id, err });
+        // Class and codes only: what the CAPI client throws can carry the
+        // request it was sending (hashed identity, the event's URL).
+        console.warn("Meta CAPI Purchase threw", {
+          subId: sub.id,
+          error: describeError(err),
+        });
       }
     }
 
@@ -373,7 +409,7 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
       } catch (err) {
         console.warn("PostHog subscribe_succeeded threw", {
           subId: sub.id,
-          err,
+          error: describeError(err),
         });
       }
     }

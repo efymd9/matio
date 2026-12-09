@@ -29,6 +29,8 @@ const clerk = vi.hoisted(() => ({
   // says otherwise (and resets it).
   userId: null as string | null,
   signInUrl: "https://accounts.matio-staging.example/sign-in",
+  // What the admin branch asked redirectToSignIn for (the return URL).
+  signInArgs: [] as unknown[],
 }));
 
 // The role proxy.ts reads for a signed-in /admin request (getUserRoleCached).
@@ -53,7 +55,7 @@ vi.mock("@clerk/nextjs/server", () => ({
     handler: (
       auth: () => Promise<{
         userId: string | null;
-        redirectToSignIn: () => NextResponse;
+        redirectToSignIn: (opts?: unknown) => NextResponse;
       }>,
       req: NextRequest,
       event: NextFetchEvent,
@@ -65,7 +67,10 @@ vi.mock("@clerk/nextjs/server", () => ({
       (await handler(
         async () => ({
           userId: clerk.userId,
-          redirectToSignIn: () => NextResponse.redirect(clerk.signInUrl),
+          redirectToSignIn: (opts?: unknown) => {
+            clerk.signInArgs.push(opts);
+            return NextResponse.redirect(clerk.signInUrl);
+          },
         }),
         req,
         event,
@@ -657,10 +662,27 @@ describe("proxy — the admin panel is stamped for a layout without the banner a
 
   it("an anonymous visitor is sent to sign in, unstamped", async () => {
     vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+    clerk.signInArgs.length = 0;
+
+    const res = await proxy(request("/admin/analytics?range=7d"), event);
+
+    expect(res?.headers.get("location")).toBe(clerk.signInUrl);
+    // …and comes back to the page asked for once signed in.
+    expect(clerk.signInArgs).toEqual([
+      { returnBackUrl: "https://matio-staging.example/admin/analytics?range=7d" },
+    ]);
+    expect(forwarded(res, "x-matio-ad-pixels")).toBeNull();
+  });
+
+  it("a signed-in visitor with no users row is sent home, unstamped", async () => {
+    vi.stubEnv("STAGING_LOCK_PASSWORD", undefined);
+    clerk.userId = "user_without_a_row";
+    roles.role = null;
 
     const res = await proxy(request("/admin"), event);
 
-    expect(res?.headers.get("location")).toBe(clerk.signInUrl);
+    expect(res?.status).toBe(307);
+    expect(new URL(res!.headers.get("location")!).pathname).toBe("/");
     expect(forwarded(res, "x-matio-ad-pixels")).toBeNull();
   });
 });

@@ -4,7 +4,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
 import type { CaptureResult } from "posthog-js";
-import { isAdminPath } from "@/lib/ad-pixels";
+import { isTrackerFreePath, isTrackerFreeUrl } from "@/lib/ad-pixels";
 import {
   CONSENT_CHANGED_EVENT,
   readConsentFromDocument,
@@ -15,6 +15,7 @@ import {
   POSTHOG_KEY,
   POSTHOG_READY_EVENT,
 } from "@/lib/posthog-events";
+import { useTrackerFree } from "@/lib/use-tracker-free";
 import { normalizeUtm, normalizeUtmSource } from "@/lib/utm";
 
 // The `locale` / `locale_source` super-properties this loader registered
@@ -24,34 +25,50 @@ import { normalizeUtm, normalizeUtmSource } from "@/lib/utm";
 // stale `locale: "es"` on every event. Dropped on load.
 const RETIRED_SUPER_PROPS = ["locale", "locale_source"] as const;
 
-// Is this absolute href (`$current_url`, a heatmap key) an admin screen? A
-// value that does not parse is not one.
-function isAdminUrl(url: unknown): boolean {
-  if (typeof url !== "string") return false;
-  try {
-    return isAdminPath(new URL(url).pathname);
-  } catch {
-    return false;
+// Does this property bag name a tracker-free page anywhere — `$current_url`,
+// `$referrer`, the session's `$session_entry_url` / `_referrer`, or the same
+// keys inside `$set` / `$set_once`? Any absolute URL on THIS site's origin
+// counts, whatever the key — another site's `/admin/…` (a referrer from a CMS
+// or a forum's admin page) is not one of our pages, and dropping on it would
+// only lose that visitor's events.
+function carriesTrackerFreeUrl(
+  props: Record<string, unknown> | undefined,
+  origin: string,
+): boolean {
+  if (!props) return false;
+  for (const value of Object.values(props)) {
+    if (isTrackerFreeUrl(value, origin)) return true;
   }
+  for (const nested of [props.$set, props.$set_once]) {
+    if (nested && typeof nested === "object") {
+      for (const value of Object.values(nested as Record<string, unknown>)) {
+        if (isTrackerFreeUrl(value, origin)) return true;
+      }
+    }
+  }
+  return false;
 }
 
-// Nothing an admin screen produces leaves the browser (lib/ad-pixels.ts). The
-// layout mounts no PostHog on an admin document, so this matters only after a
-// client-side navigation into /admin from a public one: an event captured
-// there is dropped ($pageleave, $$heatmap, whatever a component fires), and
-// heatmap points buffered there but flushed later, from a public page, lose
-// their admin entries. `$snapshot` passes — dropping part of a recording
-// corrupts the rest of it; replay is paused instead (the layout effect in the
-// provider).
-function withoutAdminCapture(event: CaptureResult): CaptureResult | null {
+// Nothing a tracker-free page produces leaves the browser (lib/ad-pixels.ts) —
+// the admin panel, and /unsubscribe, whose URL carries the subscriber's
+// address. The layout mounts no PostHog on such a document, and a document
+// born on one never starts the SDK, so this matters only after a client-side
+// navigation into one from a public document: an event that carries its URL
+// in any property is dropped ($pageleave, $$heatmap, whatever a component
+// fires, and every later event of a session that began there), and heatmap
+// points buffered there but flushed later, from a public page, lose their
+// entries. `$snapshot` passes — dropping part of a recording corrupts the rest
+// of it; replay is paused instead (the layout effect in the provider).
+function withoutTrackerFreeCapture(event: CaptureResult): CaptureResult | null {
   if (event.event === "$snapshot") return event;
   const props = event.properties;
-  if (isAdminUrl(props?.$current_url)) return null;
+  const origin = window.location.origin;
+  if (carriesTrackerFreeUrl(props, origin)) return null;
   const heatmap: unknown = props?.$heatmap_data;
   if (heatmap && typeof heatmap === "object") {
     const points = heatmap as Record<string, unknown>;
     for (const url of Object.keys(points)) {
-      if (isAdminUrl(url)) delete points[url];
+      if (isTrackerFreeUrl(url, origin)) delete points[url];
     }
     if (Object.keys(points).length === 0) return null;
   }
@@ -71,7 +88,9 @@ export function PostHogProvider({
   initialConsent: ConsentRecord | null;
 }) {
   const pathname = usePathname();
-  const onAdmin = isAdminPath(pathname);
+  // A tracker-free page (lib/ad-pixels.ts): the admin panel or /unsubscribe,
+  // or any page of a document born on one.
+  const trackerFree = useTrackerFree(pathname);
   const { isSignedIn, userId } = useAuth();
 
   const [enabled, setEnabled] = useState(initialConsent?.marketing === true);
@@ -111,22 +130,23 @@ export function PostHogProvider({
   // SDK is never in the bundle for non-consenting visitors. posthog-js retains
   // its state across opt_out/opt_in, so we never re-init on a re-grant —
   // opt_in_capturing() resumes the already-loaded SDK (see consent handler).
-  // Never on an admin screen (lib/ad-pixels.ts): the layout mounts no PostHog
-  // on an admin document, so this is a public document that navigated into
-  // /admin before the SDK started — it starts on the way out (`onAdmin` is a
-  // dependency for exactly that).
+  // Never on a tracker-free page (lib/ad-pixels.ts): the layout mounts no
+  // PostHog on such a document, so this is a public document that navigated
+  // into one before the SDK started — it starts on the way out (`trackerFree` is a
+  // dependency for exactly that) — or a document born on one, which never
+  // starts it.
   useEffect(() => {
-    if (!enabled || onAdmin || initializedRef.current || !POSTHOG_KEY) return;
+    if (!enabled || trackerFree || initializedRef.current || !POSTHOG_KEY) return;
     initializedRef.current = true;
     void import("posthog-js")
       .then(({ default: posthog }) => {
         // Consent can be withdrawn while the chunk downloads, and the visitor
-        // can navigate into /admin. Either way DON'T initialize at all (no
-        // cookies, replay, or beacons) and release the guard so a later
-        // re-grant, or the way out of /admin, can initialize cleanly. init()
-        // runs `loaded` synchronously, so neither $pageview site below ever
-        // fires on an admin screen.
-        if (!consentRef.current || isAdminPath(window.location.pathname)) {
+        // can navigate onto a tracker-free page. Either way DON'T initialize
+        // at all (no cookies, replay, or beacons) and release the guard so a
+        // later re-grant, or the way out, can initialize cleanly. init() runs
+        // `loaded` synchronously, so neither $pageview site below ever fires
+        // on a tracker-free page.
+        if (!consentRef.current || isTrackerFreePath(window.location.pathname)) {
           initializedRef.current = false;
           return;
         }
@@ -157,10 +177,11 @@ export function PostHogProvider({
           // a stray char (e.g. a leaked ">" from a malformed ad link) or case
           // drift can't fragment a campaign. Mirrors the app's attribution
           // clean() + the PostHog funnel breakdown. Mutates ONLY the utm_*
-          // values (never deletes reserved keys). First, though, anything an
-          // admin screen produced is dropped (withoutAdminCapture above).
+          // values (never deletes reserved keys). First, though, anything a
+          // tracker-free page produced is dropped (withoutTrackerFreeCapture
+          // above).
           before_send: (captured) => {
-            const event = captured && withoutAdminCapture(captured);
+            const event = captured && withoutTrackerFreeCapture(captured);
             if (!event) return null;
             const props = event.properties;
             if (props) {
@@ -202,24 +223,24 @@ export function PostHogProvider({
         // change can retry.
         initializedRef.current = false;
       });
-  }, [enabled, onAdmin]);
+  }, [enabled, trackerFree]);
 
   // Fire $pageview on client-side route changes. The loaded callback fires the
   // first one and records its path; we only fire for genuinely new paths after.
-  // An admin screen is no page view (lib/ad-pixels.ts) — its path is still
-  // recorded, so the way back out counts as a new page.
+  // A tracker-free page is no page view (lib/ad-pixels.ts) — its path is
+  // still recorded, so the way back out counts as a new page.
   useEffect(() => {
     if (!enabled || !ready || !consentRef.current) return;
     if (lastPathRef.current === pathname) return;
     lastPathRef.current = pathname;
-    if (onAdmin) return;
+    if (trackerFree) return;
     window.posthog?.capture("$pageview");
-  }, [enabled, ready, pathname, onAdmin]);
+  }, [enabled, ready, pathname, trackerFree]);
 
   // Session replay is paused while a client-side navigation has the visitor on
-  // an admin screen, and resumed on the way out (the layout mounts no PostHog
-  // on an admin document, so only a public document gets here). A layout
-  // effect, not a plain one: it runs in the commit that puts the admin screen
+  // a tracker-free page, and resumed on the way out (the layout mounts no
+  // PostHog on such a document, so only a public document gets here). A
+  // layout effect, not a plain one: it runs in the commit that puts that page
   // into the DOM, so the recorder is off before rrweb's MutationObserver hands
   // those nodes over. Resumed with NO argument — `true` or `{ sampling: true }`
   // would override the project's sampling and triggers; and under a withdrawn
@@ -228,14 +249,14 @@ export function PostHogProvider({
   useLayoutEffect(() => {
     const ph = window.posthog;
     if (!ready || !ph) return;
-    if (onAdmin && !replayPausedRef.current) {
+    if (trackerFree && !replayPausedRef.current) {
       replayPausedRef.current = true;
       ph.stopSessionRecording();
-    } else if (!onAdmin && replayPausedRef.current) {
+    } else if (!trackerFree && replayPausedRef.current) {
       replayPausedRef.current = false;
       ph.startSessionRecording();
     }
-  }, [ready, onAdmin]);
+  }, [ready, trackerFree]);
 
   // Stitch the anonymous person to the Clerk user once known; reset on sign-out.
   // The Clerk id and nothing else (#466): no email or other person property

@@ -246,8 +246,11 @@ deployments`. Бесплатный уровень (`prod_deployment_urls_and_all
 
 - **Данные — только сид, никакой копии прода.** Ни аккаунтов, ни подписок, ни
   истории просмотра, ни адресов из формы напоминаний. Наполнение:
-  `pnpm seed:fake-shows -- --playback-ids=<mux id>[,<id>:<секунды>]` — 35
-  демо-шоу, у одного из них сезон с играющими эпизодами.
+  `DATABASE_URL=<ветка стенда> pnpm seed:fake-shows -- --confirm-host=<её хост>
+  --playback-ids=<mux id>[,<id>:<секунды>]` — 35 демо-шоу, у одного из них
+  сезон с играющими эпизодами (`access: 'free'`). `.env.local` сидер не читает
+  (там прод) и без явного `DATABASE_URL` и совпадающего `--confirm-host`
+  выходит с кодом 2 (`lib/seed-target.ts`).
 - **Стенд только СМОТРИТ в Mux.** Аккаунт Mux общий с продом, ассеты
   принадлежат аккаунту: заливка со стенда съест слот из десяти на бесплатном
   плане, а вебхук о готовности прилетит на `matio.tv`. «Уборка тестовых видео»
@@ -293,6 +296,32 @@ deployments`. Бесплатный уровень (`prod_deployment_urls_and_all
 репозитории и потому **общий для обоих проектов** — различия между стендом и
 продом задаются только переменными окружения и настройками проекта в панели,
 никогда этим файлом.
+
+Заголовки в `vercel.json` — только годовой `Cache-Control` на файлы артворка
+`/shows/<файл>.png|jpg|jpeg|webp` (сами страницы `/shows/<slug>` под правило не
+попадают — их `Cache-Control` ставит Next). **Заголовки безопасности живут не
+здесь**, а в `next.config.ts` → `headers()` из `lib/security-headers.ts` (#524,
+значения закреплены тестом): `Content-Security-Policy: frame-ancestors 'self'
+https://eu.posthog.com` (только эта директива; PostHog — ради просмотрщика
+тепловых карт, который открывает сайт во фрейме), `X-Content-Type-Options:
+nosniff`, `Permissions-Policy` (камера, микрофон, геолокация, usb, serial, hid,
+midi — выключены; `payment`, `fullscreen`, `picture-in-picture`, `autoplay`,
+`encrypted-media` не трогаются: кошельки Stripe и плеер), `Referrer-Policy:
+strict-origin-when-cross-origin` — везде, КРОМЕ `/unsubscribe`, где свой
+`strict-origin` ставит `proxy.ts`; плюс `poweredByHeader: false` (нет
+`X-Powered-By`). `next.config` выбран потому, что его заголовки доходят и до
+путей вне матчера proxy (`/api/healthz`, статика, `_next`) и работают под
+`next start`. Всё, что захочет встраивать сайт во фрейм, — исключение в
+`frame-ancestors`. Полного CSP (script-src и т. п.) и своего HSTS нет —
+строка в реестре. Проверка на стенде:
+
+```
+curl -sI https://matio-staging.vercel.app/api/healthz      # без Basic Auth
+curl -sI -u ":$STAGING_LOCK_PASSWORD" https://matio-staging.vercel.app/
+curl -sI -u ":$STAGING_LOCK_PASSWORD" https://matio-staging.vercel.app/unsubscribe   # Referrer-Policy: strict-origin
+curl -sI -u ":$STAGING_LOCK_PASSWORD" https://matio-staging.vercel.app/shows/quedate-conmigo-poster.jpg  # max-age=31536000
+curl -sI -u ":$STAGING_LOCK_PASSWORD" https://matio-staging.vercel.app/shows/<slug>  # Cache-Control от Next, не годовой
+```
 
 `"framework": "nextjs"` там стоит из-за стенда: проект, созданный через CLI, не
 получает метку фреймворка, и его первая сборка упала на «No Output Directory
