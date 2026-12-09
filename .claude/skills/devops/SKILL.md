@@ -22,7 +22,7 @@ description: Карта живой инфраструктуры Matio (хост�
 | Neon (Postgres 18) | проект `little-base-06482402`, aws-eu-central-1; план **Launch** с 17.09.2026 (до того free) | пулер; `db/index.ts` с `prepare: false`; у staging — своя ветка того же проекта; compute 0.25–8 CU, авто-suspend через 5 минут простоя; PITR по-прежнему 6 ч (`history_retention_seconds: 21600`) |
 | Clerk | продовый инстанс, домены `clerk.matio.tv` / `accounts.matio.tv` | вход: email-код (гостевые аккаунты беспарольные), Google; в приложении iOS — ещё Sign in with Apple и Google нативно (#277), за рубильником `APP_SOCIAL_SIGNIN` (Vercel) и id клиентов Google в EAS env — `docs/services.md` → Clerk |
 | Stripe | **LIVE**, вебхук `we_1Tbdh2CGXbzphNyzsw1zWSZf` → `https://matio.tv/api/webhooks/stripe` | **платежи СНОВА ВКЛЮЧЕНЫ с 18.10.2026 (владелец, #459)**, бесплатный режим был 13.10 → 18.10 (#446): `PAYMENTS_ENABLED=1` возвращён на стенд и в Vercel Production, прод получил его повторной выкладкой matio-v0.21.0 через `deploy-production` (`workflow_dispatch` + approve); перед этим владелец провёл тестовую покупку на стенде под Stripe 23 / endive (18.10); 4 подпискам, снятым с автопродления 12.10, автопродление возвращено 18.10, 3 прежние — на отмене. Платный режим, как стоял с 09.09.2026: `PAYMENTS_ENABLED=1`, `STRIPE_PRICE_MONTHLY` = $25/мес (`price_1UDhk3…`, #207), `PAY_FIRST_CHECKOUT` стоит, `WALLET_EXPRESS_CHECKOUT` в проде НЕ задан (только стенд). Стенд — **песочница Stripe**: sk_test/pk_test, свой `STRIPE_WEBHOOK_SECRET`, payment-method domain `matio-staging.vercel.app` зарегистрирован, head office задан в тестовом Stripe Tax. Ключи удалять нельзя (build guard + зеркало вебхука). **Тарифы (#537)**: `STRIPE_PRICE_STANDARD` / `STRIPE_PRICE_SUPERFAN` / `STRIPE_PORTAL_CONFIGURATION` в проде НЕ заданы до запуска UI тарифов (порядок и откат — раздел «Тарифы подписки») |
-| Mux | **платный план; аккаунт ОБЩИЙ с другим проектом владельца (courseplayer)** | потолка 10 ассетов больше нет; чужие ассеты в дашборде — не мусор matio, не удалять; свои — по `passthrough` = `episodes.id` (см. CLAUDE.md «Mux») |
+| Mux | **платный план; аккаунт ОБЩИЙ с другим проектом владельца (courseplayer)** | потолка 10 ассетов больше нет; чужие ассеты в дашборде — не мусор matio, не удалять; свои — по `passthrough` = `episodes.id` (см. CLAUDE.md «Mux»). **4K-ингест включён** с PR витрины тарифов (#537, #470): `createMuxUpload` просит `max_resolution_tier: "2160p"` — потолок, не цель: 1080p-файл остаётся 1080p и стоит как раньше; настоящий 4K-мастер дороже в кодировании, хранении и доставке (доставка — по реально отданному разрешению; таблица цен — в теле PR). Уже лежащие ассеты ≤1080p до перезаливки; перезаливка снимает эпизод с сайта до `ready` — по одному в тихий час (ранбук `subscription-tiers.md` → «4K-мастера»). `video_quality` не задаём — дефолт окружения; какой он, владелец читает с любого ассета в дашборде до первой 4K-заливки (решение F8), и ответ записывается сюда |
 | Vercel Blob | store `matio-blob`, Frankfurt, Public | артворк шоу; заливка client-direct, байты не проходят через функции |
 | Resend | **LIVE**: домен `matio.tv` верифицирован (eu-west-1), `RESEND_API_KEY` в проде с июля 2026 | на стенде ключ пустой — форма сбора работает, письма не уходят; free tier 100/день |
 | PostHog | EU Cloud, проект 190233 | прокси через `/ingest` |
@@ -391,10 +391,14 @@ Stripe.js в бандл стены не подтягивается. Включе
    дефолтную конфигурацию портала — поэтому до шага 4 старый и новый билд
    показывают один и тот же портал;
 4. переменные цен и `STRIPE_PORTAL_CONFIGURATION` — **только в день запуска
-   UI тарифов**, затем `deploy-production` (`workflow_dispatch` живого тега,
-   approve владельца). До этого в проде НЕ задавать: `STRIPE_PORTAL_CONFIGURATION`
-   показывает «Update plan» всем подписчикам, а цена по `?tier=` продаёт то,
-   чего страница не показывает.
+   витрины тарифов** (чек-лист «Запуск витрины тарифов» в ранбуке: аудит
+   тарифов, юрист, хотя бы одно флагманское шоу в 4K, решение владельца об
+   уведомлении подписчиков), затем `deploy-production` (`workflow_dispatch`
+   живого тега, approve владельца). UI уже в коде: с двумя переменными цен
+   пейволл и `/subscribe` показывают выбор тарифа, с конфигурацией портала —
+   «Change plan» у подписчика. Откат витрины — снять переменные цен и
+   передеплоить. `TIER_GREETINGS_ENABLED` не задавать, пока поздравления не
+   вышли.
 
 Флаги прода до репетиций: `--downgrade immediate`, пока не пройдена R8
 (стирание подписки с отложенным даунгрейдом); `--proration create_prorations`,

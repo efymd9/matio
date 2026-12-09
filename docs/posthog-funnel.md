@@ -42,14 +42,25 @@ for the design rationale.
 | `$pageview` | every route change (provider) |
 | `show_viewed` | /shows/[slug] |
 | `trial_play_started` | watch player, on first preview play |
-| `paywall_shown` | trial-end paywall mount |
-| `signup_cta_clicked` | paywall CTA (signed_out / signed_in; `flow: pay_first` when it starts guest checkout) |
+| `paywall_shown` | paywall mount; since #537/#470 also `offered_tiers` (the tier keys on sale, e.g. `["premium"]`) and `layout` (`single` / `rows` / `cards`) |
+| `signup_cta_clicked` | paywall CTA (signed_out / signed_in; `flow: pay_first` when it starts guest checkout); the signed-in CTA since #537/#470 also carries `subscription_tier` and `layout` (the single-plan button: `layout: "single"`; the plan chooser: `rows` / `cards`, the one the viewer clicked in) |
 | `signup_completed` | signed-in: first authed /subscribe · pay-first: /welcome after auto sign-in (once per user) |
 | `checkout_started` | signed-in: /subscribe submit (user id) · pay-first: paywall CTA, server-side (device id, `flow: pay_first`) |
 | `subscribe_succeeded` | Stripe webhook + /welcome inline mirror (server; deduped by deterministic uuid) |
 | `welcome_signin_succeeded` | /welcome — session established (`method: ticket \| session`) |
 | `welcome_signin_failed` | /welcome — ticket consumption failed |
 | `welcome_fallback_shown` | /welcome — email-code fallback rendered (`reason`) |
+
+**`layout` is what was on screen, not what was asked for (#537).** The tier
+chooser switches between rows and cards with a CSS container query, so
+`paywall_shown.layout` is read from the DOM (`readTierLayout` in
+`components/site/tier-chooser.tsx` — do the cards have client rects?) at the
+moment PostHog is ready. A viewer who rotates the phone or resizes the window
+after that keeps the first value on `paywall_shown`; the `signup_cta_clicked`
+value is the layout of the button actually clicked. Both are plan keys and a
+layout name — not personal data, and no property names a video. With one tier
+on sale (production until the tier launch) every value is `offered_tiers:
+["premium"]`, `layout: "single"`.
 
 ## Build the funnel
 

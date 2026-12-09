@@ -1,11 +1,12 @@
 /** @vitest-environment jsdom */
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Subscription } from "@/db/schema";
 import { en } from "@/lib/i18n/dictionaries";
+import { tiersEn } from "@/lib/i18n/tiers-dictionaries";
 import { isNextLink, prefetchOf } from "@/tools/test/next-link-probe";
 
 // The REAL page, rendered for an existing subscriber — the only branch that
@@ -17,6 +18,8 @@ vi.mock("next/link", async () => await import("@/tools/test/next-link-probe"));
 // `rows` may be a function of the WHERE the page built (#515 №108 below).
 const h = vi.hoisted(() => ({
   rows: [] as unknown[] | ((where: unknown) => unknown[]),
+  payments: true,
+  dbCalls: 0,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -27,20 +30,26 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("@/db", () => ({
   db: {
-    select: () => ({
-      from: () => ({
-        where: (where: unknown) => ({
-          orderBy: () => ({
-            limit: async () =>
-              typeof h.rows === "function" ? h.rows(where) : h.rows,
+    select: () => {
+      h.dbCalls++;
+      return {
+        from: () => ({
+          where: (where: unknown) => ({
+            orderBy: () => ({
+              limit: async () =>
+                typeof h.rows === "function" ? h.rows(where) : h.rows,
+            }),
           }),
         }),
-      }),
-    }),
+      };
+    },
   },
 }));
 vi.mock("@/lib/admin", () => ({
-  getOrSyncCurrentUser: async () => ({ id: "user_test" }),
+  getOrSyncCurrentUser: async () => {
+    h.dbCalls++;
+    return { id: "user_test" };
+  },
 }));
 vi.mock("@/lib/trial", () => ({
   linkTrialSessionsToCurrentUser: async () => undefined,
@@ -49,16 +58,36 @@ vi.mock("@/lib/attribution", () => ({
   applyUserAttribution: async () => undefined,
   readAttributionCookies: async () => ({ first: {}, last: {} }),
 }));
-vi.mock("@/lib/free-mode", () => ({ paymentsEnabled: () => true }));
+vi.mock("@/lib/free-mode", () => ({ paymentsEnabled: () => h.payments }));
 vi.mock("@/lib/i18n/server", () => ({
   getDict: async () => ({ locale: "en", t: en }),
 }));
 
 import SubscribePage from "./page";
 
-afterEach(cleanup);
+// One tier on sale unless a test says otherwise — what production runs
+// until the tier launch (#537).
+beforeEach(() => {
+  h.payments = true;
+  h.dbCalls = 0;
+  vi.stubEnv("STRIPE_PRICE_MONTHLY", "price_dummy_monthly");
+  vi.stubEnv("STRIPE_PRICE_STANDARD", "");
+  vi.stubEnv("STRIPE_PRICE_SUPERFAN", "");
+  vi.stubEnv("STRIPE_PORTAL_CONFIGURATION", "");
+});
 
-const activeSub = { plan: "monthly", status: "active" } as Subscription;
+afterEach(() => {
+  cleanup();
+  vi.unstubAllEnvs();
+});
+
+const activeSub = {
+  plan: "monthly",
+  tier: "premium",
+  status: "active",
+  cancelAtPeriodEnd: false,
+  currentPeriodEnd: new Date("2027-01-09T12:00:00Z"),
+} as Subscription;
 
 describe("/subscribe for an existing subscriber — the portal button (#259)", () => {
   it("links to the billing portal with a plain <a>, never next/link", async () => {
@@ -152,4 +181,153 @@ describe("/subscribe — the tier on the way to /checkout (#537)", () => {
       expect(checkoutHref()).toBe("/checkout?show=the-scarlet-oath");
     },
   );
+});
+
+const PLANS_ON_SALE = () => {
+  vi.stubEnv("STRIPE_PRICE_STANDARD", "price_dummy_standard");
+  vi.stubEnv("STRIPE_PRICE_SUPERFAN", "price_dummy_superfan");
+};
+
+describe("/subscribe with payments off", () => {
+  it("redirects home before any read or write", async () => {
+    h.payments = false;
+    await expect(
+      SubscribePage({ searchParams: Promise.resolve({}) }),
+    ).rejects.toThrow("NEXT_REDIRECT /");
+    expect(h.dbCalls).toBe(0);
+  });
+});
+
+describe("/subscribe for a buyer — one plan on sale (production today)", () => {
+  it("shows the price from the tier table and today's single CTA", async () => {
+    h.rows = [];
+    render(
+      await SubscribePage({
+        searchParams: Promise.resolve({
+          show: "the-scarlet-oath",
+          ep: "ep-3",
+          resume: "128",
+        }),
+      }),
+    );
+
+    expect(screen.getByText("$25")).toBeTruthy();
+    expect(screen.getByText(/\/ month/)).toBeTruthy();
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    expect(screen.queryByText(/Standard/)).toBeNull();
+    expect(screen.queryByText(/Superfan/)).toBeNull();
+    expect(screen.getByText(en.subscribe.fourKWhenAvailable)).toBeTruthy();
+    const cta = screen.getByRole("link", {
+      name: en.subscribe.continueSubscribe,
+    });
+    expect(cta.getAttribute("href")).toBe(
+      "/checkout?show=the-scarlet-oath&ep=ep-3&resume=128",
+    );
+    expect(prefetchOf(cta)).toBe("false");
+  });
+});
+
+describe("/subscribe for a buyer — plans on sale (#537)", () => {
+  it("shows the plan chooser with the default plan selected", async () => {
+    PLANS_ON_SALE();
+    h.rows = [];
+    render(await SubscribePage({ searchParams: Promise.resolve({}) }));
+
+    const groups = screen.getAllByRole("radiogroup");
+    expect(groups).toHaveLength(1);
+    const radios = within(groups[0]).getAllByRole("radio") as HTMLInputElement[];
+    expect(radios.map((r) => r.value)).toEqual([
+      "standard",
+      "premium",
+      "superfan",
+    ]);
+    expect(radios.find((r) => r.checked)?.value).toBe("premium");
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain(
+      "Choose your plan.",
+    );
+    expect(screen.queryByText(en.subscribe.fourKWhenAvailable)).toBeNull();
+    expect(
+      screen.queryByRole("link", { name: en.subscribe.continueSubscribe }),
+    ).toBeNull();
+  });
+
+  it("preselects the plan named in ?tier", async () => {
+    PLANS_ON_SALE();
+    h.rows = [];
+    render(
+      await SubscribePage({ searchParams: Promise.resolve({ tier: "superfan" }) }),
+    );
+
+    const checked = (
+      screen.getAllByRole("radio") as HTMLInputElement[]
+    ).find((r) => r.checked);
+    expect(checked?.value).toBe("superfan");
+  });
+});
+
+describe("/subscribe for a member — the status card (#537)", () => {
+  const changePlan = () =>
+    screen.queryByRole("link", { name: tiersEn.status.changePlan });
+
+  it("one plan on sale: a status line, no plan name, no Change plan — even with the portal configuration set", async () => {
+    vi.stubEnv("STRIPE_PORTAL_CONFIGURATION", "bpc_dummy");
+    h.rows = [activeSub];
+    render(await SubscribePage({ searchParams: Promise.resolve({}) }));
+
+    expect(
+      screen.getByText("Active · next billing date January 9, 2027"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Your plan/)).toBeNull();
+    expect(changePlan()).toBeNull();
+  });
+
+  it.each([
+    ["premium", "Your plan: Premium"],
+    ["standard", "Your plan: Standard"],
+  ])(
+    "plans on sale + portal configuration: names the %s plan and offers Change plan",
+    async (tier, line) => {
+      PLANS_ON_SALE();
+      vi.stubEnv("STRIPE_PORTAL_CONFIGURATION", "bpc_dummy");
+      h.rows = [{ ...activeSub, tier }];
+      render(await SubscribePage({ searchParams: Promise.resolve({}) }));
+
+      expect(screen.getByText(line)).toBeTruthy();
+      const link = changePlan();
+      expect(link?.tagName).toBe("A");
+      expect(link?.getAttribute("href")).toBe("/api/billing-portal?flow=plan");
+      expect(link && isNextLink(link)).toBe(false);
+    },
+  );
+
+  it("plans on sale but no portal configuration: no Change plan", async () => {
+    PLANS_ON_SALE();
+    h.rows = [activeSub];
+    render(await SubscribePage({ searchParams: Promise.resolve({}) }));
+
+    expect(screen.getByText("Your plan: Premium")).toBeTruthy();
+    expect(changePlan()).toBeNull();
+  });
+
+  it("a cancellation already scheduled: the access date, no Change plan", async () => {
+    PLANS_ON_SALE();
+    vi.stubEnv("STRIPE_PORTAL_CONFIGURATION", "bpc_dummy");
+    h.rows = [{ ...activeSub, cancelAtPeriodEnd: true }];
+    render(await SubscribePage({ searchParams: Promise.resolve({}) }));
+
+    expect(
+      screen.getByText(tiersEn.status.cancellationScheduled("January 9, 2027")),
+    ).toBeTruthy();
+    expect(changePlan()).toBeNull();
+  });
+
+  it("past due: the update-card sentence, no Change plan", async () => {
+    PLANS_ON_SALE();
+    vi.stubEnv("STRIPE_PORTAL_CONFIGURATION", "bpc_dummy");
+    h.rows = [{ ...activeSub, status: "past_due" }];
+    render(await SubscribePage({ searchParams: Promise.resolve({}) }));
+
+    expect(screen.getByText(tiersEn.status.pastDue)).toBeTruthy();
+    expect(changePlan()).toBeNull();
+  });
 });

@@ -98,8 +98,9 @@ describe.each(PAGES)("$path", ({ path, Page, metadata, others }) => {
 // document whose English text did not change by a word. Removing the
 // 60-second preview (#462) is one for all three: /terms §4, the /cookies
 // `trial_session` row and /privacy §2 + §11 describe the free-episode record
-// instead. /terms is tied to the wallet checkbox's TOS_VERSION (#214) — a
-// stored acceptance has to name the edition the page shows.
+// instead. The three plans in /terms §5 (#537) are the next /terms edition.
+// /terms is tied to the wallet checkbox's TOS_VERSION (#214) — a stored
+// acceptance has to name the edition the page shows.
 describe("«Last updated»", () => {
   it("/terms shows the TOS_VERSION edition", async () => {
     const edition = new Date(`${TOS_VERSION}T00:00:00Z`).toLocaleDateString("en-US", {
@@ -108,12 +109,30 @@ describe("«Last updated»", () => {
       day: "numeric",
       timeZone: "UTC",
     });
-    expect(edition).toBe("October 18, 2026");
+    expect(edition).toBe("December 9, 2026");
     expect(await render(TermsPage)).toContain(`Last updated: ${edition}`);
   });
 
-  // #466 — the banner for every country is a new edition of /cookies; /terms
-  // did not change and keeps its TOS_VERSION date.
+  // #537 — §5 lists every plan and its price, says the plans on sale are the
+  // ones shown before paying, and promises nothing not yet delivered.
+  it("/terms §5 names the three plans and no greetings", async () => {
+    const html = await render(TermsPage);
+    const start = html.indexOf('id="subscription"');
+    const end = html.indexOf('id="withdrawal"');
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    // React separates text from an expression with <!-- -->.
+    const s5 = html.slice(start, end).replaceAll("<!-- -->", "");
+    for (const price of ["USD $14.99", "USD $25", "USD $49"]) {
+      expect(s5).toContain(price);
+    }
+    expect(s5).toContain("not every plan is offered at all times");
+    expect(s5).toContain("before you confirm");
+    expect(s5).toContain("If you became a member before December 9, 2026");
+    expect(s5.toLowerCase()).not.toContain("greeting");
+  });
+
+  // #466 — the banner for every country is a new edition of /cookies.
   it("/cookies has the #466 edition", async () => {
     expect(await render(CookiesPage)).toContain("Last updated: October 19, 2026");
   });

@@ -13,6 +13,13 @@
 // numbers — and the free-mode notice no longer names a preview. Written by
 // the main session on the owner's order (PR #463 thread, 18.10), counsel
 // review pending (#168). TOS_VERSION moved with "Last updated".
+// 2026-12-09 edition (#537): §5 "Subscription, price and renewal" → "Plans,
+// price and renewal" — the three plans and their prices, "not every plan is
+// offered at all times" (true while one plan is on sale), the paragraph for
+// members from before this edition, plan switching in the portal. Names no
+// greetings. TOS_VERSION moved with "Last updated".
+// §5 tiers edition (#537) — counsel: Superfan 'not a donation', portal-upgrade
+// withdrawal waiver, prices inside the app embed.
 import type { Metadata } from "next";
 import Link from "next/link";
 import { LegalLink } from "@/components/site/legal-link";
@@ -31,7 +38,7 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
-const LAST_UPDATED = "October 18, 2026";
+const LAST_UPDATED = "December 9, 2026";
 
 export default async function TermsPage() {
   const { t } = await getDict();
@@ -153,13 +160,48 @@ function TermsEn() {
         </p>
       </Section>
 
-      <Section id="subscription" title="5. Subscription, price and renewal">
+      <Section id="subscription" title="5. Plans, price and renewal">
         <p>
-          Membership costs <strong>USD $25 per month</strong>, charged today
-          and then automatically each month until cancelled, plus any VAT,
-          sales tax or other indirect tax that applies in your billing country
-          (calculated automatically by Stripe Tax at checkout). There is no
-          trial period and no separate introductory fee.
+          A matio membership is a monthly subscription to one of the plans
+          below. Every plan includes the full catalogue — every show and
+          every new episode:
+        </p>
+        <ul className="ml-5 list-disc space-y-1">
+          <li>
+            <strong>Standard</strong> — USD $14.99 per month. Video up to
+            Full HD (1080p).
+          </li>
+          <li>
+            <strong>Premium</strong> — USD $25 per month. Video up to 4K
+            where an episode is available in 4K.
+          </li>
+          <li>
+            <strong>Superfan</strong> — USD $49 per month. Everything in
+            Premium. The Superfan price is a subscription fee for the service,
+            not a donation.
+          </li>
+        </ul>
+        <p>
+          The plans on sale, and their prices, are the ones shown before you
+          pay; not every plan is offered at all times. Your plan&rsquo;s price
+          is charged when you subscribe and then automatically each month
+          until you cancel, plus any VAT, sales tax or other indirect tax that
+          applies in your billing country (calculated automatically by Stripe
+          Tax at checkout). There is no trial period and no separate
+          introductory fee. Picture quality also depends on your device,
+          browser and connection.
+        </p>
+        <p>
+          If you became a member before {LAST_UPDATED}, your membership became
+          the Premium plan at USD $25 per month; this version of the Terms
+          does not change your plan or your price, and you stay on it unless
+          you change plans.
+        </p>
+        <p>
+          Where switching plans is offered, you can change your plan from the
+          Stripe Customer Portal. The portal shows the new plan, its price,
+          when the change takes effect and any amount charged or credited
+          before you confirm, and that is what applies.
         </p>
         <p>
           You can cancel at any time from the Stripe Customer Portal — accessible
@@ -169,10 +211,10 @@ function TermsEn() {
           paused or cancelled if the issue is not resolved.
         </p>
         <p>
-          We may change the price or the plan structure. We will give you at
-          least 30 days&rsquo; advance notice by email, and any change applies
-          from the next renewal — you can cancel before then if you do not
-          accept the new terms.
+          We may change the prices, the plans or what they include. We will
+          give you at least 30 days&rsquo; advance notice by email, and any
+          change applies from the next renewal — you can cancel before then
+          if you do not accept the new terms.
         </p>
       </Section>
 

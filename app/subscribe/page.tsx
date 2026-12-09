@@ -6,13 +6,31 @@ import { subscriptions, type Subscription } from "@/db/schema";
 import { MatioLogo } from "@/components/site/matio-logo";
 import { Icon } from "@/components/site/icon";
 import { CompleteRegistrationPixel } from "@/components/site/complete-registration-pixel";
+import {
+  SubscriptionStatusCard,
+  subscriptionStatusLine,
+} from "@/components/site/subscription-status-card";
+import { TierChooser } from "@/components/site/tier-chooser";
 import { getOrSyncCurrentUser } from "@/lib/admin";
 import { applyUserAttribution, readAttributionCookies } from "@/lib/attribution";
+import { canChangePlan } from "@/lib/billing-portal-config";
+import { getTierOffer } from "@/lib/checkout-session";
 import { paymentsEnabled } from "@/lib/free-mode";
 import { getDict } from "@/lib/i18n/server";
 import type { Dict } from "@/lib/i18n/dictionaries";
+import { tiersEn } from "@/lib/i18n/tiers-dictionaries";
 import { liveAccessCondition } from "@/lib/subscription-access";
-import { DEFAULT_TIER, resolveCheckoutTier } from "@/lib/subscription-tiers";
+import {
+  DEFAULT_TIER,
+  resolveCheckoutTier,
+  TIER_SPECS,
+} from "@/lib/subscription-tiers";
+import {
+  buildCheckoutHref,
+  defaultOfferedTier,
+  formatTierPrice,
+  type TierOffer,
+} from "@/lib/tier-offer";
 import { linkTrialSessionsToCurrentUser } from "@/lib/trial";
 
 export default async function SubscribePage({
@@ -51,6 +69,12 @@ export default async function SubscribePage({
 
   const { t } = await getDict();
 
+  // The tiers on sale (#537). One tier (production until the tier launch):
+  // the page is today's membership card with the price from the tier table.
+  // More than one: the plan chooser, and a member sees their plan's name.
+  const offer = getTierOffer();
+  const multi = offer.tiers.length > 1;
+
   // "Already subscribed" = a row that still grants access (#515 №108): a
   // stale row whose period is over shows the membership card instead, so its
   // owner can buy again (the checkout's own guards still ask Stripe).
@@ -62,26 +86,31 @@ export default async function SubscribePage({
     .limit(1);
 
   if (existing) {
-    return <AlreadySubscribed sub={existing} t={t} />;
+    return <AlreadySubscribed sub={existing} t={t} offer={offer} />;
   }
 
   const { show, resume, ep, tier } = await searchParams;
 
   // Carry the watch-flow params into /checkout, where the embedded Stripe
-  // form renders in-site. The signed-in checkout session is created there
-  // (createCheckoutSession → createAuthCheckoutSession); this page no longer
-  // posts the action directly.
-  const checkoutParams = new URLSearchParams();
-  if (show) checkoutParams.set("show", show);
-  if (resume) checkoutParams.set("resume", resume);
-  if (ep) checkoutParams.set("ep", ep);
-  // A tier the buyer chose rides on to /checkout (#537) — only an offered
-  // tier other than the default, so today's link stays byte-identical and a
-  // garbled value is simply dropped.
-  const checkoutTier = resolveCheckoutTier(tier, process.env);
-  if (checkoutTier !== DEFAULT_TIER) checkoutParams.set("tier", checkoutTier);
-  const checkoutQs = checkoutParams.toString();
-  const checkoutHref = `/checkout${checkoutQs ? `?${checkoutQs}` : ""}`;
+  // form renders in-site (createCheckoutSession → createAuthCheckoutSession).
+  // A tier the buyer chose elsewhere rides on (#537) — only an offered tier
+  // other than the default, so with one tier on sale the link names no tier
+  // and a garbled value is simply dropped.
+  const resumeSeconds = resume ? Number(resume) : null;
+  const checkout = {
+    show: show ?? null,
+    ep: ep ?? null,
+    resume: Number.isFinite(resumeSeconds) ? resumeSeconds : null,
+  };
+  const initialTier = resolveCheckoutTier(tier, process.env);
+  const singleTier = defaultOfferedTier(offer.tiers);
+  const checkoutHref = buildCheckoutHref({
+    ...checkout,
+    tier: singleTier?.key ?? DEFAULT_TIER,
+  });
+  const singlePrice = formatTierPrice(
+    singleTier?.priceCents ?? TIER_SPECS[DEFAULT_TIER].priceCents,
+  );
 
   // First-touch UTM for signup_completed. The event fires on this UTM-less URL
   // (Clerk redirected here post-signup), so posthog-js can't auto-attach the
@@ -93,7 +122,9 @@ export default async function SubscribePage({
   if (firstTouch.campaign) signupUtm.utm_campaign = firstTouch.campaign;
 
   return (
-    <div className="relative min-h-screen overflow-hidden bg-background pb-16 pt-28 sm:pt-32">
+    <div
+      className={`relative min-h-screen overflow-hidden bg-background pb-16 ${multi ? "pt-16" : "pt-28 sm:pt-32"}`}
+    >
       {/* Meta Pixel CompleteRegistration — fires once per user (new signups
           land here right after Clerk sign-up). Renders nothing. */}
       <CompleteRegistrationPixel userId={userId} utm={signupUtm} paymentsEnabled />
@@ -107,7 +138,9 @@ export default async function SubscribePage({
         }}
       />
 
-      <div className="relative mx-auto max-w-md px-6 sm:px-8">
+      <div
+        className={`relative mx-auto max-w-md px-6 sm:px-8 ${multi ? "tablet:max-w-5xl" : ""}`}
+      >
         <div className="space-y-4 text-center">
           <div className="flex justify-center">
             <MatioLogo size={20} />
@@ -118,32 +151,51 @@ export default async function SubscribePage({
           <h1 className="text-4xl font-extrabold leading-[0.95] tracking-tight text-cream sm:text-5xl">
             {t.subscribe.membershipHeadline}
             <br />
-            <span className="text-cream/55">{t.subscribe.watchEverything}</span>
+            <span className="text-cream/55">
+              {multi
+                ? `${tiersEn.chooser.kicker}.`
+                : t.subscribe.watchEverything}
+            </span>
           </h1>
-          <p className="text-sm text-cream/55">
-            {t.subscribe.cancelAnytimeAll}
-          </p>
+          {multi ? null : (
+            <p className="text-sm text-cream/55">
+              {t.subscribe.cancelAnytimeAll}
+            </p>
+          )}
         </div>
 
-        <div className="mt-10 space-y-6">
-          <MembershipCard
-            title={t.subscribe.monthly}
-            price={t.subscribe.monthlyPrice}
-            interval={t.subscribe.monthlyInterval}
-            sub={t.subscribe.monthlySub}
-          />
+        {multi ? (
+          <div className="mt-10">
+            <TierChooser
+              surface="subscribe"
+              layout="auto"
+              tiers={offer.tiers}
+              greetings={offer.greetings}
+              initialTier={initialTier}
+              checkout={checkout}
+            />
+          </div>
+        ) : (
+          <div className="mt-10 space-y-6">
+            <MembershipCard
+              title={t.subscribe.monthly}
+              price={singlePrice}
+              interval={t.subscribe.monthlyInterval}
+              sub={t.subscribe.monthlySub}
+            />
 
-          {/* Navigates to the in-site /checkout page (embedded Stripe form),
-              not a redirect to checkout.stripe.com. */}
-          <Link
-            href={checkoutHref}
-            prefetch={false}
-            className="group relative inline-flex h-12 w-full items-center justify-center gap-2 overflow-hidden rounded-full bg-gold-cta text-sm font-bold text-gold-deep shadow-[0_16px_40px_-14px_rgba(230,179,102,0.5)] transition-[transform,filter,box-shadow] duration-150 ease-out hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70 focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-[0.98]"
-          >
-            <Icon name="play" size={14} color="#241205" />
-            <span>{t.subscribe.continueSubscribe}</span>
-          </Link>
-        </div>
+            {/* Navigates to the in-site /checkout page (embedded Stripe form),
+                not a redirect to checkout.stripe.com. */}
+            <Link
+              href={checkoutHref}
+              prefetch={false}
+              className="group relative inline-flex h-12 w-full items-center justify-center gap-2 overflow-hidden rounded-full bg-gold-cta text-sm font-bold text-gold-deep shadow-[0_16px_40px_-14px_rgba(230,179,102,0.5)] transition-[transform,filter,box-shadow] duration-150 ease-out hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70 focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-[0.98]"
+            >
+              <Icon name="play" size={14} color="#241205" />
+              <span>{t.subscribe.continueSubscribe}</span>
+            </Link>
+          </div>
+        )}
 
         {/* Trust row */}
         <div className="mt-6 flex flex-wrap items-center justify-center gap-x-6 gap-y-3 text-[11px] text-cream/45">
@@ -155,17 +207,32 @@ export default async function SubscribePage({
             <Icon name="check" size={12} color="#7fd87a" />
             {t.subscribe.cancelInOneClick}
           </span>
-          <span className="flex items-center gap-1.5">
-            <Icon name="check" size={12} color="#7fd87a" />
-            {t.subscribe.fourKWhenAvailable}
-          </span>
+          {/* With plans on sale the quality is a per-plan fact, on the plans. */}
+          {multi ? null : (
+            <span className="flex items-center gap-1.5">
+              <Icon name="check" size={12} color="#7fd87a" />
+              {t.subscribe.fourKWhenAvailable}
+            </span>
+          )}
         </div>
       </div>
     </div>
   );
 }
 
-function AlreadySubscribed({ sub, t }: { sub: Subscription; t: Dict }) {
+function AlreadySubscribed({
+  sub,
+  t,
+  offer,
+}: {
+  sub: Subscription;
+  t: Dict;
+  offer: TierOffer;
+}) {
+  const offeredCount = offer.tiers.length;
+  // The plan's name means something only while plans are on sale side by
+  // side; before that, Stripe still calls the product "Matio Membership".
+  const planName = offeredCount > 1 ? tiersEn.names[sub.tier] : null;
   return (
     <div className="relative min-h-screen overflow-hidden bg-background pb-16 pt-28 sm:pt-32">
       <div
@@ -176,34 +243,22 @@ function AlreadySubscribed({ sub, t }: { sub: Subscription; t: Dict }) {
             "radial-gradient(circle at 50% 0%, rgba(230,179,102,0.16), transparent 55%)",
         }}
       />
-      <div className="relative mx-auto max-w-2xl px-6 text-center sm:px-8">
-        <p className="text-[11px] font-bold uppercase tracking-[0.4em] text-gold">
-          {t.subscribe.alreadyMemberKicker}
-        </p>
-        <h1 className="mt-3 text-4xl font-extrabold leading-[0.95] tracking-tight text-cream sm:text-5xl">
-          {t.subscribe.youreSubscribed}
-        </h1>
-        <p className="mx-auto mt-4 max-w-md text-sm text-cream/65">
-          {t.subscribe.yourPlanIs(sub.plan, sub.status)}
-        </p>
-        <div className="mt-7 flex flex-wrap justify-center gap-2.5">
-          {/* A plain <a>, not <Link>: the target is a route handler that
-              creates a Stripe portal session on every GET, and next/link
-              would prefetch it the moment this button is on screen (#259). */}
-          <a
-            href="/api/billing-portal"
-            className="inline-flex h-11 items-center rounded-md bg-white px-7 text-sm font-bold text-black transition-colors hover:bg-white/90"
-          >
-            {t.subscribe.manageSubscription}
-          </a>
-          <Link
-            href="/"
-            className="inline-flex h-11 items-center rounded-md border border-white/15 bg-white/[0.06] px-7 text-sm font-semibold text-cream transition-colors hover:bg-white/[0.12]"
-          >
-            {t.subscribe.backToBrowse}
-          </Link>
-        </div>
-      </div>
+      <SubscriptionStatusCard
+        planName={planName}
+        statusLine={subscriptionStatusLine(sub)}
+        changePlanHref={
+          canChangePlan(offeredCount, sub)
+            ? "/api/billing-portal?flow=plan"
+            : null
+        }
+        labels={{
+          kicker: t.subscribe.alreadyMemberKicker,
+          title: t.subscribe.youreSubscribed,
+          manage: t.subscribe.manageSubscription,
+          changePlan: tiersEn.status.changePlan,
+          back: t.subscribe.backToBrowse,
+        }}
+      />
     </div>
   );
 }

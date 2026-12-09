@@ -25,12 +25,19 @@
 //  - No price, no link to /subscribe or /checkout (App Store 3.1.1 — the app
 //    sells nothing, and this is the URL its store page points to);
 //    ./support.test.tsx pins it.
+//  - Plan switching (#537): one sentence under Subscriptions, only while the
+//    portal can switch plans and more than one plan is on sale
+//    (lib/billing-portal-config.ts:planSwitchAvailable — the rule that also
+//    shows "Change plan" on /subscribe). It names no amount and no link.
 //  - No `?embed=app` variant: the app opens only the three legal documents
 //    (lib/app-embed.ts), and its own support entry is the mailto in
 //    /v1/config — nothing in the app opens this page.
 import type { Metadata } from "next";
 import Link from "next/link";
+import { planSwitchAvailable } from "@/lib/billing-portal-config";
+import { getTierOffer } from "@/lib/checkout-session";
 import { getDict } from "@/lib/i18n/server";
+import { tiersEn } from "@/lib/i18n/tiers-dictionaries";
 import { canonicalUrl } from "@/lib/seo";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -62,7 +69,9 @@ export default async function SupportPage() {
             {t.legal.lastUpdated(LAST_UPDATED)}
           </p>
         </header>
-        <SupportEn />
+        <SupportEn
+          planSwitching={planSwitchAvailable(getTierOffer().tiers.length)}
+        />
         <div className="mt-12 border-t border-white/[0.06] pt-6">
           <Link
             href="/"
@@ -86,7 +95,7 @@ function Email() {
   );
 }
 
-function SupportEn() {
+function SupportEn({ planSwitching }: { planSwitching: boolean }) {
   return (
     <div className="prose-legal space-y-8 text-[15px] leading-relaxed text-white/75">
       <Section id="about" title="Who we are">
@@ -194,6 +203,7 @@ function SupportEn() {
           you keep access until the end of the period you have already paid
           for.
         </p>
+        {planSwitching ? <p>{tiersEn.support.switchPlans}</p> : null}
         <p>
           Deleting your account also cancels an active subscription at the
           end of the current billing period, so you won&rsquo;t be charged
