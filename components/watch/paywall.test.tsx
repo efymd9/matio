@@ -205,6 +205,39 @@ describe("Paywall — one plan on sale names its price (#470, #537)", () => {
     ).toBeTruthy();
   });
 
+  it("no offer at all: the sheet, and the signed-in click reports the default plan", () => {
+    render(
+      <Paywall showSlug="the-scarlet-oath" episodeId="ep-3" variant="tier" />,
+    );
+
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    expect(screen.queryByTestId("tier-rows")).toBeNull();
+    const cta = screen.getByRole("link", { name: en.paywall.continueSubscribe });
+    expect(cta.getAttribute("href")).toBe(
+      "/checkout?show=the-scarlet-oath&ep=ep-3",
+    );
+    fireEvent.click(cta);
+
+    expect(posthog.capturePostHog).toHaveBeenCalledWith("signup_cta_clicked", {
+      auth: "signed_in",
+      subscription_tier: "premium",
+      layout: "single",
+    });
+  });
+
+  it("paywall_shown without an offer reports no offered tiers, layout single", () => {
+    postHogReadyNow();
+    render(<Paywall showSlug="the-scarlet-oath" variant="tier" />);
+
+    expect(posthog.capturePostHog).toHaveBeenCalledWith("paywall_shown", {
+      show_slug: "the-scarlet-oath",
+      wall: "subscription",
+      offered_tiers: [],
+      layout: "single",
+    });
+    expect(chooser.readTierLayout).not.toHaveBeenCalled();
+  });
+
   it("the wallet is told which plan it sells", () => {
     render(
       <Paywall

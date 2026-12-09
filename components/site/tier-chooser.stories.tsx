@@ -221,6 +221,9 @@ export const PaywallLaptopCards: Story = {
 // above it: cards, all three Choose links inside the frame and the panel.
 // Just below: rows, the pinned CTA inside the frame.
 async function expectCardsWithButtonsInView(canvasElement: HTMLElement) {
+  // Measure with the real faces: Anton is wider than its fallback, and the
+  // heading wrapping to a second line is what makes 834 the tallest case.
+  await document.fonts.ready;
   const canvas = within(canvasElement);
   await expect(display(canvas.getByTestId("tier-rows"))).toBe("none");
   await expect(display(canvas.getByTestId("tier-cards"))).not.toBe("none");
@@ -238,6 +241,17 @@ async function expectCardsWithButtonsInView(canvasElement: HTMLElement) {
     await expect(inside(rect, frame)).toBe(true);
     await expect(inside(rect, panel)).toBe(true);
   }
+  // …and the whole panel fits: its last line ("All plans include…") is in
+  // view, not half-cut or scrolled below the fold (a short box compacts the
+  // panel instead — the 834×640…680 greetings boxes used to clip it).
+  const footer = within(canvas.getByTestId("tier-cards")).getByText(
+    /^All plans include/,
+  );
+  await expect(inside(footer.getBoundingClientRect(), panel)).toBe(true);
+  await expect(inside(footer.getBoundingClientRect(), frame)).toBe(true);
+  // The panel has nothing below the fold at all, padding included.
+  const scroller = canvas.getByTestId("tier-cards").firstElementChild!;
+  await expect(scroller.scrollHeight - scroller.clientHeight).toBeLessThanOrEqual(1);
 }
 
 async function expectRowsWithCtaInView(canvasElement: HTMLElement) {
@@ -273,6 +287,29 @@ export const PaywallBreakpointRowsGreetings: Story = {
   args: { greetings: true },
   parameters: { frame: { w: 834, h: 639 } },
   play: async ({ canvasElement }) => expectRowsWithCtaInView(canvasElement),
+};
+
+// Just above the breakpoint with the greeting perks — the tallest panel —
+// the panel compacts so its footer line stays in view, not only the buttons.
+export const PaywallBreakpointCardsGreetings680: Story = {
+  args: { greetings: true },
+  parameters: { frame: { w: 834, h: 680 } },
+  play: async ({ canvasElement }) => expectCardsWithButtonsInView(canvasElement),
+};
+
+// A longer show name wraps the full-size heading to two lines at 834 wide,
+// and the full-size panel then needs ~758px of box — a 750px box is still
+// compacted (the compaction runs to 799px), so it all fits.
+export const PaywallLongTitleGreetings750: Story = {
+  args: { greetings: true, showTitle: "The Scarlet Oath: The Second Vow" },
+  parameters: { frame: { w: 834, h: 750 } },
+  play: async ({ canvasElement }) => expectCardsWithButtonsInView(canvasElement),
+};
+
+export const PaywallBreakpointCardsGreetings900: Story = {
+  args: { greetings: true },
+  parameters: { frame: { w: 900, h: 640 } },
+  play: async ({ canvasElement }) => expectCardsWithButtonsInView(canvasElement),
 };
 
 // The box the reviewer saw fail: 834×520 used to get cards with every

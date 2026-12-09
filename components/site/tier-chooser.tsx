@@ -358,6 +358,14 @@ function Cards({
   const id = useId();
   const kickerId = `${id}-kicker`;
   const paywall = surface === "paywall";
+  // A wall box under 800px tall (cards start at 640) compacts the panel so
+  // ALL of it fits, the footer line included, not only the buttons. Measured
+  // in Chromium, three plans, greeting perks on, 834 wide (the tallest
+  // case): the full-size panel needs ~718px of box, ~758px when a longer
+  // show name wraps the 40px heading to two lines; compacted, a 640px box
+  // fits everything with the panel's own padding to spare. Wall-only —
+  // /subscribe scrolls, and its container has no height.
+  const short = (classes: string) => (paywall ? classes : "");
 
   const row = (
     <div className="flex items-stretch gap-5 pt-1.5">
@@ -369,7 +377,7 @@ function Cards({
           <section
             key={tier.key}
             aria-labelledby={nameId}
-            className={`relative flex min-w-0 flex-1 flex-col gap-[18px] rounded-[14px] p-6 ${
+            className={`relative flex min-w-0 flex-1 flex-col gap-[18px] rounded-[14px] p-6 ${short("[@container(max-height:799px)]:gap-3 [@container(max-height:799px)]:pb-5")} ${
               highlighted
                 ? "border-[1.5px] border-gold bg-gold/10 pt-8.5"
                 : "mt-3 border border-cream/16 bg-cream/3"
@@ -397,7 +405,9 @@ function Cards({
                 {tiersEn.superfanTagline}
               </p>
             ) : null}
-            <ul className="flex flex-1 flex-col gap-2 text-sm text-cream/72">
+            <ul
+              className={`flex flex-1 flex-col gap-2 text-sm text-cream/72 ${short("[@container(max-height:799px)]:gap-1.5")}`}
+            >
               {perks.map((perk) => (
                 <li
                   key={perk}
@@ -452,14 +462,14 @@ function Cards({
     <div
       data-testid="tier-cards"
       {...{ [TIER_LAYOUT_ATTR]: "cards" }}
-      className={`absolute inset-0 z-10 items-center justify-center p-6 ${visibility}`}
+      className={`absolute inset-0 z-10 items-center justify-center p-6 [@container(max-height:799px)]:py-4 ${visibility}`}
     >
-      <div className="flex max-h-full w-full max-w-[62.5rem] flex-col gap-6 overflow-y-auto overscroll-contain rounded-2xl border border-rust/30 bg-espresso-2/95 px-10 py-7">
-        <header className="flex flex-col items-center gap-3 text-center">
+      <div className="flex max-h-full w-full max-w-[62.5rem] flex-col gap-6 overflow-y-auto overscroll-contain rounded-2xl border border-rust/30 bg-espresso-2/95 px-10 py-7 [@container(max-height:799px)]:gap-4 [@container(max-height:799px)]:py-5">
+        <header className="flex flex-col items-center gap-3 text-center [@container(max-height:799px)]:gap-2">
           <span id={kickerId} className={KICKER}>
             {tiersEn.chooser.kicker}
           </span>
-          <h2 className="font-display text-[40px] uppercase leading-[1.05] tracking-[0.02em] text-cream">
+          <h2 className="font-display text-[40px] uppercase leading-[1.05] tracking-[0.02em] text-cream [@container(max-height:799px)]:text-[32px]">
             {tiersEn.chooser.keepWatching(title)}
           </h2>
           <p className="text-[15px] font-medium text-cream/72">
