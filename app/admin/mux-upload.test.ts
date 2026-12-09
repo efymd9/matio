@@ -106,6 +106,16 @@ describe("createMuxUpload", () => {
     expect(settings.passthrough).toBe("ep-1");
   });
 
+  it("lets a 4K master be stored at 2160p — a ceiling, so a 1080p file stays 1080p", async () => {
+    // Without the setting Mux stores every asset at 1080p at most, and the
+    // Premium tier's "up to 4K" could never be served (#537).
+    await createMuxUpload("ep-1");
+    const settings = h.create.mock.calls[0][0].new_asset_settings;
+    expect(settings.max_resolution_tier).toBe("2160p");
+    // The encoding tier is left to the environment default.
+    expect(settings).not.toHaveProperty("video_quality");
+  });
+
   it("returns the URL and id the widget needs", async () => {
     const result = await createMuxUpload("ep-1");
     expect(result).toEqual({

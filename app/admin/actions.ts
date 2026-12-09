@@ -1242,6 +1242,12 @@ export async function createMuxUpload(
         // re-uploaded (or have signed playback IDs added via the Mux API).
         playback_policies: ["signed"],
         passthrough: episodeId,
+        // 4K (#537). A ceiling, not a target: a 1080p file is stored and
+        // billed at 1080p (`resolution_tier`); only a real 4K master lands at
+        // 2160p. Unconditional: only this action creates matio's assets, and
+        // the per-viewer cap lives in the playback JWT (lib/mux-token.ts).
+        // `video_quality` stays the environment default.
+        max_resolution_tier: "2160p",
       },
     });
   } catch (e) {

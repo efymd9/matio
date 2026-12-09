@@ -5,6 +5,7 @@ import Stripe from "stripe";
 import { db } from "@/db";
 import { subscriptions } from "@/db/schema";
 import { getOrSyncCurrentUser } from "@/lib/admin";
+import { portalConfiguration } from "@/lib/billing-portal-config";
 import { checkoutOrigin } from "@/lib/checkout-origin";
 import { paymentsEnabled } from "@/lib/free-mode";
 import { describeError } from "@/lib/observability";
@@ -170,9 +171,7 @@ export async function GET(req: NextRequest) {
     // The tiers configuration (#537) is a payment surface: with payments
     // off, legacy subscribers get the default configuration they always had
     // — cancel and invoices, no plan to switch to. Unset = today's portal.
-    const configuration = paymentsEnabled()
-      ? process.env.STRIPE_PORTAL_CONFIGURATION?.trim() || undefined
-      : undefined;
+    const configuration = portalConfiguration();
     const flowSubscriptionId =
       configuration && req.nextUrl.searchParams.get("flow") === "plan"
         ? await liveSubscriptionId(user.id)
