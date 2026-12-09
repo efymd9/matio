@@ -1,5 +1,5 @@
 import { prerender } from "react-dom/static";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // #485 — /support, the Support URL of the App Store listing (#486). The text
 // is a DRAFT (counsel, #168); what these cases pin is what a reviewer and a
@@ -21,6 +21,7 @@ import { enUS } from "@clerk/localizations";
 import { isAppEmbedRequest } from "@/lib/app-embed";
 import { appEn } from "@/lib/i18n/app-dictionaries";
 import { en } from "@/lib/i18n/dictionaries";
+import { tiersEn } from "@/lib/i18n/tiers-dictionaries";
 import SupportPage, { generateMetadata } from "./page";
 
 async function render(): Promise<string> {
@@ -147,5 +148,49 @@ describe("/support (#485)", () => {
     const embed = new URLSearchParams({ embed: "app" });
     expect(isAppEmbedRequest("/support", embed)).toBe(false);
     expect(isAppEmbedRequest("/privacy", embed)).toBe(true);
+  });
+});
+
+// #537 — the plan-switching sentence, under the rule that shows "Change plan"
+// on /subscribe (lib/billing-portal-config.ts): payments on, the portal
+// configuration set, and more than one plan on sale.
+describe("/support — switching plans (#537)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  function env(o: { payments: boolean; config: string; plans: boolean }) {
+    vi.stubEnv("PAYMENTS_ENABLED", o.payments ? "1" : "");
+    vi.stubEnv("STRIPE_PORTAL_CONFIGURATION", o.config);
+    vi.stubEnv("STRIPE_PRICE_MONTHLY", "price_dummy_monthly");
+    vi.stubEnv("STRIPE_PRICE_STANDARD", o.plans ? "price_dummy_standard" : "");
+    vi.stubEnv("STRIPE_PRICE_SUPERFAN", o.plans ? "price_dummy_superfan" : "");
+  }
+
+  it("is absent with the portal configuration set but one plan on sale", async () => {
+    env({ payments: true, config: "bpc_dummy", plans: false });
+    expect(text(await render())).not.toContain(tiersEn.support.switchPlans);
+  });
+
+  it("is absent with payments off", async () => {
+    env({ payments: false, config: "bpc_dummy", plans: true });
+    expect(text(await render())).not.toContain(tiersEn.support.switchPlans);
+  });
+
+  it("is absent without the portal configuration", async () => {
+    env({ payments: true, config: "", plans: true });
+    expect(text(await render())).not.toContain(tiersEn.support.switchPlans);
+  });
+
+  it("is present with the configuration and plans on sale — still no amount and no way to buy", async () => {
+    env({ payments: true, config: "bpc_dummy", plans: true });
+    const html = await render();
+    const t = text(html);
+    expect(t).toContain(tiersEn.support.switchPlans);
+    expect(t).not.toMatch(/[$€£]\s?\d/);
+    for (const href of hrefs(html)) {
+      expect(href).not.toMatch(/^\/(subscribe|checkout)(?:[/?]|$)/);
+      expect(href).not.toContain("billing-portal");
+    }
   });
 });

@@ -51,6 +51,8 @@ const actions = vi.hoisted(() => ({
     clientSecret: "cs_secret",
     sessionId: "cs_test_123",
     returnUrl: "https://matio.tv/watch/x?cs=cs_test_123",
+    // Required on the real result (#537): the tier the server priced it at.
+    tier: "premium" as const,
   })),
   reportWalletCheckoutStarted: vi.fn(async () => undefined),
 }));
@@ -99,6 +101,7 @@ beforeEach(() => {
     clientSecret: "cs_secret",
     sessionId: "cs_test_123",
     returnUrl: "https://matio.tv/watch/x?cs=cs_test_123",
+    tier: "premium",
   });
 });
 afterEach(cleanup);
@@ -221,6 +224,7 @@ describe("WalletExpressCheckout — confirming a payment", () => {
     await waitFor(() =>
       expect(actions.reportWalletCheckoutStarted).toHaveBeenCalledWith(
         "cs_test_123",
+        "premium",
       ),
     );
     expect(posthog.capturePostHog).toHaveBeenCalledWith(
@@ -390,5 +394,40 @@ describe("WalletExpressCheckout — what the buyer agrees to (#214)", () => {
     )[1];
     expect(sent).toBe(box.checked);
     expect(sent).toBe(true);
+  });
+});
+
+describe("WalletExpressCheckout — the plan it sells (#537)", () => {
+  it("asks the server for the plan the wall names", async () => {
+    render(<WalletExpressCheckout {...PROPS} tier="premium" />);
+    fireEvent.click(screen.getByRole("checkbox"));
+
+    await waitFor(() =>
+      expect(actions.createWalletCheckoutSession).toHaveBeenCalledWith(
+        { show: "the-scarlet-oath", ep: "ep-3", resume: "128", tier: "premium" },
+        true,
+      ),
+    );
+  });
+
+  it("reports the tier the SERVER priced the session at, not its own guess", async () => {
+    actions.createWalletCheckoutSession.mockResolvedValue({
+      kind: "wallet",
+      clientSecret: "cs_secret",
+      sessionId: "cs_test_123",
+      returnUrl: "https://matio.tv/watch/x?cs=cs_test_123",
+      tier: "standard",
+    } as never);
+    render(<WalletExpressCheckout {...PROPS} tier="premium" />);
+    fireEvent.click(screen.getByRole("checkbox"));
+    await waitFor(() => expect(screen.getByTestId("ece")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("ece"));
+
+    await waitFor(() =>
+      expect(actions.reportWalletCheckoutStarted).toHaveBeenCalledWith(
+        "cs_test_123",
+        "standard",
+      ),
+    );
   });
 });

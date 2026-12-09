@@ -8,6 +8,7 @@ import {
   resolveCheckoutTier,
   tierPriceIds,
 } from "@/lib/subscription-tiers";
+import { type TierOffer, tierGreetingsEnabled } from "@/lib/tier-offer";
 
 // Shared contract between the checkout server actions (app/subscribe/actions.ts
 // signed-in, app/subscribe/guest-actions.ts guest) and the in-site /checkout
@@ -142,6 +143,16 @@ export async function expireIfOpen(
 // the server.
 export function getOfferedTiers(): OfferedTier[] {
   return offeredTiers(process.env);
+}
+
+// What a server page hands its tier chooser (#537): the tiers on sale and
+// whether the greeting perks are announced (TIER_GREETINGS_ENABLED=1). Read
+// per request; the client gets the result, never the env.
+export function getTierOffer(): TierOffer {
+  return {
+    tiers: getOfferedTiers(),
+    greetings: tierGreetingsEnabled(process.env),
+  };
 }
 
 // The tier a checkout request buys and the Stripe price that sells it. `raw`

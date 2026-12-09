@@ -13,6 +13,7 @@ import type { CheckoutTargetInput } from "@/lib/checkout-session";
 import { useT } from "@/lib/i18n/client";
 import { capturePostHog } from "@/lib/posthog-events";
 import { getStripeBrowser } from "@/lib/stripe-browser";
+import type { SubscriptionTier } from "@/lib/subscription-tiers";
 
 // Apple Pay / Google Pay, rendered INSIDE the paywall overlay so a viewer who
 // hits the wall can pay without leaving the player (issue #210).
@@ -38,6 +39,8 @@ type Props = {
   resumeSeconds?: number;
   /** Runtime-read server-side and passed down — never a build-inlined value. */
   publishableKey: string | null;
+  /** The one plan on sale (#537) — the wallet sells the price the wall names. Omitted = the default plan. */
+  tier?: SubscriptionTier;
 };
 
 export function WalletExpressCheckout(props: Props) {
@@ -52,6 +55,11 @@ export function WalletExpressCheckout(props: Props) {
   const [clientSecret, setClientSecret] = useState<string | null>(null);
   const [returnUrl, setReturnUrl] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  // The tier the server actually priced the session at — echoed into the
+  // confirm-time intent signal so it reports what is being bought.
+  const [sessionTier, setSessionTier] = useState<SubscriptionTier | undefined>(
+    undefined,
+  );
   // `null` = not asked yet, `false` = the server says this buyer has no wallet
   // surface (flag off, webview, anonymous, no publishable key). Never an error
   // banner: the paywall's own card CTA is the answer, and it is already there.
@@ -67,7 +75,7 @@ export function WalletExpressCheckout(props: Props) {
   const [confirmFailed, setConfirmFailed] = useState(false);
   const startedRef = useRef(false);
 
-  const { showSlug, episodeId, resumeSeconds, publishableKey } = props;
+  const { showSlug, episodeId, resumeSeconds, publishableKey, tier } = props;
 
   // What reaches the server is this client's word that the box is ticked — a
   // crafted request can say the same, and no checkbox proves a human ticked it.
@@ -79,6 +87,7 @@ export function WalletExpressCheckout(props: Props) {
       show: showSlug,
       ep: episodeId ?? null,
       resume: resumeSeconds ? String(resumeSeconds) : null,
+      ...(tier ? { tier } : {}),
     };
     try {
       const res = await createWalletCheckoutSession(input, consentAccepted);
@@ -96,12 +105,13 @@ export function WalletExpressCheckout(props: Props) {
       }
       setClientSecret(res.clientSecret);
       setSessionId(res.sessionId);
+      setSessionTier(res.tier);
       setReturnUrl(res.returnUrl);
       setAvailable(true);
     } catch {
       setAvailable(false);
     }
-  }, [showSlug, episodeId, resumeSeconds, publishableKey]);
+  }, [showSlug, episodeId, resumeSeconds, publishableKey, tier]);
 
   // Stable identity: WalletButton reports failure from an effect keyed on this
   // callback, and a fresh closure every render would re-run it in a loop.
@@ -169,6 +179,7 @@ export function WalletExpressCheckout(props: Props) {
             <WalletButton
               returnUrl={returnUrl}
               sessionId={sessionId}
+              sessionTier={sessionTier}
               showSlug={showSlug}
               onUnavailable={markUnavailable}
               onConfirmFailed={markConfirmFailed}
@@ -191,12 +202,14 @@ export function WalletExpressCheckout(props: Props) {
 function WalletButton({
   returnUrl,
   sessionId,
+  sessionTier,
   showSlug,
   onUnavailable,
   onConfirmFailed,
 }: {
   returnUrl: string;
   sessionId: string;
+  sessionTier?: SubscriptionTier;
   showSlug: string;
   onUnavailable: () => void;
   onConfirmFailed: () => void;
@@ -222,7 +235,7 @@ function WalletButton({
     // `checkout_started` has always meant in the saved PostHog funnels. Keyed
     // on the session id so Meta dedups against any replay. Never awaited into
     // the payment path beyond its own bounded clients.
-    void reportWalletCheckoutStarted(sessionId).catch(() => {});
+    void reportWalletCheckoutStarted(sessionId, sessionTier).catch(() => {});
     capturePostHog("wallet_checkout_confirmed", { show_slug: showSlug });
 
     const result = await checkout.checkout.confirm({

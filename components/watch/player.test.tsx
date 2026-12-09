@@ -1160,6 +1160,35 @@ describe("Player → paid mode: a signed-in non-subscriber at the Paywall (#462)
     expect(tokenFetches()).toEqual([]);
   });
 
+  it("with several plans on sale the wall is the plan chooser (#537) — still no token fetched", async () => {
+    const tier = (key: "standard" | "premium" | "superfan", priceCents: number) => ({
+      key,
+      priceCents,
+      currency: "USD" as const,
+      isDefault: key === "premium",
+    });
+    render(
+      <Player
+        episodes={[episode("ep-1", 1, asMember("subscriber"))]}
+        initialEpisodeId="ep-1"
+        mode="member"
+        showId="show-1"
+        showSlug="the-scarlet-oath"
+        showTitle="The Scarlet Oath"
+        freeMode={false}
+        tierOffer={{
+          tiers: [tier("standard", 1499), tier("premium", 2500), tier("superfan", 4900)],
+          greetings: false,
+        }}
+      />,
+    );
+
+    const group = await screen.findByRole("radiogroup", undefined, LONG);
+    expect(group.querySelectorAll('input[type="radio"]')).toHaveLength(3);
+    expect(screen.queryByText(en.paywall.continueSubscribe)).toBeNull();
+    expect(tokenFetches()).toEqual([]);
+  });
+
   it("nothing was free: no 'Free episodes complete' badge, the kicker asks for the membership", async () => {
     renderMember(
       [episode("ep-1", 1, asMember("subscriber")), episode("ep-2", 2, asMember("subscriber"))],

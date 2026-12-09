@@ -267,7 +267,6 @@ export const en = {
     watchEverything: "Watch everything.",
     cancelAnytimeAll: "Cancel anytime. All originals included.",
     monthly: "Membership",
-    monthlyPrice: "$25",
     monthlyInterval: "month",
     monthlySub: "Charged today · cancel anytime",
     secureCheckout: "Secure checkout via Stripe",
@@ -292,8 +291,6 @@ export const en = {
     },
     alreadyMemberKicker: "Already a member",
     youreSubscribed: "You're subscribed.",
-    yourPlanIs: (plan: string, status: string) =>
-      `Your ${plan} plan is ${status}. Change or cancel any time in your account.`,
     manageSubscription: "Manage subscription",
     backToBrowse: "Back to browse",
   },

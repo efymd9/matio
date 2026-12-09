@@ -68,7 +68,20 @@ vi.mock("@/lib/attribution", () => ({
   applyUserAttribution: h.applyUserAttribution,
   readAttributionCookies: async () => ({ first: {}, last: {} }),
 }));
-vi.mock("@/lib/checkout-session", () => ({ getPublishableKey: () => null }));
+// #537 — the plans on sale, as getTierOffer builds them from the env; a
+// fixed three-tier offer here, so each branch's share of it is what is read.
+const OFFER = {
+  tiers: [
+    { key: "standard", priceCents: 1499, currency: "USD", isDefault: false },
+    { key: "premium", priceCents: 2500, currency: "USD", isDefault: true },
+    { key: "superfan", priceCents: 4900, currency: "USD", isDefault: false },
+  ],
+  greetings: false,
+};
+vi.mock("@/lib/checkout-session", () => ({
+  getPublishableKey: () => null,
+  getTierOffer: () => structuredClone(OFFER),
+}));
 vi.mock("@/lib/wallet-checkout", () => ({ walletCheckoutEnabled: () => false }));
 vi.mock("@/lib/subscription-access", () => ({
   hasActiveSubscription: async () => h.subscriber,
@@ -113,6 +126,7 @@ type PlayerProps = {
   accountUnlocks?: number;
   signupGate?: boolean;
   freeMode?: boolean;
+  tierOffer?: { tiers: Array<{ key: string }>; greetings: boolean };
 };
 
 function findPlayer(node: ReactNode): PlayerProps | null {
@@ -232,6 +246,43 @@ describe("/watch — paid mode: registration first, then the paywall (#462)", ()
     const player = await render(["subscriber", "subscriber"]);
 
     expect(player.mode).toBe("subscriber");
+  });
+});
+
+describe("/watch — the plans the paywall may offer (#537)", () => {
+  const keys = (p: PlayerProps) => p.tierOffer?.tiers.map((t) => t.key);
+
+  it("a signed-in non-subscriber gets the whole offer", async () => {
+    h.userId = "user_1";
+    const player = await render(["subscriber"]);
+
+    expect(player.mode).toBe("member");
+    expect(keys(player)).toEqual(["standard", "premium", "superfan"]);
+    expect(player.tierOffer?.greetings).toBe(false);
+  });
+
+  it("a subscriber (the wall only if the subscription lapses mid-visit) gets the default plan alone", async () => {
+    h.userId = "user_1";
+    h.subscriber = true;
+    const player = await render(["subscriber"]);
+
+    expect(player.mode).toBe("subscriber");
+    expect(keys(player)).toEqual(["premium"]);
+  });
+
+  it("an anonymous viewer gets nothing — the sign-up wall comes first", async () => {
+    const player = await render(["subscriber"]);
+
+    expect(player.mode).toBe("free");
+    expect(player.tierOffer).toBeUndefined();
+  });
+
+  it("payments off: no offer on any branch", async () => {
+    vi.stubEnv("PAYMENTS_ENABLED", "");
+    h.userId = "user_1";
+    expect((await render(["subscriber"])).tierOffer).toBeUndefined();
+    h.subscriber = true;
+    expect((await render(["subscriber"])).tierOffer).toBeUndefined();
   });
 });
 

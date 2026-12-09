@@ -31,7 +31,7 @@ import {
   readAttributionCookies,
 } from "@/lib/attribution";
 import { resolveEffectiveTier } from "@/lib/episode-access";
-import { getPublishableKey } from "@/lib/checkout-session";
+import { getPublishableKey, getTierOffer } from "@/lib/checkout-session";
 import { walletCheckoutEnabled } from "@/lib/wallet-checkout";
 import { paymentsEnabled, signupRequired } from "@/lib/free-mode";
 import { hasActiveSubscription } from "@/lib/subscription-access";
@@ -344,6 +344,17 @@ export default async function WatchPage({
     // subscriber's browser never links its visit history and their
     // users.country never stamps — the geo panels read them as unknown.
     await linkVisitorToUser(userId!);
+    // The wall can still reach a subscriber: a subscription that lapses
+    // mid-visit answers the next token request with subscribe_required. Only
+    // the default plan is offered here — a plan CHOICE would be a dead end,
+    // since /checkout sends anyone Stripe still lists as subscribed home.
+    const subscriberOffer = paymentsOn ? getTierOffer() : undefined;
+    const tierOffer = subscriberOffer
+      ? {
+          ...subscriberOffer,
+          tiers: subscriberOffer.tiers.filter((o) => o.isDefault),
+        }
+      : undefined;
     return (
       <WatchShell>
         <PurchaseBeacon result={checkoutReturn} />
@@ -358,6 +369,7 @@ export default async function WatchPage({
           initialEpisodeId={initial.id}
           resumeSeconds={queryResume ?? resumeFromProgress}
           userEmail={userEmail}
+          tierOffer={tierOffer}
         />
       </WatchShell>
     );
@@ -416,6 +428,9 @@ export default async function WatchPage({
           resumeSeconds={queryResume ?? resumeFromProgress}
           userEmail={userEmail}
           walletPublishableKey={walletKey}
+          // The plans on sale (#537) — the paywall's chooser when there is
+          // more than one, the price on its button when there is one.
+          tierOffer={paymentsOn ? getTierOffer() : undefined}
           freeMode={!paymentsOn}
         />
       </WatchShell>
