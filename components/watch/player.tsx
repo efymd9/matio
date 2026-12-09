@@ -8,6 +8,7 @@ import MuxVideo from "@mux/mux-video-react";
 import { canAutoplayMuted } from "@/lib/can-autoplay";
 import { useMarketingConsent } from "@/lib/use-marketing-consent";
 import { useVerticalLayout } from "@/lib/use-vertical-layout";
+import type { TierOffer } from "@/lib/tier-offer";
 import {
   FORK_WINDOW_MAX_SECONDS,
   displayNumber,
@@ -237,6 +238,7 @@ export function Player({
   autoplay = true,
   payFirst = false,
   walletPublishableKey = null,
+  tierOffer,
   freeMode = false,
   signupGate = false,
   accountUnlocks,
@@ -263,6 +265,9 @@ export function Player({
   // down so the paywall can mount the in-place wallet button (#210). Null =
   // no key configured, and the paywall simply keeps its card CTA.
   walletPublishableKey?: string | null;
+  // The membership tiers the paywall offers (#537), built on the watch page
+  // for a signed-in viewer in paid mode only; handed to the Paywall as is.
+  tierOffer?: TierOffer;
   // Payments kill-switch (server-read, !paymentsEnabled()): the series-end
   // paywall/signup-wall are mounted CLIENT-SIDE at `ended` with no server
   // 403 involved, so the flag must reach this component to route those
@@ -417,6 +422,7 @@ export function Player({
       userEmail={userEmail}
       payFirst={payFirst}
       walletPublishableKey={walletPublishableKey}
+      tierOffer={tierOffer}
       freeMode={freeMode}
       signupGate={signupGate}
       accountUnlocks={accountUnlocks}
@@ -445,6 +451,7 @@ function EpisodePlayback({
   userEmail,
   payFirst,
   walletPublishableKey,
+  tierOffer,
   freeMode,
   signupGate,
   accountUnlocks,
@@ -469,6 +476,7 @@ function EpisodePlayback({
   userEmail?: string | null;
   payFirst?: boolean;
   walletPublishableKey?: string | null;
+  tierOffer?: TierOffer;
   freeMode?: boolean;
   signupGate?: boolean;
   accountUnlocks?: number;
@@ -1448,6 +1456,7 @@ function EpisodePlayback({
         nothingFree={!somethingWasFree}
         payFirst={payFirst}
         walletPublishableKey={walletPublishableKey}
+        tierOffer={tierOffer}
       />
     );
   }
