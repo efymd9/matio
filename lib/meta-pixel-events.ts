@@ -4,6 +4,8 @@
 // place — individual call sites just call trackPixel() without re-checking
 // consent themselves.
 
+import { TIER_CURRENCY, TIER_SPECS } from "@/lib/subscription-tiers";
+
 // Primary pixel — also the one the server-side Conversions API (lib/meta-capi.ts)
 // sends Purchase to, since CAPI needs a per-pixel access token.
 export const META_PIXEL_ID = process.env.NEXT_PUBLIC_META_PIXEL_ID ?? "";
@@ -55,12 +57,13 @@ export type StandardEvent =
   // which means "finished a first episode".
   | "SubmitApplication";
 
-// Membership price for top-of-funnel browser value signals. The authoritative
-// amount for the server-side Purchase event is read from Stripe; this is only
-// the hint attached to the browser ViewContent / InitiateCheckout events on
-// the single $38/mo plan.
-export const MEMBERSHIP_VALUE = 25;
-export const MEMBERSHIP_CURRENCY = "USD";
+// Membership price for top-of-funnel browser value signals: the Premium tier's
+// list price, from the tier table (#537) — the plan every buyer gets without
+// choosing one. The authoritative amount for the server-side Purchase event is
+// read from Stripe; the checkout-intent events report the chosen tier's value
+// themselves (tierValue).
+export const MEMBERSHIP_VALUE = TIER_SPECS.premium.priceCents / 100;
+export const MEMBERSHIP_CURRENCY = TIER_CURRENCY;
 
 export function trackPixel(
   event: StandardEvent,

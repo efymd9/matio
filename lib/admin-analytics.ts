@@ -44,6 +44,7 @@ import { ACCESS_GRANTING_STATUSES } from "@/lib/subscription-access";
 import { SITE_URL } from "@/lib/seo";
 import { buildTrackedUrl } from "@/lib/tracked-links";
 import { MEMBERSHIP_VALUE } from "@/lib/meta-pixel-events";
+import { type SubscriptionTier, TIER_SPECS } from "@/lib/subscription-tiers";
 import {
   ANALYTICS_DATE_FLOOR,
   clampToFloor,
@@ -57,12 +58,19 @@ import {
 // keeps the page presentational and the queries testable.
 // ---------------------------------------------------------------------------
 
-// The single monthly membership price (USD) — $25 since #207. The
-// subscriptions mirror stores no amount per row (only `plan`), so MRR is
-// count × list price; the price comes from the one constant the checkout
-// actions already report (MEMBERSHIP_VALUE), never a second literal. It was
-// a pasted 38 here until #512, which overstated MRR by 52%.
+// The premium membership price (USD) — $25 since #207 — kept for the
+// "N active × $25" label only. MRR itself is priced per TIER (#537): the
+// mirror stores the tier of each row but no amount, so MRR is Σ count × the
+// tier's list price (lib/subscription-tiers.ts:TIER_SPECS), summed in cents
+// so $14.99 rows add up exactly. A list-price estimate, not the charged sum
+// (coupons, tax). It was a pasted 38 here until #512, which overstated MRR
+// by 52%.
 export const MONTHLY_PRICE = MEMBERSHIP_VALUE;
+
+// Rows from before the tier column existed in a fixture or a query carry no
+// tier; every such row is today's plan, which is premium.
+const tierCents = (tier: SubscriptionTier | null | undefined): number =>
+  TIER_SPECS[tier ?? "premium"].priceCents;
 
 // Organic / direct traffic carries no UTM cookies; it collapses to one bucket
 // rather than a row per NULL combination.
@@ -433,6 +441,8 @@ type TripleRow = {
   // drives MRR. Since #207 there is no trial, so this equals the access-
   // granting count; the filter stays for historical `trialing` rows.
   paying?: number;
+  // The subscriptions' tier (subs rows are grouped by it); prices the MRR.
+  tier?: SubscriptionTier;
 };
 
 export function mergeCampaignRows(
@@ -477,14 +487,21 @@ export function mergeCampaignRows(
     row.depthSum += Number(r.depthSum ?? 0);
   }
   for (const r of signupsRows) upsert(r.source, r.medium, r.campaign).signups += Number(r.n);
+  // A campaign's subs arrive as one row per tier; cents per campaign, divided
+  // once, so mixed tiers sum exactly.
+  const mrrCents = new Map<CampaignRow, number>();
   for (const r of subsRows) {
     const row = upsert(r.source, r.medium, r.campaign);
     // "Subs" counts every access-granting sub created in range. MRR counts the
-    // ones on a paying status (active/past_due) × the membership price —
+    // ones on a paying status (active/past_due) × their tier's list price —
     // historical `trialing` rows (the retired $1 trial) contribute $0.
     row.activeSubs += Number(r.n);
-    row.mrr += Number(r.paying ?? r.n) * MONTHLY_PRICE;
+    mrrCents.set(
+      row,
+      (mrrCents.get(row) ?? 0) + Number(r.paying ?? r.n) * tierCents(r.tier),
+    );
   }
+  for (const [row, cents] of mrrCents) row.mrr = cents / 100;
   return Array.from(map.values()).sort((a, b) => {
     if (b.mrr !== a.mrr) return b.mrr - a.mrr;
     return b.trials - a.trials;
@@ -776,9 +793,11 @@ export async function loadDashboard(f: AnalyticsFilters, paymentsOn = true) {
     // rule every access gate applies (lib/subscription-access.ts): a lost
     // customer.subscription.deleted webhook leaves a row at 'active' long
     // after the viewer lost access, and it must not keep counting as MRR.
+    // The active snapshot comes per tier: MRR prices each tier at its own
+    // list price (below).
     paymentsOn
       ? db
-          .select({ n: count() })
+          .select({ tier: subscriptions.tier, n: count() })
           .from(subscriptions)
           .where(
             and(
@@ -787,7 +806,8 @@ export async function loadDashboard(f: AnalyticsFilters, paymentsOn = true) {
               ...subAttrConds,
             ),
           )
-      : Promise.resolve([{ n: 0 }]),
+          .groupBy(subscriptions.tier)
+      : Promise.resolve([] as { tier: SubscriptionTier; n: number }[]),
     paymentsOn
       ? db
           .select({ n: count() })
@@ -995,6 +1015,7 @@ export async function loadDashboard(f: AnalyticsFilters, paymentsOn = true) {
             source: sT.source,
             medium: sT.medium,
             campaign: sT.campaign,
+            tier: subscriptions.tier,
             n: count(),
             paying: sql<number>`COUNT(*) FILTER (WHERE ${subscriptions.status} IN ('active','past_due'))::int`,
           })
@@ -1005,7 +1026,7 @@ export async function loadDashboard(f: AnalyticsFilters, paymentsOn = true) {
               ...newSubConds(f.from, f.to),
             ),
           )
-          .groupBy(sT.source, sT.medium, sT.campaign)
+          .groupBy(sT.source, sT.medium, sT.campaign, subscriptions.tier)
       : Promise.resolve([] as TripleRow[]),
     // ---- channel dropdown options (distinct sources, all-time) ----
     db
@@ -1101,7 +1122,11 @@ export async function loadDashboard(f: AnalyticsFilters, paymentsOn = true) {
   const eng = engagementRow[0];
   const watchRows = Number(eng.total);
   const distinctViewers = Number(eng.viewers);
-  const activeSubs = Number(activeSubsRow[0].n);
+  const activeSubs = activeSubsRow.reduce((sum, r) => sum + Number(r.n), 0);
+  const mrrCentsTotal = activeSubsRow.reduce(
+    (sum, r) => sum + Number(r.n) * tierCents(r.tier),
+    0,
+  );
 
   const campaign = mergeCampaignRows(
     campTrials as TripleRow[],
@@ -1172,7 +1197,7 @@ export async function loadDashboard(f: AnalyticsFilters, paymentsOn = true) {
       },
       activeSubs,
       servicedSubs: Number(servicedSubsRow[0].n),
-      mrr: activeSubs * MONTHLY_PRICE,
+      mrr: mrrCentsTotal / 100,
       cancellations: {
         value: Number(cancellationsRow[0].n),
         prev: Number(cancellationsPrevRow[0].n),

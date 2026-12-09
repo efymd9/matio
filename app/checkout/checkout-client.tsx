@@ -39,11 +39,15 @@ export function CheckoutClient({
   show,
   ep,
   resume,
+  tier,
   publishableKey,
 }: {
   show?: string;
   ep?: string;
   resume?: string;
+  // The membership tier from the URL, untouched (#537) — the server resolves
+  // it and never trusts it for anything but picking among offered tiers.
+  tier?: string;
   // Provided by the server (runtime read) so the client never depends on a
   // build-time-inlined NEXT_PUBLIC value — see lib/checkout-session.ts.
   publishableKey: string | null;
@@ -73,7 +77,9 @@ export function CheckoutClient({
   useEffect(() => {
     if (startedRef.current) return;
     startedRef.current = true;
-    createCheckoutSession({ show, ep, resume })
+    // `tier` only when the URL has one, so a tier-less checkout sends exactly
+    // today's input.
+    createCheckoutSession({ show, ep, resume, ...(tier ? { tier } : {}) })
       .then(async (res) => {
         if (res.kind === "redirect") {
           router.replace(res.to);
@@ -100,7 +106,7 @@ export function CheckoutClient({
         }
       })
       .catch(() => setFailure("load"));
-  }, [show, ep, resume, router, publishableKey]);
+  }, [show, ep, resume, tier, router, publishableKey]);
 
   // The refocus probe (#217). Only while a session is mounted, one probe in
   // flight at a time, on two signals: the tab becoming visible again (the

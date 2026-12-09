@@ -1,6 +1,7 @@
 import { inspect } from "node:util";
 import { getTableName, type SQL } from "drizzle-orm";
 import { PgDialect, type PgTable } from "drizzle-orm/pg-core";
+import Stripe from "stripe";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const sentryMessage = vi.hoisted(() => vi.fn());
@@ -59,6 +60,7 @@ const h = {
 const stripeUpdate = vi.fn();
 const stripeRetrieve = vi.fn();
 const stripeSearch = vi.fn();
+const scheduleRelease = vi.fn();
 const fetchMock = vi.fn<typeof fetch>();
 
 /** A recorder shaped like the three Drizzle entry points the core uses. */
@@ -124,6 +126,7 @@ function makeDb(): EraseDb {
 const stripe = () => ({
   subscriptions: { update: stripeUpdate, retrieve: stripeRetrieve },
   customers: { search: stripeSearch },
+  subscriptionSchedules: { release: scheduleRelease },
 });
 
 const deps = () => ({ db: makeDb(), getStripe: stripe, posthog: null });
@@ -159,6 +162,7 @@ beforeEach(() => {
   h.insertFails = undefined;
   stripeUpdate.mockReset().mockResolvedValue({ id: "sub_dummy" });
   stripeRetrieve.mockReset().mockResolvedValue({ status: "canceled" });
+  scheduleRelease.mockReset().mockResolvedValue({ id: "sub_sched_dummy" });
   // Stripe knows no customer for the address unless a case says otherwise.
   stripeSearch.mockReset().mockResolvedValue({ data: [], has_more: false });
   fetchMock.mockReset();
@@ -532,6 +536,178 @@ describe("eraseUser · a subscription stored as canceled that Stripe still holds
 
     expect(stripeRetrieve).not.toHaveBeenCalled();
     expect(result).toMatchObject({ liveSubscription: false });
+  });
+});
+
+describe("eraseUser · a pending plan change holds the subscription (#537)", () => {
+  // A downgrade the customer scheduled in the portal is a subscription
+  // schedule, and the subscription it owns may refuse a direct update. The
+  // erasure looks into a REFUSAL only: the schedule is released (the pending
+  // change dropped) and the cancellation tried once more.
+  const refusal = () =>
+    new Stripe.errors.StripeInvalidRequestError({
+      message: "The subscription is managed by the subscription schedule",
+      code: "resource_exception",
+      statusCode: 400,
+    } as never);
+  const once = { timeout: STRIPE_CANCEL_TIMEOUT_MS, maxNetworkRetries: 0 };
+  const retried = {
+    timeout: STRIPE_CANCEL_TIMEOUT_MS,
+    maxNetworkRetries: STRIPE_CANCEL_RETRIES,
+  };
+
+  beforeEach(() => {
+    h.userRow = { email: EMAIL, stripeCustomerId: "cus_dummy" };
+    h.liveSub = { stripeSubscriptionId: "sub_dummy" };
+  });
+
+  it("refused with a schedule: releases it, cancels again, and counts the cancellation", async () => {
+    stripeUpdate.mockRejectedValueOnce(refusal()).mockResolvedValueOnce({ id: "sub_dummy" });
+    stripeRetrieve.mockResolvedValue({ status: "active", schedule: "sub_sched_dummy" });
+
+    const result = await eraseUser(USER_ID, deps());
+
+    expect(stripeRetrieve).toHaveBeenCalledWith("sub_dummy", {}, once);
+    expect(scheduleRelease).toHaveBeenCalledWith("sub_sched_dummy", {}, once);
+    expect(stripeUpdate).toHaveBeenCalledTimes(2);
+    expect(stripeUpdate.mock.calls[1]).toEqual([
+      "sub_dummy",
+      { cancel_at_period_end: true },
+      retried,
+    ]);
+    expect(result).toMatchObject({ liveSubscription: true, cancelRequested: true });
+    expect(console.error).not.toHaveBeenCalled();
+    expect(console.info).toHaveBeenCalledWith(
+      "erase user: live Stripe subscription set to cancel at period end",
+      { userId: USER_ID, stripeCustomerId: "cus_dummy", stripeSubscriptionId: "sub_dummy" },
+    );
+    expect(sentryMessage).toHaveBeenCalledWith(
+      "erase user: live Stripe subscription set to cancel at period end",
+      expect.objectContaining({ level: "info" }),
+    );
+    expect(stepsLeftByHand(result)).toEqual([]);
+  });
+
+  it("an expanded schedule object is read by its id", async () => {
+    stripeUpdate.mockRejectedValueOnce(refusal()).mockResolvedValueOnce({ id: "sub_dummy" });
+    stripeRetrieve.mockResolvedValue({ status: "active", schedule: { id: "sub_sched_obj" } });
+
+    await eraseUser(USER_ID, deps());
+
+    expect(scheduleRelease).toHaveBeenCalledWith("sub_sched_obj", {}, once);
+  });
+
+  it("refused without a schedule: today's path — no release, no second update, a step left by hand", async () => {
+    stripeUpdate.mockRejectedValue(refusal());
+    stripeRetrieve.mockResolvedValue({ status: "active", schedule: null });
+
+    const result = await eraseUser(USER_ID, deps());
+
+    expect(scheduleRelease).not.toHaveBeenCalled();
+    expect(stripeUpdate).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ cancelRequested: false });
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(console.error).mock.calls[0][0]).toBe(
+      "erase user: could NOT schedule the live Stripe subscription's cancellation — cancel it at Stripe by hand",
+    );
+    expect(stepsLeftByHand(result)).toContain(
+      "stripe: cancel the live subscription by hand",
+    );
+  });
+
+  it("a failure that is not a refusal is not looked into", async () => {
+    stripeUpdate.mockRejectedValue(
+      new Stripe.errors.StripeAPIError({ message: "boom", statusCode: 500 } as never),
+    );
+
+    const result = await eraseUser(USER_ID, deps());
+
+    expect(stripeRetrieve).not.toHaveBeenCalled();
+    expect(scheduleRelease).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ cancelRequested: false });
+  });
+
+  it("a release Stripe refuses (already released or completed) still lets the retried cancellation decide", async () => {
+    stripeUpdate.mockRejectedValueOnce(refusal()).mockResolvedValueOnce({ id: "sub_dummy" });
+    stripeRetrieve.mockResolvedValue({ status: "active", schedule: "sub_sched_dummy" });
+    scheduleRelease.mockRejectedValue(refusal());
+
+    const result = await eraseUser(USER_ID, deps());
+
+    expect(stripeUpdate).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ cancelRequested: true });
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it("a release that fails otherwise: logged by ids with the schedule id, and the erasure still completes", async () => {
+    stripeUpdate.mockRejectedValue(refusal());
+    stripeRetrieve.mockResolvedValue({ status: "active", schedule: "sub_sched_dummy" });
+    scheduleRelease.mockRejectedValue(
+      new Stripe.errors.StripeConnectionError({ message: "socket hang up" } as never),
+    );
+
+    const result = await eraseUser(USER_ID, deps());
+
+    expect(stripeUpdate).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledWith(
+      "erase user: could not release the subscription schedule",
+      {
+        userId: USER_ID,
+        stripeCustomerId: "cus_dummy",
+        stripeSubscriptionId: "sub_dummy",
+        scheduleId: "sub_sched_dummy",
+        error: { name: "Error", code: undefined, statusCode: undefined },
+      },
+    );
+    expect(result).toMatchObject({ status: "erased", cancelRequested: false });
+    expect(h.writes).toContain("delete users");
+    expect(stepsLeftByHand(result)).toContain(
+      "stripe: cancel the live subscription by hand",
+    );
+  });
+
+  it("a release that succeeds and a retried cancellation that fails: says the schedule is gone, the cancellation is left by hand", async () => {
+    stripeUpdate
+      .mockRejectedValueOnce(refusal())
+      .mockRejectedValueOnce(
+        new Stripe.errors.StripeAPIError({ message: "boom", statusCode: 500 } as never),
+      );
+    stripeRetrieve.mockResolvedValue({ status: "active", schedule: "sub_sched_dummy" });
+
+    const result = await eraseUser(USER_ID, deps());
+
+    expect(scheduleRelease).toHaveBeenCalledWith("sub_sched_dummy", {}, once);
+    expect(stripeUpdate).toHaveBeenCalledTimes(2);
+    const messages = vi.mocked(console.error).mock.calls.map((c) => c[0]);
+    expect(messages).not.toContain("erase user: could not release the subscription schedule");
+    expect(console.error).toHaveBeenCalledWith(
+      "erase user: subscription schedule released, cancellation still failed",
+      {
+        userId: USER_ID,
+        stripeCustomerId: "cus_dummy",
+        stripeSubscriptionId: "sub_dummy",
+        scheduleId: "sub_sched_dummy",
+        error: expect.objectContaining({ statusCode: 500 }),
+      },
+    );
+    expect(messages).toContain(
+      "erase user: could NOT schedule the live Stripe subscription's cancellation — cancel it at Stripe by hand",
+    );
+    expect(result).toMatchObject({ status: "erased", cancelRequested: false });
+    expect(stepsLeftByHand(result)).toContain(
+      "stripe: cancel the live subscription by hand",
+    );
+  });
+
+  it("a failing retrieve after a refusal is today's loud line, nothing more", async () => {
+    stripeUpdate.mockRejectedValue(refusal());
+    stripeRetrieve.mockRejectedValue(new Error("timeout"));
+
+    const result = await eraseUser(USER_ID, deps());
+
+    expect(scheduleRelease).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ cancelRequested: false });
   });
 });
 

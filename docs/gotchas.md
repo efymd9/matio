@@ -325,6 +325,18 @@ On handler exception the claim is `DELETE`'d before returning 500 so Stripe's re
 
 Stripe routes these through different pipelines; ordering between them isn't guaranteed and the gap is often seconds. Handle `checkout.session.completed` (retrieve the subscription, call `mirrorSubscription`) — otherwise the user pays, lands on `/watch` via `success_url`, and gets a 403 because the subscriptions row hasn't been written yet. Subscribe `checkout.session.completed` in the Stripe dashboard webhook config (see [services.md → Stripe webhook setup](./services.md#stripe-subscriptions)).
 
+### The SDK drops an empty array, and an update keeps what it is not told (#537)
+
+stripe-node form-encodes params itself and **skips an empty array entirely** (`options: []` never leaves the process). For a field Stripe types `Emptyable<…>`, an empty list must be sent as `""` — `lib/stripe-tiers-setup.ts:listOrEmpty`. And an `update` call leaves every key it does not name as it was: clearing a portal configuration's period-end conditions, a URL or a headline needs `""` (or `{ enabled: false }`) stated explicitly — `asUpdateParams` in the same file.
+
+### A real `StripeError`'s `name` is `"Error"` — its class is in `type`
+
+The SDK's error classes set `type` (`"StripeInvalidRequestError"`, …) and never `name`, so `describeError(err).name` reads `"Error"` for a real Stripe error, and test doubles built as `Object.assign(new Error(), { name: "StripeInvalidRequestError" })` do NOT match `instanceof Stripe.errors.StripeInvalidRequestError`. Code that branches on the class (the billing portal's step-downs, the erasure's schedule release, #537) uses `instanceof`; its tests build real errors with `new Stripe.errors.StripeInvalidRequestError({…})`.
+
+### A plan change scheduled in the portal is a subscription schedule (#537)
+
+A downgrade the customer schedules for period end (the portal's `schedule_at_period_end`) attaches a `subscription_schedule` to the subscription: the subscription's items stay on the current price until the phase changes, then Stripe updates them and sends `customer.subscription.updated` — which the mirror reads, so the row's tier follows on the day without any `subscription_schedule.*` endpoint event. While a schedule holds a subscription, a direct `subscriptions.update` may be refused: the erasure (`lib/erase-user.ts`) answers a refused `cancel_at_period_end` by releasing the schedule and retrying once (the exact refusal code is unverified — rehearsal R8). A plan-switch deep link (`flow_data.subscription_update`) may be refused too; `/api/billing-portal` then steps down to the plain portal.
+
 ## Meta Pixel + Conversions API
 
 Browser Pixel + server-side CAPI for the marketing funnel. Everything gates on `cookie_consent.marketing`; the pixel never injects before consent and CAPI fires only when the consent sentinel is present (see `CLAUDE.md → Campaign attribution` / `Cookie consent` for the wider model).
@@ -563,6 +575,11 @@ jwt.sign(
 ```
 
 Private key stored base64-encoded to dodge multi-line-PEM-in-env nightmares.
+
+Modifiers ride **inside the claims**, never next to `?token=` in the URL: Mux trusts only what the signature covers. Two exist today:
+
+- **The teaser clip** — `asset_start_time` / `asset_end_time` (seconds), the home hero only (#462).
+- **The quality cap** — `max_resolution: "1080p"` (#537). `signMuxPlaybackToken(id, ttl, opts)` adds it **by default**; only `{ quality: "uhd" }` mints a token without it, and only the subscriber branch of the two token routes passes that — for a Premium or Superfan row (`playbackQualityForTier`). Free, member and hero tokens, and a Standard subscriber's, carry the cap; storyboard and thumbnail tokens never do. Mux drops every rendition above the cap from the manifest, combines it with the clip claims, and answers **400** to a value it cannot parse — so the value comes from a constant in `lib/mux-token.ts`, never from input. A **public** playback id carries no token and is never capped: a 4K asset must be signed for the cap to mean anything.
 
 ### Mux Data beacons fire by default on player mount — even with no env key
 

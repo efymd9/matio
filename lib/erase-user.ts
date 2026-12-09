@@ -1,6 +1,7 @@
 import * as Sentry from "@sentry/nextjs";
 import { and, count, eq, gt, inArray, lt, or } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import Stripe from "stripe";
 import type * as schema from "@/db/schema";
 import {
   erasedCustomers,
@@ -95,10 +96,18 @@ export type EraseStripeLike = {
       id: string,
       params: Record<string, never>,
       options: { timeout: number; maxNetworkRetries: number },
-    ) => Promise<{ status: string }>;
+    ) => Promise<{ status: string; schedule?: string | { id: string } | null }>;
     update: (
       id: string,
       params: { cancel_at_period_end: true },
+      options: { timeout: number; maxNetworkRetries: number },
+    ) => Promise<unknown>;
+  };
+  /** A pending plan change (#537) is a schedule; it is released only on a refused cancel. */
+  subscriptionSchedules: {
+    release: (
+      id: string,
+      params: Record<string, never>,
       options: { timeout: number; maxNetworkRetries: number },
     ) => Promise<unknown>;
   };
@@ -426,6 +435,60 @@ async function openStoppedSubscriptions(
 }
 
 /**
+ * A cancellation Stripe refused, retried once without the subscription's
+ * schedule (#537). A plan change the customer scheduled in the portal (a
+ * downgrade at period end) is a subscription schedule; releasing it drops
+ * the pending change and leaves the subscription as it is — which is then
+ * set to cancel at period end like any other. Without a schedule the refusal
+ * was something else and the caller reports it as before. Both extra calls
+ * are single attempts: they run only after a refusal, which Stripe answers
+ * fast, and the function budget still has the DELETEs to run. A release
+ * Stripe refuses (the schedule was released or completed in the meantime) is
+ * not judged here: the retried update is the arbiter, and it fails loudly if
+ * the schedule still holds the subscription.
+ */
+async function releaseScheduleAndCancel(
+  getStripe: () => EraseStripeLike,
+  stripeSubscriptionId: string,
+  ids: { userId: string; stripeCustomerId: string | null; stripeSubscriptionId: string },
+): Promise<boolean> {
+  const once = { timeout: STRIPE_CANCEL_TIMEOUT_MS, maxNetworkRetries: 0 };
+  let scheduleId: string | null = null;
+  // Which step failed decides the line: once the release went through, the
+  // schedule is gone at Stripe and only the cancellation is missing.
+  let released = false;
+  try {
+    const stripe = getStripe();
+    const sub = await stripe.subscriptions.retrieve(stripeSubscriptionId, {}, once);
+    scheduleId =
+      typeof sub.schedule === "string" ? sub.schedule : (sub.schedule?.id ?? null);
+    if (!scheduleId) return false;
+    try {
+      await stripe.subscriptionSchedules.release(scheduleId, {}, once);
+    } catch (err) {
+      if (!(err instanceof Stripe.errors.StripeInvalidRequestError)) throw err;
+    }
+    released = true;
+    await stripe.subscriptions.update(
+      stripeSubscriptionId,
+      { cancel_at_period_end: true },
+      { timeout: STRIPE_CANCEL_TIMEOUT_MS, maxNetworkRetries: STRIPE_CANCEL_RETRIES },
+    );
+    return true;
+  } catch (err) {
+    if (scheduleId) {
+      console.error(
+        released
+          ? "erase user: subscription schedule released, cancellation still failed"
+          : "erase user: could not release the subscription schedule",
+        { ...ids, scheduleId, error: describeError(err) },
+      );
+    }
+    return false;
+  }
+}
+
+/**
  * Reminder rows the account owns: by its (lowercased) address OR by user_id.
  * `before` (a late erasure, EraseUserOptions) bounds the address arm only.
  */
@@ -524,19 +587,33 @@ export async function eraseUser(
         },
       );
       requested = true;
-      cancelled += 1;
-      console.info(
-        "erase user: live Stripe subscription set to cancel at period end",
-        ids,
-      );
     } catch (err) {
+      // A refusal may be a pending plan change (#537): Stripe keeps a
+      // scheduled downgrade as a subscription schedule, which then owns the
+      // subscription. Only a refusal is looked into — never the happy path.
+      if (err instanceof Stripe.errors.StripeInvalidRequestError) {
+        requested = await releaseScheduleAndCancel(
+          deps.getStripe,
+          stripeSubscriptionId,
+          ids,
+        );
+      }
       // Stripe's error text is not echoed: it quotes request parameters,
       // and the log-audit only allows ids and statuses through. Name, code
       // and HTTP status are enough to tell "no such subscription" from
       // "Stripe is down".
-      console.error(
-        "erase user: could NOT schedule the live Stripe subscription's cancellation — cancel it at Stripe by hand",
-        { ...ids, error: describeError(err) },
+      if (!requested) {
+        console.error(
+          "erase user: could NOT schedule the live Stripe subscription's cancellation — cancel it at Stripe by hand",
+          { ...ids, error: describeError(err) },
+        );
+      }
+    }
+    if (requested) {
+      cancelled += 1;
+      console.info(
+        "erase user: live Stripe subscription set to cancel at period end",
+        ids,
       );
     }
     Sentry.captureMessage(

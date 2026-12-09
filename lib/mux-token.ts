@@ -1,5 +1,6 @@
 import "server-only";
 import jwt from "jsonwebtoken";
+import type { PlaybackQuality } from "@/lib/subscription-tiers";
 
 // Mux JWT audience claims:
 //   'v' — video playback (manifest + segments)
@@ -16,11 +17,25 @@ type Audience = "v" | "t" | "s";
 // https://www.mux.com/docs/guides/create-instant-clips#via-signed-urls
 export type MuxClip = { startSeconds: number; endSeconds: number };
 
+// The quality cap (#537): Mux reads a top-level `max_resolution` claim on a
+// signed playback token and leaves every rendition above it out of the
+// manifest. Like the clip, it has to ride INSIDE the claims — a modifier in
+// the query string next to `?token=` is not part of what Mux trusts — and its
+// value comes from this closed set only (Mux answers 400 to one it cannot
+// parse). 1080p is the HD cap; a token without the claim is uncapped.
+const HD_MAX_RESOLUTION = "1080p" as const;
+
+export type PlaybackTokenOptions = {
+  clip?: MuxClip;
+  quality?: PlaybackQuality;
+};
+
 function signMuxToken(
   playbackId: string,
   ttlSeconds: number,
   aud: Audience,
   clip?: MuxClip,
+  maxResolution?: typeof HD_MAX_RESOLUTION,
 ): string {
   const keyId = process.env.MUX_SIGNING_KEY_ID;
   const privateKeyBase64 = process.env.MUX_SIGNING_KEY_PRIVATE_KEY;
@@ -41,6 +56,7 @@ function signMuxToken(
         asset_start_time: clip.startSeconds,
         asset_end_time: clip.endSeconds,
       }),
+      ...(maxResolution && { max_resolution: maxResolution }),
     },
     privateKey,
     {
@@ -55,12 +71,23 @@ function signMuxToken(
 // and the private key as a base64-encoded PEM (avoids env-var newline pain).
 // `clip` is for the home hero's teaser ONLY (lib/hero-preview.ts): the watch
 // and app token routes mint the whole episode and never pass it.
+//
+// `quality` is capped BY DEFAULT: only `"uhd"` — which the token routes pass
+// for a Premium or Superfan subscriber alone (playbackQualityForTier) — mints
+// a token without the cap. A call site that forgets the option therefore
+// fails safe, to HD, rather than handing out the top tier's quality.
 export function signMuxPlaybackToken(
   playbackId: string,
   ttlSeconds: number,
-  clip?: MuxClip,
+  opts: PlaybackTokenOptions = {},
 ): string {
-  return signMuxToken(playbackId, ttlSeconds, "v", clip);
+  return signMuxToken(
+    playbackId,
+    ttlSeconds,
+    "v",
+    opts.clip,
+    opts.quality === "uhd" ? undefined : HD_MAX_RESOLUTION,
+  );
 }
 
 // Signs a Mux storyboard JWT — audience 's'. The app's landscape player

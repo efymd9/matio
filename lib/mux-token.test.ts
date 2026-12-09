@@ -64,15 +64,52 @@ describe("signMuxStoryboardToken (#375)", () => {
 describe("signMuxPlaybackToken — the clip", () => {
   it("carries the window as asset_start_time / asset_end_time claims, in seconds", () => {
     const { claims } = read(
-      signMuxPlaybackToken("pb-1", 60, { startSeconds: 0, endSeconds: 60 }),
+      signMuxPlaybackToken("pb-1", 60, { clip: { startSeconds: 0, endSeconds: 60 } }),
     );
     expect(claims.aud).toBe("v");
     expect(claims.asset_start_time).toBe(0);
     expect(claims.asset_end_time).toBe(60);
+    // The clip does not lift the quality cap — the two combine (#537).
+    expect(claims.max_resolution).toBe("1080p");
   });
 
-  it("leaves a token minted without a clip whole — what the watch and app routes mint", () => {
-    const { claims } = read(signMuxPlaybackToken("pb-1", 3600));
+  it("leaves an uncapped token minted without a clip whole — what a Premium subscriber gets", () => {
+    const { claims } = read(signMuxPlaybackToken("pb-1", 3600, { quality: "uhd" }));
     expect(Object.keys(claims).sort()).toEqual(["aud", "exp", "iat", "sub"]);
+  });
+});
+
+// The quality cap (#537): Mux drops every rendition above a top-level
+// `max_resolution` claim. Capped by DEFAULT, so a call site that forgets the
+// option hands out HD, never the top tier's quality.
+describe("signMuxPlaybackToken — the quality cap", () => {
+  it("caps a token minted with no options at 1080p — the one guard on the default", () => {
+    const { claims } = read(signMuxPlaybackToken("pb-1", 3600));
+    expect(Object.keys(claims).sort()).toEqual([
+      "aud",
+      "exp",
+      "iat",
+      "max_resolution",
+      "sub",
+    ]);
+    expect(claims.max_resolution).toBe("1080p");
+  });
+
+  it("`hd` is the same token as the default", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-09T12:00:00Z"));
+    expect(read(signMuxPlaybackToken("pb-1", 3600, { quality: "hd" })).claims).toEqual(
+      read(signMuxPlaybackToken("pb-1", 3600)).claims,
+    );
+  });
+
+  it("`uhd` mints the token with no cap at all", () => {
+    const { claims } = read(signMuxPlaybackToken("pb-1", 3600, { quality: "uhd" }));
+    expect(claims).not.toHaveProperty("max_resolution");
+  });
+
+  it("never caps a storyboard token — images, not the stream", () => {
+    const { claims } = read(signMuxStoryboardToken("pb-1", 3600));
+    expect(claims).not.toHaveProperty("max_resolution");
   });
 });

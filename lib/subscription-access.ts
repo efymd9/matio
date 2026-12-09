@@ -3,6 +3,7 @@ import { and, desc, eq, gt, inArray, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import { subscriptions } from "@/db/schema";
 import { ACCESS_GRANTING_STATUSES } from "@/lib/subscription-status";
+import type { SubscriptionTier } from "@/lib/subscription-tiers";
 
 // The status list itself lives in the universal lib/subscription-status.ts
 // (the erasure core needs it under tsx); this module stays the app's import
@@ -39,4 +40,21 @@ export async function hasActiveSubscription(userId: string): Promise<boolean> {
     .orderBy(desc(subscriptions.updatedAt))
     .limit(1);
   return !!sub;
+}
+
+// The tier of the user's live subscription, or null without one — the SAME
+// row hasActiveSubscription() finds (same predicate, same order), so a
+// playback gate that asks this instead answers "may they watch?" and "at
+// what quality?" in one query. hasActiveSubscription() stays for every
+// caller that only needs the yes/no.
+export async function activeSubscriptionTier(
+  userId: string,
+): Promise<SubscriptionTier | null> {
+  const [sub] = await db
+    .select({ tier: subscriptions.tier })
+    .from(subscriptions)
+    .where(and(eq(subscriptions.userId, userId), liveAccessCondition()))
+    .orderBy(desc(subscriptions.updatedAt))
+    .limit(1);
+  return sub?.tier ?? null;
 }

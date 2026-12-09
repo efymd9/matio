@@ -10,7 +10,8 @@ import { readAttributionCookiesFromRequest } from "@/lib/attribution";
 import { resolveRequestTier } from "@/lib/episode-access";
 import { paymentsEnabled, signupRequired } from "@/lib/free-mode";
 import { signMuxPlaybackToken } from "@/lib/mux-token";
-import { hasActiveSubscription } from "@/lib/subscription-access";
+import { activeSubscriptionTier } from "@/lib/subscription-access";
+import { playbackQualityForTier } from "@/lib/subscription-tiers";
 import { stampVisitorWallSeen } from "@/lib/visitor";
 import {
   TRIAL_COOKIE,
@@ -90,14 +91,20 @@ export async function GET(req: NextRequest) {
   }
 
   // Subscriber path. The access-granting set + current_period_end check
-  // both live in hasActiveSubscription() — past_due users (whose latest
+  // both live in activeSubscriptionTier() — the same row
+  // hasActiveSubscription() finds — past_due users (whose latest
   // invoice failed and is being retried) keep playback, but a row whose
   // current_period_end already passed (e.g. a dropped
   // customer.subscription.deleted webhook left it as "active" forever)
-  // is treated as unsubscribed.
+  // is treated as unsubscribed. The row's tier sets the quality cap
+  // (#537): Standard is capped at HD, Premium and Superfan are not. Every
+  // other mint below takes the signer's default cap.
   const { userId } = await auth();
-  if (userId && (await hasActiveSubscription(userId))) {
-    const token = signMuxPlaybackToken(row.playbackId, SUBSCRIBER_TTL);
+  const tier = userId ? await activeSubscriptionTier(userId) : null;
+  if (tier) {
+    const token = signMuxPlaybackToken(row.playbackId, SUBSCRIBER_TTL, {
+      quality: playbackQualityForTier(tier),
+    });
     logToken({ result: 200, mode: "subscriber", showId: row.showId, episodeId });
     return NextResponse.json({
       token,

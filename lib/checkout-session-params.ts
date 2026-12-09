@@ -9,10 +9,14 @@ import type { SITE_LOCALE } from "@/lib/i18n/server";
 // apart is how a price or a consent box silently stops applying on one of the
 // two paths.
 //
-// Since #207 the plan is a single line item — $25/mo charged at checkout.
-// There is no trial period and no separate intro fee: a `trial_period_days`
-// or a second line item appearing here would mean somebody is being charged
-// something other than what the page promises.
+// Since #207 the membership is a single line item charged at checkout; since
+// #537 that item is the chosen tier's monthly price (Standard / Premium /
+// Superfan — lib/subscription-tiers.ts), still exactly one. There is no trial
+// period and no separate intro fee: a `trial_period_days` or a second line
+// item appearing here would mean somebody is being charged something other
+// than what the page promises. The tier itself is NOT written into the
+// metadata: the price is the truth, and a later plan switch in the Customer
+// Portal would leave such a key stale.
 
 // Which Stripe surface renders the session.
 //   'embedded' — today's /checkout page (ui_mode 'embedded_page' or the hosted
@@ -24,7 +28,7 @@ import type { SITE_LOCALE } from "@/lib/i18n/server";
 export type CheckoutSurface = "embedded" | "elements";
 
 export type CheckoutSessionInput = {
-  /** The recurring membership price (STRIPE_PRICE_MONTHLY). */
+  /** The chosen tier's recurring price (resolveCheckoutPrice, lib/checkout-session.ts). */
   priceId: string;
   /** return_url (embedded) or success_url + cancel_url (hosted). */
   urlParams: Record<string, unknown>;

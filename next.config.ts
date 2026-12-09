@@ -5,6 +5,7 @@ import type { NextConfig } from "next";
 
 import { ARTWORK_BLOB_HOSTS, ARTWORK_BLOB_PREFIXES } from "./lib/blob-artwork";
 import { securityHeaderRoutes } from "./lib/security-headers";
+import { duplicateTierPriceVars } from "./lib/subscription-tiers";
 
 // The product version, single-sourced from package.json — which release-please
 // bumps when a Release PR is merged (release-please-config.json). Inlined at
@@ -26,6 +27,12 @@ const { version: packageVersion } = JSON.parse(
 // a free-mode Stripe env cleanup must not brick every subsequent build. NB
 // STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET / STRIPE_PRICE_MONTHLY stay
 // runtime dependencies of the webhook mirror while any live subscriber exists.
+// Only premium (STRIPE_PRICE_MONTHLY) is required: STRIPE_PRICE_STANDARD and
+// STRIPE_PRICE_SUPERFAN are optional — a tier without a price is simply not
+// offered (#537). Two price vars naming the SAME id are refused: at runtime
+// the id would stay with premium (lib/subscription-tiers.ts:tierPriceIds),
+// but a misconfiguration that decides which tier subscribers hold must fail
+// the build, not be resolved quietly.
 if (
   process.env.VERCEL_ENV === "production" &&
   process.env.PAYMENTS_ENABLED === "1"
@@ -36,6 +43,12 @@ if (
         `${key} must be set for production builds (required by app/subscribe checkout actions).`,
       );
     }
+  }
+  const duplicates = duplicateTierPriceVars(process.env);
+  if (duplicates.length > 0) {
+    throw new Error(
+      `${duplicates.join(", ")} must name different Stripe prices (one price per subscription tier).`,
+    );
   }
 }
 

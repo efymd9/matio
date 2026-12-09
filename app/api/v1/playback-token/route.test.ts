@@ -10,7 +10,7 @@ const h = vi.hoisted(() => ({
   row: undefined as
     | { playbackId: string | null; showId: string; access: string }
     | undefined,
-  hasActiveSubscription: vi.fn(),
+  activeSubscriptionTier: vi.fn(),
   orderedEpisodeIds: vi.fn(),
   findTrialSession: vi.fn(),
   mintTrialSession: vi.fn(),
@@ -55,7 +55,7 @@ vi.mock("@/lib/episode-access", async (importOriginal) => ({
   getOrderedReadyEpisodeIds: h.orderedEpisodeIds,
 }));
 vi.mock("@/lib/subscription-access", () => ({
-  hasActiveSubscription: h.hasActiveSubscription,
+  activeSubscriptionTier: h.activeSubscriptionTier,
 }));
 vi.mock("@/lib/mux-token", () => ({
   signMuxPlaybackToken: h.sign,
@@ -102,7 +102,7 @@ beforeEach(() => {
   h.userId = null;
   h.realIp = false;
   h.row = { playbackId: "pb-1", showId: SHOW, access: "free" };
-  h.hasActiveSubscription.mockReset().mockResolvedValue(false);
+  h.activeSubscriptionTier.mockReset().mockResolvedValue(null);
   h.orderedEpisodeIds.mockReset().mockResolvedValue([EPISODE, OTHER_EPISODE]);
   h.findTrialSession.mockReset().mockResolvedValue(null);
   h.mintTrialSession.mockReset().mockResolvedValue({
@@ -152,7 +152,7 @@ describe("POST /api/v1/playback-token — who gets a token", () => {
   it("gives a subscriber a token regardless of the episode's tier", async () => {
     vi.stubEnv("PAYMENTS_ENABLED", "1");
     h.userId = "user_1";
-    h.hasActiveSubscription.mockResolvedValue(true);
+    h.activeSubscriptionTier.mockResolvedValue("premium");
     h.row = { playbackId: "pb-1", showId: SHOW, access: "subscriber" };
 
     const res = await POST(post({ episodeId: EPISODE }));
@@ -208,17 +208,48 @@ describe("POST /api/v1/playback-token — who gets a token", () => {
   });
 });
 
+// #537: the subscriber's tier sets the quality cap, as on the web.
+describe("POST /api/v1/playback-token — the subscriber's tier and the quality cap (#537)", () => {
+  it.each([
+    ["standard", "hd"],
+    ["premium", "uhd"],
+    ["superfan", "uhd"],
+  ] as const)("a %s subscriber gets the %s token", async (tier, quality) => {
+    vi.stubEnv("PAYMENTS_ENABLED", "1");
+    h.userId = "user_1";
+    h.activeSubscriptionTier.mockResolvedValue(tier);
+    h.row = { playbackId: "pb-1", showId: SHOW, access: "subscriber" };
+
+    const res = await POST(post({ episodeId: EPISODE }));
+
+    expect(res.status).toBe(200);
+    expect((await res.json()).mode).toBe("subscriber");
+    expect(h.activeSubscriptionTier).toHaveBeenCalledWith("user_1");
+    expect(h.sign.mock.calls).toEqual([["pb-1", 3600, { quality }]]);
+  });
+
+  it("an anonymous free play is capped, and asks nothing about subscriptions", async () => {
+    const res = await POST(post({ episodeId: EPISODE }));
+
+    expect((await res.json()).mode).toBe("free");
+    expect(h.activeSubscriptionTier).not.toHaveBeenCalled();
+    expect(h.sign.mock.calls).toEqual([["pb-1", 3600, { quality: "hd" }]]);
+  });
+});
+
 describe("POST /api/v1/playback-token — the scrub preview's storyboard token (#375)", () => {
   it("comes with every token, for the same playback id and the same lifetime", async () => {
     vi.stubEnv("PAYMENTS_ENABLED", "1");
     h.userId = "user_1";
-    h.hasActiveSubscription.mockResolvedValue(true);
+    h.activeSubscriptionTier.mockResolvedValue("premium");
 
     const body = await (await POST(post({ episodeId: EPISODE }))).json();
 
     expect(body.storyboardToken).toBe("signed-storyboard-jwt");
-    expect(h.sign).toHaveBeenCalledWith("pb-1", 3600);
-    expect(h.signStoryboard).toHaveBeenCalledWith("pb-1", 3600);
+    // A Premium row plays uncapped (#537); the storyboard signer takes no
+    // quality — frames are images, not the stream.
+    expect(h.sign.mock.calls).toEqual([["pb-1", 3600, { quality: "uhd" }]]);
+    expect(h.signStoryboard.mock.calls).toEqual([["pb-1", 3600]]);
   });
 
   it("a refusal carries none — no frames of an episode the viewer may not watch", async () => {
@@ -309,7 +340,8 @@ describe("POST /api/v1/playback-token — paid site, APP_FREE_WITH_ACCOUNT=1 (#4
 
     expect(res.status).toBe(200);
     expect(body).toMatchObject({ playbackId: "pb-1", token: "signed-jwt", mode: "member" });
-    expect(h.sign).toHaveBeenCalledWith("pb-1", 3600);
+    // A member, not a subscriber: the HD cap (#537).
+    expect(h.sign.mock.calls).toEqual([["pb-1", 3600, { quality: "hd" }]]);
     // No funnel row for an account: the member path mints nothing.
     expect(h.mintTrialSession).not.toHaveBeenCalled();
   });
@@ -326,7 +358,7 @@ describe("POST /api/v1/playback-token — paid site, APP_FREE_WITH_ACCOUNT=1 (#4
 
   it("a subscriber still plays as a subscriber — that check comes first and is unchanged", async () => {
     h.userId = "user_1";
-    h.hasActiveSubscription.mockResolvedValue(true);
+    h.activeSubscriptionTier.mockResolvedValue("premium");
 
     const res = await POST(post({ episodeId: EPISODE }));
     expect(res.status).toBe(200);

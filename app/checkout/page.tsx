@@ -20,13 +20,19 @@ export const metadata = {
 export default async function CheckoutPage({
   searchParams,
 }: {
-  searchParams: Promise<{ show?: string; ep?: string; resume?: string }>;
+  searchParams: Promise<{
+    show?: string;
+    ep?: string;
+    resume?: string;
+    // Raw, like the others: the server action resolves it (#537).
+    tier?: string;
+  }>;
 }) {
   // Payments off → no checkout. The server actions carry their own guard
   // (defense in depth for clients mounted across the flag-flip deploy).
   if (!paymentsEnabled()) redirect("/");
 
-  const { show, ep, resume } = await searchParams;
+  const { show, ep, resume, tier } = await searchParams;
   const { t } = await getDict();
   // Read the publishable key server-side at request time (runtime, not
   // build-inlined) and hand it to the client — see lib/checkout-session.ts.
@@ -72,6 +78,7 @@ export default async function CheckoutPage({
           show={show}
           ep={ep}
           resume={resume}
+          tier={tier}
           publishableKey={publishableKey}
         />
 

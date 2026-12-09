@@ -16,7 +16,11 @@ import {
   resolveEffectiveTier,
 } from "@/lib/episode-access";
 import { signMuxPlaybackToken, signMuxStoryboardToken } from "@/lib/mux-token";
-import { hasActiveSubscription } from "@/lib/subscription-access";
+import { activeSubscriptionTier } from "@/lib/subscription-access";
+import {
+  type PlaybackQuality,
+  playbackQualityForTier,
+} from "@/lib/subscription-tiers";
 import { EMPTY_ATTRIBUTION } from "@/lib/attribution";
 import {
   TrialRateLimitError,
@@ -106,11 +110,13 @@ export async function POST(req: NextRequest) {
   }
 
   const playbackId = row.playbackId;
-  const ok = (mode: PlaybackMode, ttl: number) => {
+  // `quality` is the HD cap unless a Premium / Superfan subscriber's tier
+  // lifts it (#537) — the same rule as the web route.
+  const ok = (mode: PlaybackMode, ttl: number, quality: PlaybackQuality = "hd") => {
     logToken({ result: 200, mode, showId: row.showId, episodeId });
     const payload: PlaybackTokenResponse = {
       playbackId,
-      token: signMuxPlaybackToken(playbackId, ttl),
+      token: signMuxPlaybackToken(playbackId, ttl, { quality }),
       // The app's scrub-preview frames (#375): audience `s`, the same ttl.
       storyboardToken: signMuxStoryboardToken(playbackId, ttl),
       expiresIn: ttl,
@@ -120,11 +126,13 @@ export async function POST(req: NextRequest) {
   };
 
   // --- subscriber -------------------------------------------------------
-  // hasActiveSubscription() carries both the access-granting status set and
-  // the current_period_end check; never re-derive either here.
+  // activeSubscriptionTier() carries both the access-granting status set and
+  // the current_period_end check (the row hasActiveSubscription() finds);
+  // never re-derive either here. Its tier sets the quality cap (#537).
   const { userId } = await auth();
-  if (userId && (await hasActiveSubscription(userId))) {
-    return ok("subscriber", SUBSCRIBER_TTL);
+  const tier = userId ? await activeSubscriptionTier(userId) : null;
+  if (tier) {
+    return ok("subscriber", SUBSCRIBER_TTL, playbackQualityForTier(tier));
   }
 
   // --- effective tier ---------------------------------------------------

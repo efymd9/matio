@@ -86,7 +86,9 @@ export async function resolveHeroPreview(showId: string): Promise<HeroPreview> {
       previewToken = signMuxPlaybackToken(
         readyEp.muxPlaybackId,
         HERO_PREVIEW_TTL_SECONDS,
-        HERO_TEASER_CLIP,
+        // No `quality`: the public teaser is capped at HD like every token
+        // that is not a Premium / Superfan subscriber's (#537).
+        { clip: HERO_TEASER_CLIP },
       );
     } catch {
       previewToken = null;

@@ -12,12 +12,18 @@ import { paymentsEnabled } from "@/lib/free-mode";
 import { getDict } from "@/lib/i18n/server";
 import type { Dict } from "@/lib/i18n/dictionaries";
 import { liveAccessCondition } from "@/lib/subscription-access";
+import { DEFAULT_TIER, resolveCheckoutTier } from "@/lib/subscription-tiers";
 import { linkTrialSessionsToCurrentUser } from "@/lib/trial";
 
 export default async function SubscribePage({
   searchParams,
 }: {
-  searchParams: Promise<{ show?: string; resume?: string; ep?: string }>;
+  searchParams: Promise<{
+    show?: string;
+    resume?: string;
+    ep?: string;
+    tier?: string;
+  }>;
 }) {
   // Payments off → nothing to sell. Bounce BEFORE the user-sync /
   // trial-linking / attribution side effects below so free-mode visits
@@ -59,7 +65,7 @@ export default async function SubscribePage({
     return <AlreadySubscribed sub={existing} t={t} />;
   }
 
-  const { show, resume, ep } = await searchParams;
+  const { show, resume, ep, tier } = await searchParams;
 
   // Carry the watch-flow params into /checkout, where the embedded Stripe
   // form renders in-site. The signed-in checkout session is created there
@@ -69,6 +75,11 @@ export default async function SubscribePage({
   if (show) checkoutParams.set("show", show);
   if (resume) checkoutParams.set("resume", resume);
   if (ep) checkoutParams.set("ep", ep);
+  // A tier the buyer chose rides on to /checkout (#537) — only an offered
+  // tier other than the default, so today's link stays byte-identical and a
+  // garbled value is simply dropped.
+  const checkoutTier = resolveCheckoutTier(tier, process.env);
+  if (checkoutTier !== DEFAULT_TIER) checkoutParams.set("tier", checkoutTier);
   const checkoutQs = checkoutParams.toString();
   const checkoutHref = `/checkout${checkoutQs ? `?${checkoutQs}` : ""}`;
 

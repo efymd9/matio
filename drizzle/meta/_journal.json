@@ -218,6 +218,13 @@
       "when": 1796848232722,
       "tag": "0030_easy_scrambler",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796851002655,
+      "tag": "0031_greedy_omega_sentinel",
+      "breakpoints": true
     }
   ]
 }

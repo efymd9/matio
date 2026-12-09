@@ -312,6 +312,8 @@ describe("mirrorSubscription · a price the mirror does not recognise (#514)", (
           userId: "user_1",
           status: "active",
           plan: "monthly",
+          // no tier on the price: today's exact $25 is the legacy premium plan
+          tier: "premium",
           currentPeriodEnd: new Date(NEXT_PERIOD_END * 1000),
         }),
       },
