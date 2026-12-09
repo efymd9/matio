@@ -5,6 +5,8 @@
 // between the two. The constants and types live here because a "use server"
 // file may export async functions only.
 
+import { EMAIL_RE, normalizeEmailAddress } from "./email-address";
+
 export const IDEA_LIMITS = {
   logline: 300,
   story: 10_000,
@@ -82,10 +84,6 @@ export type IdeaSubmissionResult =
   | { ok: false; reason: "rate_limited" }
   | { ok: false; reason: "server_error" };
 
-// RFC 5322 would be 100+ chars and still not validate for real — the same lax
-// check as the reminder capture (app/watch/actions.ts), kept as a copy here
-// so this module stays universal.
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * One canonical form for every text field: CRLF and lone CR become LF (a
@@ -109,9 +107,12 @@ export function ideaTextLength(s: unknown): number {
   return Array.from(normalizeIdeaText(s)).length;
 }
 
-/** Trimmed and lowercased — the address as stored, compared and deduped. */
+/**
+ * Trimmed, lowercased, NUL removed — the address as stored, compared and
+ * deduped. The shared rule of every public form (lib/email-address.ts).
+ */
 export function normalizeIdeaEmail(s: unknown): string {
-  return typeof s === "string" ? s.trim().toLowerCase() : "";
+  return normalizeEmailAddress(s);
 }
 
 /** The input with every field in its canonical form; non-booleans are false. */

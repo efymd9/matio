@@ -537,12 +537,13 @@ describe("Clerk webhook · user.deleted × the erased-customer tombstone (#164)"
       "delete users",
     ]);
     // The footprint probe: any subscriptions row by user_id, after the
-    // live-subscription probe.
+    // live-subscription probe and the stored-as-canceled probe.
     const probes = h.selects
       .filter((s) => s.table === "subscriptions")
       .map((s) => render(s.where).sql);
     expect(probes).toEqual([
       '("subscriptions"."user_id" = $1 and "subscriptions"."status" in ($2, $3, $4) and "subscriptions"."current_period_end" > $5)',
+      '("subscriptions"."user_id" = $1 and "subscriptions"."status" = $2 and "subscriptions"."current_period_end" > $3)',
       '"subscriptions"."user_id" = $1',
     ]);
   });

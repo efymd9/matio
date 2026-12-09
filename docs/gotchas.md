@@ -297,11 +297,15 @@ const cancelScheduled = sub.cancel_at_period_end || sub.cancel_at != null;
 
 ### Status enum is wider than ours
 
-Stripe's `Subscription.Status` includes `incomplete`, `incomplete_expired`, `paused`, `unpaid`. Our DB enum is `active | past_due | canceled | trialing`. The map in `app/api/webhooks/stripe/route.ts`:
+Stripe's `Subscription.Status` includes `incomplete`, `incomplete_expired`, `paused`, `unpaid`. Our DB enum is `active | past_due | canceled | trialing`. The map (`STATUS_MAP` in `lib/subscription-mirror.ts`, pinned status by status in `lib/subscription-mirror.status.test.ts`):
 - `active` → `active`
 - `trialing` → `trialing`
-- `past_due`, `unpaid`, `paused` → `past_due`
-- `canceled`, `incomplete`, `incomplete_expired` → `canceled`
+- `past_due`, `paused` → `past_due`
+- `canceled`, `unpaid`, `incomplete`, `incomplete_expired` → `canceled`
+
+`unpaid` is where Stripe leaves a subscription once every retry has failed (with the "mark as unpaid" recovery setting): Stripe no longer collects, so the status is what ends access. `past_due` grants access because Stripe is still retrying; `unpaid` is the state where it has stopped, so it maps to `canceled`. Paying the open invoice later brings the sub back to `active` and the next update restores access — that return is a recovery, not a purchase: the mirror reports no second Purchase / `subscribe_succeeded` for a row it has mirrored before that comes back in a billing period later than the subscription's first (`reentersAccess`).
+
+Three things follow from `unpaid` reading `canceled` locally. (1) The webhook mirrors `customer.subscription.created/updated` from a fresh `subscriptions.retrieve`, not the event snapshot, so a late or retried older snapshot (an `unpaid` after the customer paid) cannot overwrite the current state; `deleted` stays on its snapshot because it is terminal. (2) The mirror's duplicate guard covers every transition into access, not only guest subs: a signed-in sub returning from `unpaid` while its user holds another access-granting row is alerted (`PAY_FIRST_ALERT`), not written into the partial unique index. (3) Account erasure cannot tell an `unpaid` sub from a cancelled one by the row, so for a row stored `canceled` whose period has not ended it asks Stripe, and sets an open one (`unpaid`, or the mirror lagging behind) to cancel at period end like a live one (`lib/erase-user.ts`).
 
 `paused` was originally mapped to `canceled`, which killed playback the instant a user paused billing for a trip via the Customer Portal. It now maps to `past_due` (access-granting) — a paused customer is still a customer, billing is just suspended.
 

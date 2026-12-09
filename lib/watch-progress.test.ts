@@ -73,6 +73,7 @@ import { watchDays, watchProgress } from "@/db/schema";
 import {
   POSITION_SECONDS_MAX,
   clampPositionSeconds,
+  parseWatchProgressInput,
   saveWatchProgressForUser,
 } from "./watch-progress";
 
@@ -293,5 +294,27 @@ describe("saveWatchProgressForUser — the caller's view of payments decides (#4
       "forbidden",
     );
     expect(h.inserts).toEqual([]);
+  });
+});
+
+// The shape check the web action and the app route share: what it names is
+// what the app's 400 says, and what the web action quietly drops.
+describe("parseWatchProgressInput", () => {
+  const ID = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+
+  it("passes a well-formed save through unchanged — the range is the write's clamp", () => {
+    expect(
+      parseWatchProgressInput({ episodeId: ID, positionSeconds: -5, completed: true }),
+    ).toEqual({ ok: true, value: { episodeId: ID, positionSeconds: -5, completed: true } });
+  });
+
+  it.each([
+    [{ episodeId: "nope", positionSeconds: 1, completed: false }, "episodeId"],
+    [{ episodeId: 7, positionSeconds: 1, completed: false }, "episodeId"],
+    [{ episodeId: ID, positionSeconds: "1", completed: false }, "positionSeconds"],
+    [{ episodeId: ID, positionSeconds: 1, completed: 1 }, "completed"],
+    [{ episodeId: undefined, positionSeconds: undefined, completed: undefined }, "episodeId"],
+  ])("names the first malformed field of %j", (input, field) => {
+    expect(parseWatchProgressInput(input)).toEqual({ ok: false, field });
   });
 });

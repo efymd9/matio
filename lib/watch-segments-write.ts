@@ -9,6 +9,7 @@ import {
   watchProgress,
   watchSegments,
 } from "@/db/schema";
+import { isUuid } from "@/lib/is-uuid";
 import { getOrderedReadyEpisodeIds } from "@/lib/episode-access";
 import { hasActiveSubscription } from "@/lib/subscription-access";
 import { POSITION_SECONDS_MAX } from "@/lib/watch-progress";
@@ -72,9 +73,6 @@ export type SaveWatchSegmentsResult =
   | { outcome: "forbidden" }
   | { outcome: "no_session" };
 
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 export async function saveWatchSegmentsFor(
   caller: SegmentsCaller,
   episodeId: string,
@@ -82,7 +80,7 @@ export async function saveWatchSegmentsFor(
 ): Promise<SaveWatchSegmentsResult> {
   // Shape-guard before the uuid column ever sees the value: both surfaces
   // are client-invocable and neither may surface a masked DB throw.
-  if (typeof episodeId !== "string" || !UUID_RE.test(episodeId)) {
+  if (!isUuid(episodeId)) {
     return { outcome: "invalid_input" };
   }
   if (!Array.isArray(buckets) || buckets.length === 0) {

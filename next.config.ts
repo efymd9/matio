@@ -4,6 +4,7 @@ import { withSentryConfig } from "@sentry/nextjs/config";
 import type { NextConfig } from "next";
 
 import { ARTWORK_BLOB_HOSTS, ARTWORK_BLOB_PREFIXES } from "./lib/blob-artwork";
+import { securityHeaderRoutes } from "./lib/security-headers";
 
 // The product version, single-sourced from package.json — which release-please
 // bumps when a Release PR is merged (release-please-config.json). Inlined at
@@ -49,6 +50,14 @@ const nextConfig: NextConfig = {
   // Middleware (proxy.ts) runs BEFORE these rewrites, so /ingest is excluded
   // from the proxy matcher (see proxy.ts) to skip Clerk auth on every beacon.
   skipTrailingSlashRedirect: true,
+  // No `X-Powered-By: Next.js` — the framework is nobody's business.
+  poweredByHeader: false,
+  // Baseline security headers on every response (anti-framing, nosniff,
+  // Permissions-Policy, Referrer-Policy) — the list and the reasons live in
+  // lib/security-headers.ts, which pins them with a test.
+  async headers() {
+    return securityHeaderRoutes();
+  },
   async rewrites() {
     return [
       {

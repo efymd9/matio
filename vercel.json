@@ -7,7 +7,7 @@
   ],
   "headers": [
     {
-      "source": "/shows/(.*)",
+      "source": "/shows/([^/]+)\\.(png|jpe?g|webp)",
       "headers": [
         { "key": "Cache-Control", "value": "public, max-age=31536000" }
       ]

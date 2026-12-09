@@ -42,6 +42,9 @@ const h = {
     | { email: string; stripeCustomerId: string | null }
     | undefined,
   liveSub: undefined as { stripeSubscriptionId: string } | undefined,
+  // Rows stored as `canceled` whose period has not ended — the ones the
+  // erasure asks Stripe about (an `unpaid` sub reads `canceled` locally).
+  stoppedSubs: [] as { stoppedSubscriptionId: string }[],
   // Any subscriptions row at all (the Stripe-footprint probe, #223).
   anySub: false,
   counts: {} as Record<string, number>,
@@ -54,6 +57,7 @@ const h = {
 };
 
 const stripeUpdate = vi.fn();
+const stripeRetrieve = vi.fn();
 const stripeSearch = vi.fn();
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -72,8 +76,12 @@ function makeDb(): EraseDb {
               if (name === "subscriptions") {
                 // The live probe selects stripeSubscriptionId; the footprint
                 // probe (#223) selects id — answered separately.
-                const f = fields as { stripeSubscriptionId?: unknown };
+                const f = fields as {
+                  stripeSubscriptionId?: unknown;
+                  stoppedSubscriptionId?: unknown;
+                };
                 if (f?.stripeSubscriptionId) return h.liveSub ? [h.liveSub] : [];
+                if (f?.stoppedSubscriptionId) return h.stoppedSubs;
                 return h.anySub ? [{ id: "sub_old" }] : [];
               }
               throw new Error(`unexpected select from ${name}`);
@@ -112,9 +120,9 @@ function makeDb(): EraseDb {
   } as unknown as EraseDb;
 }
 
-/** The two Stripe calls the erasure makes, both spies. */
+/** The Stripe calls the erasure makes, all spies. */
 const stripe = () => ({
-  subscriptions: { update: stripeUpdate },
+  subscriptions: { update: stripeUpdate, retrieve: stripeRetrieve },
   customers: { search: stripeSearch },
 });
 
@@ -141,6 +149,7 @@ function posthogDeletes() {
 beforeEach(() => {
   h.userRow = { email: EMAIL, stripeCustomerId: null };
   h.liveSub = undefined;
+  h.stoppedSubs = [];
   h.anySub = false;
   h.counts = {};
   h.selects.length = 0;
@@ -149,6 +158,7 @@ beforeEach(() => {
   h.writes.length = 0;
   h.insertFails = undefined;
   stripeUpdate.mockReset().mockResolvedValue({ id: "sub_dummy" });
+  stripeRetrieve.mockReset().mockResolvedValue({ status: "canceled" });
   // Stripe knows no customer for the address unless a case says otherwise.
   stripeSearch.mockReset().mockResolvedValue({ data: [], has_more: false });
   fetchMock.mockReset();
@@ -391,6 +401,140 @@ describe("eraseUser · the local erasure through an injected client", () => {
   });
 });
 
+describe("eraseUser · a subscription stored as canceled that Stripe still holds open", () => {
+  // The mirror writes `canceled` for Stripe `unpaid` (no access), but Stripe
+  // keeps such a subscription open: paying its invoice brings it back to
+  // `active`. The erasure must stop it like a live one, which only Stripe
+  // can tell it to do.
+  beforeEach(() => {
+    h.userRow = { email: EMAIL, stripeCustomerId: "cus_dummy" };
+    h.stoppedSubs = [{ stoppedSubscriptionId: "sub_unpaid" }];
+  });
+
+  it.each(["unpaid", "past_due", "active", "trialing", "paused"])(
+    "Stripe answers %s → set to cancel at period end, reported like a live subscription; the erasure completes",
+    async (status) => {
+      stripeRetrieve.mockResolvedValue({ status });
+
+      const result = await eraseUser(USER_ID, deps());
+
+      expect(stripeRetrieve).toHaveBeenCalledWith(
+        "sub_unpaid",
+        {},
+        { timeout: STRIPE_CANCEL_TIMEOUT_MS, maxNetworkRetries: STRIPE_CANCEL_RETRIES },
+      );
+      expect(stripeUpdate).toHaveBeenCalledWith(
+        "sub_unpaid",
+        { cancel_at_period_end: true },
+        { timeout: STRIPE_CANCEL_TIMEOUT_MS, maxNetworkRetries: STRIPE_CANCEL_RETRIES },
+      );
+      expect(result).toMatchObject({
+        status: "erased",
+        liveSubscription: true,
+        cancelRequested: true,
+      });
+      expect(h.writes).toContain("delete users");
+      expect(sentryMessage.mock.calls[0][1]).toMatchObject({
+        level: "info",
+        tags: { stripeSubscriptionId: "sub_unpaid", cancelRequested: "true" },
+      });
+      expect(stepsLeftByHand(result)).toEqual([]);
+      const probe = h.selects.find(
+        (s) => (s.fields as { stoppedSubscriptionId?: unknown })?.stoppedSubscriptionId,
+      );
+      expect(render(probe?.where)).toMatchObject({
+        sql: '("subscriptions"."user_id" = $1 and "subscriptions"."status" = $2 and "subscriptions"."current_period_end" > $3)',
+        params: [USER_ID, "canceled", expect.any(String)],
+      });
+    },
+  );
+
+  it.each(["canceled", "incomplete_expired"])(
+    "Stripe answers %s → nothing to stop: no update, no alarm, reported as no live subscription",
+    async (status) => {
+      stripeRetrieve.mockResolvedValue({ status });
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const result = await eraseUser(USER_ID, deps());
+
+      expect(stripeRetrieve).toHaveBeenCalledTimes(1);
+      expect(stripeUpdate).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+      expect(sentryMessage).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ liveSubscription: false, cancelRequested: false });
+    },
+  );
+
+  it("a retrieve that fails leaves the erasure complete and the step for a human — said by id, log AND Sentry, never Stripe's text", async () => {
+    stripeRetrieve.mockRejectedValue(
+      Object.assign(new Error("Request failed: someone@example.invalid"), {
+        name: "StripeConnectionError",
+        statusCode: 503,
+      }),
+    );
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const result = await eraseUser(USER_ID, deps());
+
+    expect(stripeUpdate).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      status: "erased",
+      liveSubscription: true,
+      cancelRequested: false,
+    });
+    expect(h.writes).toContain("delete users");
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error.mock.calls[0][0]).toContain("cancel it at Stripe by hand");
+    expect(error.mock.calls[0][1]).toEqual({
+      userId: USER_ID,
+      stripeSubscriptionId: "sub_unpaid",
+      error: { name: "StripeConnectionError", code: undefined, statusCode: 503 },
+    });
+    expect(JSON.stringify(error.mock.calls)).not.toContain("example.invalid");
+    expect(sentryMessage.mock.calls[0][1]).toMatchObject({
+      level: "error",
+      tags: { userId: USER_ID, stripeSubscriptionId: "sub_unpaid" },
+    });
+    // The script's exit code 3: a step left by hand.
+    expect(stepsLeftByHand(result)).toContain(
+      "stripe: cancel the live subscription by hand",
+    );
+  });
+
+  it("an update that fails after Stripe said `unpaid` is a step left by hand, like a live one", async () => {
+    stripeRetrieve.mockResolvedValue({ status: "unpaid" });
+    stripeUpdate.mockRejectedValue(
+      Object.assign(new Error("boom"), { name: "StripeAPIError", statusCode: 500 }),
+    );
+
+    const result = await eraseUser(USER_ID, deps());
+
+    expect(result).toMatchObject({ liveSubscription: true, cancelRequested: false });
+    expect(stepsLeftByHand(result)).toContain(
+      "stripe: cancel the live subscription by hand",
+    );
+  });
+
+  it("is not asked when a live row exists — the live one is the subscription to stop", async () => {
+    h.liveSub = { stripeSubscriptionId: "sub_dummy" };
+
+    await eraseUser(USER_ID, deps());
+
+    expect(stripeRetrieve).not.toHaveBeenCalled();
+    expect(stripeUpdate).toHaveBeenCalledTimes(1);
+    expect(stripeUpdate.mock.calls[0][0]).toBe("sub_dummy");
+  });
+
+  it("no such row → Stripe is not asked", async () => {
+    h.stoppedSubs = [];
+
+    const result = await eraseUser(USER_ID, deps());
+
+    expect(stripeRetrieve).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ liveSubscription: false });
+  });
+});
+
 describe("eraseUser · the customers behind the address (#223)", () => {
   // The users row holds ONE customer id; a guest checkout followed by a
   // signed-in purchase left an older one behind that only Stripe knows.
@@ -448,12 +592,14 @@ describe("eraseUser · the customers behind the address (#223)", () => {
 
     const result = await eraseUser(USER_ID, deps());
 
-    // The footprint probe: any row by user_id, after the live probe.
+    // The footprint probe: any row by user_id, after the live probe and
+    // the probe for rows stored as canceled that may be open at Stripe.
     const probes = h.selects
       .filter((s) => s.table === "subscriptions")
       .map((s) => render(s.where).sql);
     expect(probes).toEqual([
       '("subscriptions"."user_id" = $1 and "subscriptions"."status" in ($2, $3, $4) and "subscriptions"."current_period_end" > $5)',
+      '("subscriptions"."user_id" = $1 and "subscriptions"."status" = $2 and "subscriptions"."current_period_end" > $3)',
       '"subscriptions"."user_id" = $1',
     ]);
     expect(stripeSearch).toHaveBeenCalledTimes(1);
@@ -878,6 +1024,8 @@ describe("previewErasure (the dry run)", () => {
       // subscriptions counted twice: all rows, and the live one by the
       // access-granting predicate — the recorder answers 1 to both.
       liveSubscription: true,
+      // …and once more by the stored-as-canceled predicate.
+      stoppedSubscriptions: 1,
       stripeSearch: {
         status: "ok",
         customerIds: ["cus_dummy", "cus_older"],
@@ -932,7 +1080,10 @@ describe("previewErasure (the dry run)", () => {
     expect(subs).toEqual([
       '"subscriptions"."user_id" = $1',
       '("subscriptions"."user_id" = $1 and "subscriptions"."status" in ($2, $3, $4) and "subscriptions"."current_period_end" > $5)',
+      '("subscriptions"."user_id" = $1 and "subscriptions"."status" = $2 and "subscriptions"."current_period_end" > $3)',
     ]);
+    // The dry run counts those rows; it does not ask Stripe about them.
+    expect(stripeRetrieve).not.toHaveBeenCalled();
   });
 
   it("without a users row keys reminders by user_id alone, counts no story ideas (no address), skips the tombstone read and the Stripe search, and reports found=false", async () => {
@@ -1047,6 +1198,7 @@ describe("the script's stdout", () => {
     stripeCustomer: true,
     tombstoned: false,
     liveSubscription: true,
+    stoppedSubscriptions: 0,
     stripeSearch: {
       status: "ok",
       customerIds: ["cus_dummy", "cus_older"],
@@ -1119,6 +1271,17 @@ describe("the script's stdout", () => {
         skipped: 0,
       }),
     ).toBe("stripe: customer=yes live_subscription=no search=skipped_unconfigured");
+    // A row stored as canceled whose period has not ended: --apply asks Stripe.
+    expect(
+      summarizeErasePreview(USER_ID, {
+        ...preview,
+        liveSubscription: false,
+        stoppedSubscriptions: 1,
+        stripeSearch: null,
+      }).split("\n")[3],
+    ).toBe(
+      "stripe: customer=yes live_subscription=no stored_canceled_not_ended=1 (would be checked at Stripe; an open one set to cancel at period end)",
+    );
     expect(
       stripeLine({
         status: "skipped_no_stripe_footprint",

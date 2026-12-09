@@ -7,6 +7,7 @@ import {
   CONSENT_VERSION,
   type ConsentRecord,
 } from "@/lib/cookie-consent";
+import { documentLoadedOn } from "@/lib/test-support/navigation-entry";
 
 // next/script would try to load the real SDK; render it as a plain <script>
 // so the test can inspect what WOULD be injected without executing it.
@@ -43,8 +44,12 @@ beforeEach(() => {
   nav.pathname = "/";
 });
 
+let undoLoadedOn: (() => void) | null = null;
+
 afterEach(() => {
   cleanup();
+  undoLoadedOn?.();
+  undoLoadedOn = null;
   delete window.oaiq;
   delete window.__oaiqReady;
 });
@@ -137,5 +142,61 @@ describe("OpenAIPixel — page_viewed on navigation", () => {
       "page_viewed",
       expect.anything(),
     );
+  });
+});
+
+// lib/ad-pixels.ts: a document loaded on /unsubscribe (its URL carries the
+// subscriber's address) or an admin page keeps no tracker for its life, even
+// when a root-layout refresh mounts this loader in it later; elsewhere nothing
+// is sent while the current path is a tracker-free one.
+describe("OpenAIPixel — tracker-free pages", () => {
+  it("in a document loaded on /unsubscribe: never injected, consent never lifted, nothing measured", () => {
+    undoLoadedOn = documentLoadedOn("https://matio.tv/unsubscribe?e=ZXhhbXBsZQ&t=dummy-token");
+    const oaiq = vi.fn();
+    window.oaiq = oaiq as unknown as NonNullable<typeof window.oaiq>;
+    const view = render(<OpenAIPixel initialConsent={consented} />);
+    expect(injected()).toBeNull();
+
+    act(() => consentChange(true));
+    nav.pathname = "/unsubscribe";
+    view.rerender(<OpenAIPixel initialConsent={consented} />);
+    nav.pathname = "/about";
+    view.rerender(<OpenAIPixel initialConsent={consented} />);
+
+    expect(injected()).toBeNull();
+    expect(oaiq).not.toHaveBeenCalled();
+  });
+
+  it("switches off for a client-side stay on a tracker-free page and back on before the way out's page_viewed", () => {
+    const oaiq = vi.fn();
+    window.oaiq = oaiq as unknown as NonNullable<typeof window.oaiq>;
+    const view = render(<OpenAIPixel initialConsent={consented} />);
+
+    nav.pathname = "/admin/careers/abc";
+    view.rerender(<OpenAIPixel initialConsent={consented} />);
+    act(() => consentChange(true));
+    expect(oaiq.mock.calls).toEqual([["consent", false]]);
+
+    nav.pathname = "/";
+    view.rerender(<OpenAIPixel initialConsent={consented} />);
+    expect(oaiq.mock.calls).toEqual([
+      ["consent", false],
+      ["consent", true],
+      ["measure", "page_viewed", { type: "contents" }],
+    ]);
+  });
+
+  it("consent given on a tracker-free page injects only on the way out, measuring nothing twice", () => {
+    const oaiq = vi.fn();
+    window.oaiq = oaiq as unknown as NonNullable<typeof window.oaiq>;
+    nav.pathname = "/unsubscribe";
+    const view = render(<OpenAIPixel initialConsent={null} />);
+    act(() => consentChange(true));
+    expect(injected()).toBeNull();
+
+    nav.pathname = "/";
+    view.rerender(<OpenAIPixel initialConsent={null} />);
+    expect(injected()).not.toBeNull();
+    expect(oaiq).not.toHaveBeenCalledWith("measure", "page_viewed", expect.anything());
   });
 });

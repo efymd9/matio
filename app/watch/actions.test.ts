@@ -79,7 +79,13 @@ vi.mock("@/lib/watch-segments-write", () => ({
   saveWatchSegmentsFor: h.saveSegments,
 }));
 
-import { saveTrialPosition, saveWatchProgress, saveWatchSegments } from "./actions";
+import {
+  markSignupWallShown,
+  saveTrialPosition,
+  saveWatchProgress,
+  saveWatchSegments,
+  subscribeToShowReminder,
+} from "./actions";
 
 const EPISODE = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
 
@@ -344,4 +350,92 @@ describe("saveTrialPosition — open free mode, unchanged by #462", () => {
 
     expect(update).toHaveBeenCalledTimes(1);
   });
+});
+
+// A server action is a public POST endpoint: anyone can call it with any
+// arguments. The checks the app's /api/v1 twins answer a 400 for are shared
+// here (lib/watch-progress.ts:parseWatchProgressInput, lib/is-uuid.ts,
+// lib/email-address.ts), and a malformed argument ends as the action's quiet
+// answer — before the database, where a non-uuid id is a 22P02 throw.
+describe("the watch actions refuse malformed arguments quietly, before any query", () => {
+  const forgedProgress: Array<[string, unknown[]]> = [
+    ["a non-uuid episode id", ["not-a-uuid", 12, false]],
+    ["an id that is not a string", [{ id: EPISODE }, 12, false]],
+    ["a position that is not a number", [EPISODE, "12", false]],
+    ["a completed flag that is not a boolean", [EPISODE, 12, "true"]],
+    ["no arguments at all", []],
+  ];
+
+  it.each(forgedProgress)(
+    "saveWatchProgress, signed in, with %s: no write, no throw",
+    async (_label, args) => {
+      h.userId = "user_1";
+      const call = saveWatchProgress as (...a: unknown[]) => Promise<unknown>;
+      await expect(call(...args)).resolves.toBeUndefined();
+      expect(h.save).not.toHaveBeenCalled();
+    },
+  );
+
+  it("saveWatchProgress still hands a well-formed call to the write", async () => {
+    h.userId = "user_1";
+    await saveWatchProgress(EPISODE, 0, false);
+    expect(h.save).toHaveBeenCalledWith("user_1", EPISODE, 0, false, { paymentsOn: false });
+  });
+
+  it.each([["not-a-uuid"], [""], [undefined], [42]])(
+    "saveTrialPosition with episode id %j: no query, no throw",
+    async (episodeId) => {
+      h.cookie = "trial-token";
+      const call = saveTrialPosition as (...a: unknown[]) => Promise<unknown>;
+      await expect(call(episodeId, 30)).resolves.toBeUndefined();
+      expect(h.select).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([["not-a-uuid"], [""], [undefined]])(
+    "markSignupWallShown with show id %j: the session stamp is skipped, the visit stamp still runs",
+    async (showId) => {
+      h.cookie = "trial-token";
+      const { stampSignupWall } = await import("@/lib/trial");
+      const { stampVisitorWallSeen } = await import("@/lib/visitor");
+      vi.mocked(stampSignupWall).mockClear();
+      vi.mocked(stampVisitorWallSeen).mockClear();
+      const call = markSignupWallShown as (...a: unknown[]) => Promise<unknown>;
+
+      await expect(call(showId)).resolves.toBeUndefined();
+
+      expect(stampSignupWall).not.toHaveBeenCalled();
+      expect(stampVisitorWallSeen).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("markSignupWallShown with a uuid stamps the caller's session row", async () => {
+    h.cookie = "trial-token";
+    const { stampSignupWall } = await import("@/lib/trial");
+    vi.mocked(stampSignupWall).mockClear();
+    const SHOW = "5b0e7d1c-4a2f-4c3e-8d9b-0a1b2c3d4e5f";
+    await markSignupWallShown(SHOW);
+    expect(stampSignupWall).toHaveBeenCalledWith("trial-token", SHOW);
+  });
+
+  it.each([["not-a-uuid"], [""], [undefined], [7]])(
+    "subscribeToShowReminder with show id %j answers invalid_show before any query",
+    async (showId) => {
+      const call = subscribeToShowReminder as (i: unknown) => Promise<unknown>;
+      await expect(call({ showId, email: "fan@example.com" })).resolves.toEqual({
+        ok: false,
+        reason: "invalid_show",
+      });
+      expect(h.select).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([[null], [undefined], ["a string"]])(
+    "subscribeToShowReminder with input %j answers invalid_email, never throws",
+    async (input) => {
+      const call = subscribeToShowReminder as (i: unknown) => Promise<unknown>;
+      await expect(call(input)).resolves.toEqual({ ok: false, reason: "invalid_email" });
+      expect(h.select).not.toHaveBeenCalled();
+    },
+  );
 });

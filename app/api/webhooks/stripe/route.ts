@@ -3,6 +3,7 @@ import type { NextRequest } from "next/server";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { stripeEvents } from "@/db/schema";
+import { describeDbError } from "@/lib/db-errors";
 import { describeError } from "@/lib/observability";
 import { getStripe } from "@/lib/stripe";
 import { mirrorSubscription } from "@/lib/subscription-mirror";
@@ -58,6 +59,30 @@ function signatureFailureReason(err: unknown): string {
   );
 }
 
+// What the handler-failure line prints: the class, the codes, the ids — never
+// a vendor error's own properties. A StripeError carries the whole API
+// response as own properties (`raw`, `headers`, `param`, …) and its message
+// quotes request parameters; a driver error repeats the statement with its
+// params; Node's console prints all of it. The message is kept only for a
+// plain `Error` — the ones this codebase throws itself, which name ids (the
+// PAY_FIRST_ALERT re-key line, withRedactedFailure's fixed statement names)
+// and are what makes the line diagnosable. Every other class is reported by
+// `type` (StripeError's class — it never sets `name`), code and status.
+// Pinned by lib/log-audit.test.ts.
+function describeHandlerFailure(err: unknown) {
+  const { name, statusCode } = describeError(err);
+  const e = err as { type?: unknown; requestId?: unknown } | null;
+  const ours = err instanceof Error && Object.getPrototypeOf(err) === Error.prototype;
+  return {
+    name,
+    type: typeof e?.type === "string" ? e.type : undefined,
+    code: describeDbError(err).code ?? undefined,
+    statusCode,
+    requestId: typeof e?.requestId === "string" ? e.requestId : undefined,
+    message: ours ? (err as Error).message : undefined,
+  };
+}
+
 export async function POST(req: NextRequest) {
   const sig = req.headers.get("stripe-signature");
   if (!sig) return new Response("Missing signature", { status: 400 });
@@ -109,7 +134,19 @@ export async function POST(req: NextRequest) {
     switch (event.type) {
       case "customer.subscription.created":
       case "customer.subscription.updated":
+        // Mirror Stripe's CURRENT state, not the event's snapshot: delivery
+        // order is not guaranteed and a failed delivery is retried for days,
+        // so an older snapshot (an `unpaid`, which grants no access) can
+        // arrive after the subscription is already `active` again. The same
+        // fresh read the invoice and checkout branches do; a failed read
+        // throws into the claim rollback below, and Stripe retries.
+        await mirrorSubscription(
+          await getStripe().subscriptions.retrieve(event.data.object.id),
+        );
+        break;
       case "customer.subscription.deleted":
+        // Terminal: a canceled subscription never comes back at Stripe, so
+        // its snapshot cannot be overtaken by a newer state.
         await mirrorSubscription(event.data.object);
         break;
       case "checkout.session.completed":
@@ -121,7 +158,11 @@ export async function POST(req: NextRequest) {
         break;
     }
   } catch (err) {
-    console.error("Stripe webhook handler error:", err);
+    console.error("Stripe webhook handler error:", {
+      eventId: event.id,
+      eventType: event.type,
+      ...describeHandlerFailure(err),
+    });
     // Roll back the idempotency claim so Stripe's retry can re-attempt.
     // Without this, a transient DB failure would leave the event marked
     // processed even though we didn't actually apply the state change.

@@ -14,6 +14,7 @@ import {
   OAIQ_SDK_SRC,
   OPENAI_PIXEL_ID,
 } from "@/lib/openai-pixel-events";
+import { useTrackerFree } from "@/lib/use-tracker-free";
 
 // Consent-gated ChatGPT Ads Measurement Pixel loader. OpenAI's oaiq.min.js is
 // injected ONLY after the visitor accepts marketing cookies (ePrivacy/PECR/
@@ -30,17 +31,29 @@ import {
 // which is fine only because we never init before the visitor has consented.
 // On a mid-session withdrawal we flip the switch AND stop our own calls via
 // consentRef, mirroring the Meta / GA loaders.
+//
+// Nothing goes out from a tracker-free page (lib/ad-pixels.ts): in a document
+// born on one the SDK is never injected, and elsewhere it is injected only off
+// a tracker-free path and held by the same consent switch while the visitor
+// is on one.
 export function OpenAIPixel({
   initialConsent,
 }: {
   initialConsent: ConsentRecord | null;
 }) {
   const pathname = usePathname();
-  // `enabled` controls whether the SDK is injected (load-once — it can't be
-  // unloaded mid-session). `consentRef` tracks LIVE consent so we stop
-  // emitting the instant the user withdraws, without unmounting.
+  const trackerFree = useTrackerFree(pathname);
+  // `enabled` is the consent half of whether the SDK is injected; `injected`
+  // latches once it is (load-once — it can't be unloaded mid-session), and it
+  // is never set on a tracker-free page. `consentRef` tracks LIVE consent so
+  // we stop emitting the instant the user withdraws, without unmounting.
   const [enabled, setEnabled] = useState(initialConsent?.marketing === true);
+  const [injected, setInjected] = useState(enabled && !trackerFree);
+  if (enabled && !trackerFree && !injected) setInjected(true);
   const consentRef = useRef(initialConsent?.marketing === true);
+  // Read by the consent handler, which must not lift the switch on a
+  // tracker-free page. Written by the pause effect below.
+  const trackerFreeRef = useRef(trackerFree);
   // Path the inline snippet already measured page_viewed for, so the
   // route-change effect below doesn't double-count the first page.
   const trackedPathRef = useRef<string | null>(null);
@@ -56,7 +69,9 @@ export function OpenAIPixel({
         // Resume if withdrawn earlier this session. No-op before the SDK has
         // loaded (a fresh init defaults to consent=true), but essential for an
         // off→on toggle where the SDK is loaded and holding a stored denial.
-        window.oaiq?.("consent", true);
+        // Not on a tracker-free page: leaving it lifts the switch (the pause
+        // effect).
+        if (!trackerFreeRef.current) window.oaiq?.("consent", true);
         setEnabled(true);
       } else {
         // Withdrawn after the SDK loaded this session: halt every ping. We
@@ -77,18 +92,36 @@ export function OpenAIPixel({
   // inline snippet measures the first page; we record that path on activation
   // and only fire for genuinely new paths thereafter. Gated on LIVE consent so
   // navigations after a withdrawal don't keep emitting.
+  //
+  // A tracker-free page is no page view — its path is still recorded, so the
+  // way out counts as new. The pause effect is declared first so the switch
+  // is back on before the way out's page_viewed.
+  const pausedRef = useRef(false);
   useEffect(() => {
-    if (!enabled || !consentRef.current) return;
+    trackerFreeRef.current = trackerFree;
+    if (!injected) return;
+    if (trackerFree && !pausedRef.current) {
+      pausedRef.current = true;
+      window.oaiq?.("consent", false);
+    } else if (!trackerFree && pausedRef.current) {
+      pausedRef.current = false;
+      if (consentRef.current) window.oaiq?.("consent", true);
+    }
+  }, [injected, trackerFree]);
+
+  useEffect(() => {
+    if (!injected || !consentRef.current) return;
     if (trackedPathRef.current === null) {
       trackedPathRef.current = pathname;
       return;
     }
     if (trackedPathRef.current === pathname) return;
     trackedPathRef.current = pathname;
+    if (trackerFree) return;
     measureOaiq("page_viewed", { type: "contents" });
-  }, [enabled, pathname]);
+  }, [injected, pathname, trackerFree]);
 
-  if (!enabled || !OPENAI_PIXEL_ID) return null;
+  if (!injected || !OPENAI_PIXEL_ID) return null;
 
   // OpenAI's official snippet, verbatim except: the ID comes from env, debug
   // is on only in development (it logs every ping to the console), we

@@ -1,3 +1,4 @@
+import { EMAIL_RE, normalizeEmailAddress } from "./email-address";
 import { VACANCIES, isJobPosition } from "./careers";
 
 // The rules of the /careers application form (#376) — universal and pure, no
@@ -108,10 +109,6 @@ export type JobApplicationResult =
   | { ok: false; reason: "rate_limited" }
   | { ok: false; reason: "server_error" };
 
-// The same lax check as the /ideas form and the reminder capture — RFC 5322
-// would be 100+ characters and still not validate for real.
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
 // An @handle: what a candidate types for a profile instead of a link.
 const HANDLE_RE = /^@[A-Za-z0-9._-]{1,60}$/;
 
@@ -141,7 +138,7 @@ export function jobTextLength(s: unknown): number {
  * forged address carrying one would otherwise end as a 22021 server_error.
  */
 export function normalizeJobEmail(s: unknown): string {
-  return typeof s === "string" ? s.split("\u0000").join("").trim().toLowerCase() : "";
+  return normalizeEmailAddress(s);
 }
 
 /**

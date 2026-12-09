@@ -551,7 +551,10 @@ DELETED so Stripe's retry can re-attempt.
    │      runs mirrorSubscription. Closes the race where
    │      customer.subscription.created lags and the user lands on
    │      /watch with a 403 because no row exists yet.
-   │  - customer.subscription.{created,updated,deleted}: mirrorSubscription
+   │  - customer.subscription.{created,updated}: retrieve the subscription
+   │      fresh, then mirrorSubscription (delivery order is not
+   │      guaranteed: a late older snapshot must not overwrite a newer
+   │      state); .deleted: its own snapshot (terminal)
    │  - invoice.{paid,payment_failed}: pull subscription, mirrorSubscription
    ▼
 mirrorSubscription (lib/subscription-mirror.ts — moved out of the route
@@ -562,15 +565,17 @@ file so /welcome can run the same idempotent mirror inline):
    - require current_period_end on access-granting statuses (throws if
        missing, so Stripe retries — defaulting to now() locked out
        just-paid users)
-   - guest duplicate guard: a guest sub transitioning into an access-
-       granting status while the user already holds a DIFFERENT access-
-       granting row is NOT mirrored (loud console.error, manual refund —
+   - duplicate guard: a sub (guest, or a signed-in one coming back from
+       unpaid) transitioning into an access-granting status while the user
+       already holds a DIFFERENT access-granting row is NOT mirrored (loud console.error, manual refund —
        alert-only by design; mirroring would violate the partial unique
        index and 500-loop the webhook)
    - upsert subscriptions row keyed on stripe_subscription_id
      (partial unique index on (user_id) WHERE status IN active/trialing/
      past_due — only one access-granting row per user at a time)
-   - paused → past_due (customer who pauses billing keeps access)
+   - paused → past_due (customer who pauses billing keeps access);
+     unpaid → canceled (Stripe has stopped retrying — no access; paying
+     later restores it without a second conversion)
    - markUserTrialsConverted (active/trialing only)
    │
    ▼ redirect to success_url

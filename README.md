@@ -23,7 +23,7 @@ pnpm install
 cp .env.example .env.local            # fill in real values
 pnpm db:migrate                       # apply schema to your Neon branch
 pnpm stripe:setup                     # create Stripe products + prices
-pnpm seed:fake-shows                  # optional: 35 placeholder shows for layout testing
+DATABASE_URL=<dev branch> pnpm seed:fake-shows -- --confirm-host=<its host>  # optional: 35 placeholder shows for layout testing
 pnpm dev
 ```
 
@@ -61,9 +61,9 @@ follow when working in this repo.
 | `pnpm db:migrate` | Apply pending migrations to `DATABASE_URL` |
 | `pnpm db:studio` | Drizzle Studio (browser DB GUI) |
 | `pnpm stripe:setup` | Idempotently create Stripe products + prices |
-| `pnpm seed:fake-shows` | Insert 35 demo shows (slug prefix `demo-`) |
-| `pnpm seed:fake-shows -- --playback-ids=<mux id>[,<id>:<seconds>]` | …and give one demo show a season of playable episodes (signed playback). Ids are arguments, never committed |
-| `pnpm seed:fake-shows -- --reset` | Delete every `demo-*` show (seasons and episodes cascade) |
+| `DATABASE_URL=<bench> pnpm seed:fake-shows -- --confirm-host=<its host>` | Insert 35 demo shows (slug prefix `demo-`). Never reads `.env.local` (production); refuses (exit 2) without an explicit `DATABASE_URL` and the matching `--confirm-host` (a loopback database needs none) |
+| `… --playback-ids=<mux id>[,<id>:<seconds>]` | …and give one demo show a season of playable episodes (signed playback). Ids are arguments, never committed |
+| `… --reset` | Delete every `demo-*` show (seasons and episodes cascade) |
 | `pnpm promote-to-admin <email>` | Grant `users.role='admin'` |
 
 ## Deploying

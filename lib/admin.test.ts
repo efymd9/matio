@@ -75,7 +75,8 @@ vi.mock("@/lib/erase-user", () => ({
 vi.mock("@/lib/stripe", () => ({ getStripe: () => ({}) }));
 vi.mock("@sentry/nextjs", () => ({ captureMessage: vi.fn() }));
 
-import { getOrSyncCurrentUser } from "./admin";
+import { redirect } from "next/navigation";
+import { getCurrentAdmin, getOrSyncCurrentUser, requireAdmin } from "./admin";
 
 const USER_ID = "user_new";
 const STALE_ID = "user_stale";
@@ -230,5 +231,66 @@ describe("getOrSyncCurrentUser × the address held by another row (#380)", () =>
     await expect(getOrSyncCurrentUser()).rejects.toThrow("Clerk unavailable");
     expect(h.writes).toEqual([]);
     expect(h.eraseUser).not.toHaveBeenCalled();
+  });
+});
+
+// The admin gate itself. getCurrentAdmin is the only guard of the artwork
+// upload-token route (/api/admin/upload-image sits outside proxy.ts's
+// /admin(.*) matcher) and requireAdmin the first statement of every admin
+// server action: the role is read from OUR users row, never from Clerk, and
+// anything short of `role = 'admin'` is refused.
+describe("getCurrentAdmin", () => {
+  it("is null for a signed-out caller", async () => {
+    h.sessionUserId = null;
+    h.ownRow = { id: USER_ID, role: "admin" };
+    expect(await getCurrentAdmin()).toBeNull();
+  });
+
+  it("is null for a signed-in caller with no users row", async () => {
+    expect(await getCurrentAdmin()).toBeNull();
+  });
+
+  it.each([["user"], [null], ["Admin"], ["admin "]])(
+    "is null for a users row whose role is %j",
+    async (role) => {
+      h.ownRow = { id: USER_ID, role };
+      expect(await getCurrentAdmin()).toBeNull();
+    },
+  );
+
+  it("is the row for an admin", async () => {
+    h.ownRow = { id: USER_ID, role: "admin" };
+    expect(await getCurrentAdmin()).toEqual({ id: USER_ID, role: "admin" });
+  });
+
+  it("never creates or changes a row on the way", async () => {
+    await getCurrentAdmin();
+    expect(h.writes).toEqual([]);
+  });
+});
+
+describe("requireAdmin", () => {
+  beforeEach(() => {
+    // The real redirect() throws NEXT_REDIRECT — nothing after it runs.
+    vi.mocked(redirect).mockReset().mockImplementation((to: string) => {
+      throw new Error(`NEXT_REDIRECT ${to}`);
+    });
+  });
+
+  it.each([
+    ["a signed-out caller", null, undefined],
+    ["a caller with no users row", USER_ID, undefined],
+    ["a plain account", USER_ID, { id: USER_ID, role: "user" }],
+  ])("sends %s home", async (_label, sessionUserId, row) => {
+    h.sessionUserId = sessionUserId;
+    h.ownRow = row;
+    await expect(requireAdmin()).rejects.toThrow("NEXT_REDIRECT /");
+    expect(redirect).toHaveBeenCalledWith("/");
+  });
+
+  it("hands an admin their row and redirects nowhere", async () => {
+    h.ownRow = { id: USER_ID, role: "admin" };
+    await expect(requireAdmin()).resolves.toEqual({ id: USER_ID, role: "admin" });
+    expect(redirect).not.toHaveBeenCalled();
   });
 });

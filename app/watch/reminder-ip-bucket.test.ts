@@ -79,7 +79,7 @@ let n = 0;
 async function capture(clientIp: string) {
   h.clientIp = clientIp;
   n += 1;
-  return subscribeToShowReminder({ showId: "show-1", email: `fan${n}@example.com` });
+  return subscribeToShowReminder({ showId: "5b0e7d1c-4a2f-4c3e-8d9b-0a1b2c3d4e5f", email: `fan${n}@example.com` });
 }
 
 beforeEach(() => {
@@ -122,5 +122,21 @@ describe("subscribeToShowReminder — the per-IP brake counts an IPv6 client per
     expect(await capture("203.0.113.7")).toEqual({ ok: false, reason: "rate_limited" });
     // A neighbour address of the same IPv4 /24 is not merged.
     expect(await capture("203.0.113.8")).toEqual({ ok: true });
+  });
+});
+
+// Postgres text refuses NUL: an address carrying one used to fail the upsert
+// (22021) and land in the error tracker on every try — and the brake counts
+// CREATED rows, so failing tries were never braked. The shared address rule
+// (lib/email-address.ts) removes it before the row is built.
+describe("subscribeToShowReminder — the address the upsert sees", () => {
+  it("has its NUL removed, and is trimmed and lowercased", async () => {
+    expect(
+      await subscribeToShowReminder({
+        showId: "5b0e7d1c-4a2f-4c3e-8d9b-0a1b2c3d4e5f",
+        email: " Fan\u0000@Example.com ",
+      }),
+    ).toEqual({ ok: true });
+    expect(h.rows.map((r) => r.email)).toEqual(["fan@example.com"]);
   });
 });
