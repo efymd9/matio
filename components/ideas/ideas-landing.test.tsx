@@ -337,9 +337,14 @@ describe("IdeasLanding — success", () => {
     expect(screen.queryByRole("button", { name: en.submit })).toBeNull();
     expect(screen.getByRole("heading", { level: 1 })).toBeTruthy();
     // The page scrolls to THE CARD, and focus — whose button just unmounted —
-    // lands on its heading instead of falling back to <body>.
-    expect(scrollIntoView.mock.contexts.at(-1)).toBe(card);
-    expect(document.activeElement).toBe(within(card).getByRole("heading", { level: 2 }));
+    // lands on its heading instead of falling back to <body>. Both happen in
+    // an effect AFTER the commit that draws the card, and findByRole resolves
+    // on that commit — so wait for the effect instead of racing it (the same
+    // race as the series_unknown case above; it lost once under CI load).
+    await waitFor(() => expect(scrollIntoView.mock.contexts.at(-1)).toBe(card));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(card).getByRole("heading", { level: 2 })),
+    );
   });
 
   it("no opt-in on the stored row → no «on the list» line", async () => {
