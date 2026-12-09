@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.26.0](https://github.com/efymd9/matio/compare/matio-v0.25.0...matio-v0.26.0) (2026-12-05)
+
+
+### Features
+
+* Android к Google Play — стена обновления ведёт в Play, свой текст удаления Apple-аккаунта, профили EAS для Android ([#503](https://github.com/efymd9/matio/issues/503)) ([#504](https://github.com/efymd9/matio/issues/504)) ([d02ce82](https://github.com/efymd9/matio/commit/d02ce82831f8c7218d754eaddfb9ef06d900a759)), closes [#495](https://github.com/efymd9/matio/issues/495)
+* админка — понятный интерфейс на общих компонентах и исправления по аудиту ([#512](https://github.com/efymd9/matio/issues/512)) ([#530](https://github.com/efymd9/matio/issues/530)) ([e13bee8](https://github.com/efymd9/matio/commit/e13bee8765a798fa90bc1434a26ffcd632bc72f1))
+
+
+### Bug fixes
+
+* Android падал на старте — роли «tabbar» на Android нет ([#506](https://github.com/efymd9/matio/issues/506)) ([#507](https://github.com/efymd9/matio/issues/507)) ([29efe30](https://github.com/efymd9/matio/commit/29efe30d18dfc276262e5870ceef1f572ca2ee58))
+* трекеры не грузятся на /admin и /unsubscribe, лог подписи Stripe без тела события, retry в error-boundary, UTM после согласия ([#513](https://github.com/efymd9/matio/issues/513)) ([#528](https://github.com/efymd9/matio/issues/528)) ([0f4a569](https://github.com/efymd9/matio/commit/0f4a569714cd208e0e6ab915eeff517e4d0b51f9))
+
 ## [0.25.0](https://github.com/efymd9/matio/compare/matio-v0.24.0...matio-v0.25.0) (2026-10-27)
 
 
