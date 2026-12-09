@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.26.1](https://github.com/efymd9/matio/compare/matio-v0.26.0...matio-v0.26.1) (2026-12-09)
+
+
+### Bug fixes
+
+* Next.js 16.4.6 и закрытие уязвимостей в зависимостях — ночной security снова зелёный ([#531](https://github.com/efymd9/matio/issues/531)) ([#533](https://github.com/efymd9/matio/issues/533)) ([e21b966](https://github.com/efymd9/matio/commit/e21b9666843e711dbb513f9b1ecc00483638cf5e))
+* заголовки безопасности, проверка ввода и ограничения на служебных маршрутах, логи без данных клиентов ([#532](https://github.com/efymd9/matio/issues/532)) ([#534](https://github.com/efymd9/matio/issues/534)) ([2d637f4](https://github.com/efymd9/matio/commit/2d637f44bc8268b989116e69561bd761f8f19299))
+
 ## [0.26.0](https://github.com/efymd9/matio/compare/matio-v0.25.0...matio-v0.26.0) (2026-12-05)
 
 
