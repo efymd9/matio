@@ -34,14 +34,10 @@ id = "GHSA-vcc3-ghjq-m6fr"
 ignoreUntil = 2026-12-20
 reason = "SHIPS IN THE APP (present in the exported iOS bundle): expo-router parses an incoming path's query with query-string, which calls decode-uri-component. Accepted because the only fix, 0.5.0, is ESM-only while query-string 7.1.3 does a CJS require() and calls the export as a function — an override would break deep-link parsing for every user. Exposure is a client-side stall on the device that opens a crafted percent-encoded deep link; no server, no data, no other user. Unblocks when expo-router drops query-string 7 (#256)."
 
-# node-forge 1.4.0 <- @expo/cli 57.0.11 (direct) and <- @expo/code-signing-certificates
-#   0.0.6 <- @expo/cli. The only paths (`npm explain node-forge`).
-# No fixed release exists (advisory: last_affected 1.4.0; 1.4.0 is the latest;
-# @expo/code-signing-certificates 0.0.7 still asks node-forge ^1.4.0).
 [[IgnoredVulns]]
-id = "GHSA-86w9-cpqp-85rv"
+id = "GHSA-qr28-fpjm-wq7f"
 ignoreUntil = 2026-12-20
-reason = "No fixed version exists upstream (all releases through 1.4.0 affected). Developer CLI only: @expo/cli loads node-forge to read signing certificates from the local Keychain (`expo run:ios`) and, via @expo/code-signing-certificates, to sign dev-server manifests for expo-updates code signing — which this app does not use (no expo-updates, no updates.codeSigningCertificate). The RSA verifies it runs check certificates/signatures the CLI itself generated or fetched, never an attacker-supplied signature. Verified absent from the exported iOS bundle: node-forge and @expo/code-signing-certificates are 0 modules in the source map; the one @expo/cli module there is Metro's require polyfill (#379)."
+reason = "Same package and same exposure as GHSA-vcc3-ghjq-m6fr - SHIPS IN THE APP: quadratic decoding of long percent-encoded runs in the same query-string -> decode-uri-component path of expo-router's deep-link parsing. The fix, 0.5.1, is ESM-only (`type: module`) like 0.5.0, so the same override objection holds; a client-side stall on the device that opens a crafted deep link, no server, no data, no other user (#531)."
 
 # zod 3.25.76 <- @expo/cli 57.0.11 (range ^3.25.76) <- expo. Also resolved as the
 #   OPTIONAL peer of abitype 1.3.0 (<- ox <- @base-org/account) and 1.2.3 (<- viem
@@ -53,3 +49,34 @@ reason = "No fixed version exists upstream (all releases through 1.4.0 affected)
 id = "GHSA-mrhx-c7xc-m3w5"
 ignoreUntil = 2026-12-20
 reason = "No fixed version on the 3.x line (all releases through 3.25.76 affected; the fix, 4.6.6, is the next major, and @expo/cli 57.0.32 and 58.1.15, the latest, still ask zod ^3.25.76). Developer CLI only: zod is required by exactly two @expo/cli files, start/server/DevToolsPlugin.schema.js and createMCPDevToolsExtensionSchema.js - `expo start` validates the configs of installed dev-tools plugins, the output of their CLI-extension commands (the unbounded z.array is DevToolsPluginOutputSchema) and the arguments of the MCP tools it builds from them, all on the developer's own machine, never a viewer's input. abitype only peers zod optionally and imports it solely from its abitype/zod subpath, which nothing in the tree imports. Verified absent from the exported iOS bundle: zod, abitype, viem, ox and @base-org/account are 0 modules in the source map (control: decode-uri-component is present) (#477). Unblocks when @expo/cli moves to zod >= 4.6.6."
+
+# glob 13.0.7 <- @expo/config, @expo/config-plugins, @expo/metro-config, @expo/cli
+#   57.0.11, @expo/fingerprint 0.20.6 (all ^13.0.0) and @sentry/bundler-plugins
+#   10.76.2 (^13.0.6) (`npm explain glob`). 13.0.7 is the last 13.x and fixes
+#   GHSA-3g3m-2fjr-6pw4; the two below are fixed only in 14.0.6, the next major,
+#   which changes how `ignore` patterns starting with `/` are rooted - the exact
+#   option Expo's prebuild / config / fingerprint walks pass. Expo's sdk-57 line
+#   still asks ^13.
+[[IgnoredVulns]]
+id = "GHSA-c6wh-w8c3-cv3g"
+ignoreUntil = 2026-12-20
+reason = "Fixed only in glob 14.0.6, the next major (changes how `ignore` patterns are rooted, which the Expo toolchain passes); every parent here - @expo/config, @expo/config-plugins, @expo/metro-config, @expo/cli, @expo/fingerprint (sdk-57) and @sentry/bundler-plugins - asks ^13. Developer machine / EAS build only: the walks list the project's own files (prebuild, config, Metro watch folders, fingerprint, source-map upload) with ignore patterns written in the toolchain or the project itself, never a viewer's input. Verified absent from the exported iOS bundle: glob, minimatch, path-scurry and brace-expansion are 0 modules in the source map (control: decode-uri-component is present) (#531)."
+
+[[IgnoredVulns]]
+id = "GHSA-qxr8-q827-836c"
+ignoreUntil = 2026-12-20
+reason = "Same package and same exposure as GHSA-c6wh-w8c3-cv3g (glob `ignore` patterns lack the brace-expansion cap): fixed only in the 14.x major, build-time walks over the project's own files with the toolchain's own patterns, absent from the exported iOS bundle (#531)."
+
+# minimatch 10.2.6 <- @expo/fingerprint 0.20.6 (^10.2.2, and its latest, 0.22.0,
+#   still asks ^10.2.6) and <- glob 13.0.7 (^10.2.2). 10.2.6 is the last 10.x; both
+#   fixes are in 11.x, the next major, which drops `makeRe` / the AST and changes
+#   matching in edge cases - under Expo's own fingerprint hashing.
+[[IgnoredVulns]]
+id = "GHSA-g3hv-75wg-m249"
+ignoreUntil = 2026-12-20
+reason = "Fixed only in minimatch 11.0.1, the next major; @expo/fingerprint (0.20.6 here, 0.22.0 latest) still asks ^10.2.x and glob 13 asks ^10.2.2. Developer machine / EAS build only: @expo/fingerprint compiles ignore patterns from its own defaults and the project's .fingerprintignore / config, never a viewer's input. 0 modules in the exported iOS bundle (#531)."
+
+[[IgnoredVulns]]
+id = "GHSA-c859-jr93-m5j4"
+ignoreUntil = 2026-12-20
+reason = "Same package and same exposure as GHSA-g3hv-75wg-m249 (minimatch.escape() output not literal): fixed only in the 11.x major, and nothing in the tree calls escape() on viewer input - the only callers are the build-time glob walks and @expo/fingerprint over the project's own patterns; absent from the exported iOS bundle (#531)."
