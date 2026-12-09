@@ -108,6 +108,28 @@ describe("CheckoutClient — mounting", () => {
     expect(screen.getByTestId("provider")).toBeTruthy();
   });
 
+  // #537: without a tier in the URL the action gets exactly today's input.
+  // toHaveBeenCalledWith ignores an `undefined` key, so it could not catch a
+  // `tier: undefined` creeping in — the key list can.
+  it("sends no tier key at all when the URL has none", async () => {
+    await mountLiveForm();
+
+    const [input] = actions.createCheckoutSession.mock.calls[0] as unknown as [
+      Record<string, unknown>,
+    ];
+    expect(Object.keys(input).sort()).toEqual(["ep", "resume", "show"]);
+  });
+
+  it("passes the URL's tier on untouched — the server resolves it", async () => {
+    render(<CheckoutClient {...PROPS} tier="superfan" />);
+    await waitFor(() => expect(screen.getByTestId("embedded")).toBeTruthy());
+
+    expect(actions.createCheckoutSession).toHaveBeenCalledTimes(1);
+    expect(actions.createCheckoutSession.mock.calls[0]).toEqual([
+      { show: "the-scarlet-oath", ep: "ep-3", resume: "128", tier: "superfan" },
+    ]);
+  });
+
   it("follows a guard bounce with router.replace and mounts nothing", async () => {
     actions.createCheckoutSession.mockResolvedValue({
       kind: "redirect",

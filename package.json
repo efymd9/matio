@@ -23,6 +23,7 @@
     "promote-to-admin": "tsx scripts/promote-to-admin.ts",
     "stripe:setup": "tsx scripts/stripe-setup.ts",
     "stripe:scrub-capi": "tsx scripts/scrub-capi-metadata.ts",
+    "stripe:tiers": "tsx scripts/stripe-tiers-setup.ts",
     "export-user-data": "tsx scripts/export-user-data.ts",
     "erase-user": "tsx scripts/erase-user.ts",
     "export-email": "tsx scripts/export-email.ts",

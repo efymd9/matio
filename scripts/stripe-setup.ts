@@ -94,7 +94,29 @@ async function ensurePrice(opts: {
   return created;
 }
 
+// Single-plan legacy (#537): this script knows one product and one $25 price.
+// In an account that has the tiers, ensureProduct would take whichever active
+// product says `plan: monthly` — possibly a tier's — and rename it back to
+// "Matio Membership". So it refuses outright once anything carries
+// `metadata.tier`, and stays for bootstrapping a fresh single-plan sandbox.
+async function refuseWhenTiersExist() {
+  const [products, prices] = await Promise.all([
+    stripe.products.list({ active: true, limit: 100 }),
+    stripe.prices.list({ active: true, limit: 100 }),
+  ]);
+  const tiered = [...products.data, ...prices.data].some(
+    (o) => o.metadata?.tier !== undefined,
+  );
+  if (tiered) {
+    console.error(
+      "stripe:setup is single-plan legacy and tiers exist — use pnpm stripe:tiers",
+    );
+    process.exit(1);
+  }
+}
+
 async function main() {
+  await refuseWhenTiersExist();
   const product = await ensureProduct(PRODUCT_NAME, PLAN);
   const price = await ensurePrice({
     productId: product.id,

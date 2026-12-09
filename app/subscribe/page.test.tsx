@@ -110,3 +110,46 @@ describe("/subscribe for the owner of a STALE row (#515 №108)", () => {
     ).toBe(true);
   });
 });
+
+// #537: a tier chosen elsewhere rides on to /checkout — only an OFFERED tier
+// other than the default, so with only the Premium price configured (today)
+// the link is byte-identical to the tier-less one.
+describe("/subscribe — the tier on the way to /checkout (#537)", () => {
+  const checkoutHref = () =>
+    screen
+      .getAllByRole("link")
+      .map((a) => a.getAttribute("href"))
+      .find((href) => href?.startsWith("/checkout"));
+
+  async function renderWith(tier: string) {
+    h.rows = [];
+    render(
+      await SubscribePage({
+        searchParams: Promise.resolve({ show: "the-scarlet-oath", tier }),
+      }),
+    );
+  }
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("forwards an offered tier", async () => {
+    vi.stubEnv("STRIPE_PRICE_MONTHLY", "price_monthly");
+    vi.stubEnv("STRIPE_PRICE_SUPERFAN", "price_dummy_superfan");
+    await renderWith("superfan");
+
+    expect(checkoutHref()).toBe("/checkout?show=the-scarlet-oath&tier=superfan");
+  });
+
+  it.each([["premium"], ["superfan"], ["Superfan"], ["gold"]])(
+    "drops %s when it is the default or not offered",
+    async (tier) => {
+      vi.stubEnv("STRIPE_PRICE_MONTHLY", "price_monthly");
+      vi.stubEnv("STRIPE_PRICE_SUPERFAN", "");
+      await renderWith(tier);
+
+      expect(checkoutHref()).toBe("/checkout?show=the-scarlet-oath");
+    },
+  );
+});

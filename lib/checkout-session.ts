@@ -1,5 +1,13 @@
 import "server-only";
 import type Stripe from "stripe";
+import {
+  type OfferedTier,
+  type SubscriptionTier,
+  TIER_SPECS,
+  offeredTiers,
+  resolveCheckoutTier,
+  tierPriceIds,
+} from "@/lib/subscription-tiers";
 
 // Shared contract between the checkout server actions (app/subscribe/actions.ts
 // signed-in, app/subscribe/guest-actions.ts guest) and the in-site /checkout
@@ -14,6 +22,10 @@ export type CheckoutTargetInput = {
   show?: string | null;
   ep?: string | null;
   resume?: string | null;
+  // The membership tier the buyer asked for (#537), RAW from the query string:
+  // a tier key, never a price id. Resolved server-side by resolveCheckoutPrice
+  // — anything that is not an exact offered key buys today's plan.
+  tier?: string | null;
 };
 
 // What a checkout action returns to the client. `embedded` carries the Stripe
@@ -52,6 +64,9 @@ export type WalletCheckoutResult =
       clientSecret: string;
       sessionId: string;
       returnUrl: string;
+      // The tier the session sells, as the SERVER resolved it (#537) — the
+      // client echoes this back at confirm, never its own guess.
+      tier: SubscriptionTier;
     }
   | { kind: "unavailable" }
   | { kind: "redirect"; to: string };
@@ -120,4 +135,46 @@ export async function expireIfOpen(
     const now = await stripe.checkout.sessions.retrieve(sessionId);
     if (now.status === "open") throw err;
   }
+}
+
+// The tiers checkout can sell right now (#537): those with a configured price
+// id, in display order. Keys and list prices only — a price id never leaves
+// the server.
+export function getOfferedTiers(): OfferedTier[] {
+  return offeredTiers(process.env);
+}
+
+// The tier a checkout request buys and the Stripe price that sells it. `raw`
+// is whatever the client sent; an unoffered, misspelt or non-string value is
+// the default tier — never an error, never echoed. Only the default tier can
+// lack a price id (an offered tier has one by definition), so the throw keeps
+// today's exact message for an unset STRIPE_PRICE_MONTHLY.
+export function resolveCheckoutPrice(raw: unknown): {
+  tier: SubscriptionTier;
+  priceId: string;
+} {
+  const tier = resolveCheckoutTier(raw, process.env);
+  const priceId = tierPriceIds(process.env)[tier];
+  if (!priceId) throw new Error("Stripe price for monthly not configured");
+  return { tier, priceId };
+}
+
+// The tier table's list prices (lib/subscription-tiers.ts) are what the site
+// SAYS a tier costs; the Stripe price is what it CHARGES. A session whose
+// subtotal disagrees with the table means one of the two was changed without
+// the other — logged loudly so it is fixed, never blocking a purchase (the
+// buyer sees Stripe's real amount on the form). A coupon or tax does not
+// trip this: the subtotal is before both. Ids and the tier key only.
+export function warnOnTierAmountDrift(
+  session: { id: string; amount_subtotal?: number | null },
+  tier: SubscriptionTier,
+  priceId: string,
+): void {
+  if (typeof session.amount_subtotal !== "number") return;
+  if (session.amount_subtotal === TIER_SPECS[tier].priceCents) return;
+  console.error("checkout: tier price amount differs from the tier table", {
+    tier,
+    priceId,
+    sessionId: session.id,
+  });
 }

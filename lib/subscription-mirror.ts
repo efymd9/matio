@@ -30,6 +30,11 @@ import {
 import { getStripe } from "@/lib/stripe";
 import { ACCESS_GRANTING_STATUSES } from "@/lib/subscription-access";
 import { liveAtStripe } from "@/lib/subscription-status";
+import {
+  classifyPrice,
+  type SubscriptionTier,
+  tierPriceIds,
+} from "@/lib/subscription-tiers";
 import { markUserTrialsConverted } from "@/lib/trial";
 
 // mirrorSubscription used to live inside app/api/webhooks/stripe/route.ts.
@@ -71,24 +76,19 @@ const STATUS_MAP: Record<
   paused: "past_due",
 };
 
-// We only sell the single monthly membership now. The 'annual' enum
-// value is retained in db/schema/subscriptions.ts for historical rows
-// (pre-launch test data) but isn't issued for any new subscription.
+// Three tiers, one interval (#537): every membership is monthly, and the
+// TIER is what the price sells. The 'annual' enum value is retained in
+// db/schema/subscriptions.ts for historical rows (pre-launch test data) but
+// isn't issued for any new subscription.
 //
-// A price is the membership when it is the one checkout sells today
-// (STRIPE_PRICE_MONTHLY) OR it says so itself: scripts/stripe-setup.ts stamps
-// `metadata.plan` on every price it creates, and a price change leaves every
-// existing subscription on its OLD price id (#514) — the env var alone would
-// stop recognising them the moment it moves. Deliberately NOT "any monthly
-// recurring price": that would grant the membership for whatever else the
-// Stripe account ever bills. `metadata` is optional-chained because fixtures
-// (and, in principle, a payload) can carry a price without it.
-function planFromPrice(price: Stripe.Price | undefined): "monthly" | null {
-  if (!price) return null;
-  if (price.id === process.env.STRIPE_PRICE_MONTHLY) return "monthly";
-  if (price.metadata?.plan === "monthly") return "monthly";
-  return null;
-}
+// A price is the membership when it is one a tier's env var names
+// (STRIPE_PRICE_STANDARD / _MONTHLY / _SUPERFAN) OR it says so itself:
+// scripts/stripe-setup.ts stamps `metadata.plan` on every price it creates,
+// and a price change leaves every existing subscription on its OLD price id
+// (#514) — the env vars alone would stop recognising them the moment they
+// move. Deliberately NOT "any monthly recurring price": that would grant the
+// membership for whatever else the Stripe account ever bills. The rules, and
+// which tier a price sells, are lib/subscription-tiers.ts:classifyPrice.
 
 // The item the mirror reads price, period and amount from. Item order is not
 // a Stripe contract, so the membership item is looked for rather than assumed
@@ -96,9 +96,10 @@ function planFromPrice(price: Stripe.Price | undefined): "monthly" | null {
 // (an existing row keeps being mirrored on its stored plan — below).
 function membershipItem(
   sub: Stripe.Subscription,
+  ids: Partial<Record<SubscriptionTier, string>>,
 ): Stripe.SubscriptionItem | undefined {
   const items = sub.items.data;
-  return items.find((i) => planFromPrice(i.price) !== null) ?? items[0];
+  return items.find((i) => classifyPrice(i.price, ids) !== null) ?? items[0];
 }
 
 // Stable UUID-shaped string from a seed, so PostHog can de-dupe an event
@@ -158,8 +159,10 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
     }
   }
 
-  const item = membershipItem(sub);
-  const resolvedPlan = planFromPrice(item?.price);
+  const ids = tierPriceIds(process.env);
+  const item = membershipItem(sub, ids);
+  const priced = classifyPrice(item?.price, ids);
+  const resolvedPlan = priced ? "monthly" : null;
 
   const mappedStatus = STATUS_MAP[sub.status];
 
@@ -202,7 +205,11 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
   // firing unconditionally here would double-count subscriptions in Ads
   // Manager.
   const [priorRow] = await db
-    .select({ status: subscriptions.status, plan: subscriptions.plan })
+    .select({
+      status: subscriptions.status,
+      plan: subscriptions.plan,
+      tier: subscriptions.tier,
+    })
     .from(subscriptions)
     .where(eq(subscriptions.stripeSubscriptionId, sub.id))
     .limit(1);
@@ -248,6 +255,20 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
       { subId: sub.id, priceId: item?.price.id },
     );
   }
+
+  // The tier follows the price, so a plan switch in the Customer Portal (same
+  // subscription, new price) updates the row in place. A recognised price
+  // that says nothing about its tier keeps the row's stored one (an unknown
+  // price does too — the guard above); only a NEW row with no tier
+  // information at all lands on the lowest tier, never the highest — what the
+  // tier unlocks must never be guessed upward. Ids only in the warn.
+  if (priced && priced.tier === null) {
+    console.warn("subscription mirror: membership price carries no tier", {
+      subId: sub.id,
+      priceId: item?.price.id,
+    });
+  }
+  const tier: SubscriptionTier = priced?.tier ?? priorRow?.tier ?? "standard";
 
   // Guest checkouts bypass the signed-in flow's two duplicate-purchase
   // guards (there was no user to check), so the guard moves here: if this
@@ -334,6 +355,7 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
       stripeSubscriptionId: sub.id,
       status: mappedStatus,
       plan,
+      tier,
       currentPeriodEnd: periodEnd,
       cancelAtPeriodEnd: cancelScheduled,
       ...toFirstColumns(attribution.first),
@@ -344,6 +366,7 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
       set: {
         status: mappedStatus,
         plan,
+        tier,
         currentPeriodEnd: periodEnd,
         cancelAtPeriodEnd: cancelScheduled,
         updatedAt: new Date(),
@@ -400,9 +423,10 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
   if (becameAccessGranting) {
     // The conversion is reported at what the subscription actually charges:
     // since #207 there is no intro fee and no trial, so the first invoice IS
-    // the membership price and the item's unit_amount is the honest number.
-    // `becameAccessGranting` fires once per subscription, so a renewal never
-    // reports a second Purchase.
+    // the chosen tier's real charge and the item's unit_amount is the honest
+    // number. `becameAccessGranting` fires once per subscription, so neither
+    // a renewal nor a tier switch in the portal (the row is already
+    // access-granting) reports a second Purchase.
     const amount =
       typeof item?.price.unit_amount === "number"
         ? item.price.unit_amount / 100
@@ -471,6 +495,7 @@ export async function mirrorSubscription(sub: Stripe.Subscription) {
             ...(amount !== undefined ? { value: amount } : {}),
             ...(currency ? { currency } : {}),
             plan,
+            subscription_tier: tier,
             // First-touch UTM (mirrored from Stripe metadata) so bottom-of-funnel
             // conversion is sliceable by campaign without person props.
             ...(attribution.first.source
@@ -546,7 +571,9 @@ async function otherSubscriptionStillLive(
   }
   if (stripeSub && liveAtStripe(stripeSub.status)) return true;
 
-  const periodEnd = stripeSub ? membershipItem(stripeSub)?.current_period_end : undefined;
+  const periodEnd = stripeSub
+    ? membershipItem(stripeSub, tierPriceIds(process.env))?.current_period_end
+    : undefined;
   await db
     .update(subscriptions)
     .set({

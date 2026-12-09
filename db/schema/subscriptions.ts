@@ -9,6 +9,8 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+// Relative, not `@/`: drizzle-kit loads this file outside the app's path aliases.
+import { SUBSCRIPTION_TIERS } from "../../lib/subscription-tiers";
 import { users } from "./users";
 
 export const subscriptionStatus = pgEnum("subscription_status", [
@@ -23,6 +25,10 @@ export const subscriptionPlan = pgEnum("subscription_plan", [
   "annual",
 ]);
 
+// What the subscription's Stripe price sells (#537). A separate enum from
+// subscription_plan on purpose: `plan` stays the billing interval.
+export const subscriptionTier = pgEnum("subscription_tier", SUBSCRIPTION_TIERS);
+
 export const subscriptions = pgTable(
   "subscriptions",
   {
@@ -33,6 +39,11 @@ export const subscriptions = pgTable(
     stripeSubscriptionId: text("stripe_subscription_id").notNull().unique(),
     status: subscriptionStatus("status").notNull(),
     plan: subscriptionPlan("plan").notNull(),
+    // Written only by mirrorSubscription, from the subscription's Stripe
+    // price (lib/subscription-tiers.ts:classifyPrice) — never from a client.
+    // Independent of `plan`. The default names every row that predates the
+    // tiers: they all hold today's $25 plan, which IS premium.
+    tier: subscriptionTier("tier").notNull().default("premium"),
     currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }).notNull(),
     cancelAtPeriodEnd: boolean("cancel_at_period_end").notNull().default(false),
     // Separate from updated_at: the latter resets on every status change

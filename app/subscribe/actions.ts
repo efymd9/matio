@@ -18,6 +18,8 @@ import {
   type WalletCheckoutResult,
   embeddedCheckoutEnabled,
   expireIfOpen,
+  resolveCheckoutPrice,
+  warnOnTierAmountDrift,
 } from "@/lib/checkout-session";
 import { hashClientIp } from "@/lib/trial";
 import {
@@ -49,15 +51,18 @@ import { getDict } from "@/lib/i18n/server";
 import { buildCheckoutSessionParams } from "@/lib/checkout-session-params";
 import { sendCapiEvents } from "@/lib/meta-capi";
 import {
-  MEMBERSHIP_CURRENCY,
-  MEMBERSHIP_VALUE,
-} from "@/lib/meta-pixel-events";
-import {
   captureServerEvent,
   toPosthogConsentMetadata,
 } from "@/lib/posthog-server";
 import { getStripe } from "@/lib/stripe";
 import { liveAccessCondition } from "@/lib/subscription-access";
+import {
+  DEFAULT_TIER,
+  type SubscriptionTier,
+  TIER_CURRENCY,
+  resolveCheckoutTier,
+  tierValue,
+} from "@/lib/subscription-tiers";
 
 // Stripe statuses that mean "this customer still has a subscription": every
 // one the mirror maps to access (`paused` → past_due) plus `unpaid`, which is
@@ -84,6 +89,7 @@ type PreparedAuthCheckout = {
   userId: string;
   email: string;
   customerId: string;
+  tier: SubscriptionTier;
   priceId: string;
   stripe: ReturnType<typeof getStripe>;
   origin: string;
@@ -147,12 +153,20 @@ async function prepareAuthCheckout(
     .from(subscriptions)
     .where(and(eq(subscriptions.userId, userId), liveAccessCondition()))
     .limit(1);
-  if (existing) return { kind: "redirect", to: "/" };
+  // A subscriber who asked for ANOTHER tier (#537) wants to change plans, not
+  // to be sent home: /subscribe shows them their membership with the way into
+  // the Customer Portal. Not the portal route itself — the client follows a
+  // redirect with router.replace, which cannot be relied on to follow a route
+  // handler's 302 out to Stripe. Without a tier the bounce is today's "/".
+  // The pure resolver here: the price is read only after this guard.
+  const alreadySubscribedTo =
+    resolveCheckoutTier(input.tier, process.env) === DEFAULT_TIER
+      ? "/"
+      : "/subscribe";
+  if (existing) return { kind: "redirect", to: alreadySubscribedTo };
 
-  const priceId = process.env.STRIPE_PRICE_MONTHLY;
-  if (!priceId) {
-    throw new Error("Stripe price for monthly not configured");
-  }
+  // The tier's price (#537): an unoffered or garbled tier buys today's plan.
+  const { tier, priceId } = resolveCheckoutPrice(input.tier);
 
   const stripe = getStripe();
 
@@ -190,7 +204,7 @@ async function prepareAuthCheckout(
     limit: 5,
   });
   if (stripeSubs.data.some((s) => STRIPE_HAS_SUBSCRIPTION_STATUSES.has(s.status))) {
-    return { kind: "redirect", to: "/" };
+    return { kind: "redirect", to: alreadySubscribedTo };
   }
 
   // Refuses on a deployment with no usable origin instead of charging the
@@ -261,6 +275,7 @@ async function prepareAuthCheckout(
     userId,
     email: user.email,
     customerId,
+    tier,
     priceId,
     stripe,
     origin,
@@ -279,6 +294,10 @@ async function prepareAuthCheckout(
 // what they report or when. Both clients are 3s-bounded and no-op when
 // unconfigured; failures are logged, never thrown — an analytics outage must
 // not block a payment. Meta dedups on event_id = session.id.
+//
+// The value is the chosen tier's list price (#537); Meta's content_ids stays
+// the one membership id for every tier, so an Ads Manager conversion filtered
+// on it keeps counting all of them — only the value differs.
 async function fireCheckoutIntent({
   sessionId,
   origin,
@@ -286,6 +305,7 @@ async function fireCheckoutIntent({
   email,
   capiIdentity,
   attribution,
+  tier,
 }: {
   sessionId: string;
   origin: string;
@@ -293,6 +313,7 @@ async function fireCheckoutIntent({
   email: string;
   capiIdentity: CapiIdentity | null;
   attribution: Awaited<ReturnType<typeof readAttributionCookies>>;
+  tier: SubscriptionTier;
 }): Promise<void> {
   await Promise.all([
     sendCapiEvents([
@@ -310,8 +331,8 @@ async function fireCheckoutIntent({
           clientUserAgent: capiIdentity?.ua,
         },
         customData: {
-          value: MEMBERSHIP_VALUE,
-          currency: MEMBERSHIP_CURRENCY,
+          value: tierValue(tier),
+          currency: TIER_CURRENCY,
           content_type: "product",
           content_ids: ["matio-membership"],
         },
@@ -323,8 +344,9 @@ async function fireCheckoutIntent({
       distinctId: userId,
       event: "checkout_started",
       properties: {
-        value: MEMBERSHIP_VALUE,
-        currency: MEMBERSHIP_CURRENCY,
+        value: tierValue(tier),
+        currency: TIER_CURRENCY,
+        subscription_tier: tier,
         // First-touch UTM so the conversion funnel can break down by campaign
         // (already normalized + source-aliased by attribution.ts).
         ...(attribution.first.source
@@ -461,6 +483,7 @@ export async function createAuthCheckoutSession(
     userId,
     email,
     customerId,
+    tier,
     priceId,
     stripe,
     origin,
@@ -490,6 +513,9 @@ export async function createAuthCheckoutSession(
   if (target.showSlug) cancelParams.set("show", target.showSlug);
   if (target.episodeId) cancelParams.set("ep", target.episodeId);
   if (target.resume) cancelParams.set("resume", target.resume);
+  // "Try again" keeps the tier the buyer chose (#537); the default stays off
+  // the URL, so today's link is unchanged. Never on the success URL.
+  if (tier !== DEFAULT_TIER) cancelParams.set("tier", tier);
   const cancelQs = cancelParams.toString();
   const cancelUrl = `${origin}/subscribe${cancelQs ? `?${cancelQs}` : ""}`;
 
@@ -523,6 +549,7 @@ export async function createAuthCheckoutSession(
       customerId,
     }),
   );
+  warnOnTierAmountDrift(session, tier, priceId);
 
   // Fire the checkout-intent signals SERVER-SIDE, before the redirect to
   // Stripe. The browser previously fired these in the submit button's onClick,
@@ -541,6 +568,7 @@ export async function createAuthCheckoutSession(
       email,
       capiIdentity,
       attribution,
+      tier,
     });
   }
 
@@ -568,7 +596,7 @@ export async function createAuthCheckoutSession(
 // Checkout Session object as /checkout, built by the SAME
 // buildCheckoutSessionParams: price, automatic_tax, billing_address_collection,
 // customer_update, locale and the whole subscription_data.metadata channel are
-// identical, so planFromPrice still resolves, Stripe Tax still persists on the
+// identical, so the mirror still classifies the price, Stripe Tax persists on the
 // subscription, and the webhook mirror / attribution / CAPI / PostHog machinery
 // downstream is untouched. Only the consent pair moves into our own UI, because
 // Stripe will not render it here (see lib/checkout-session-params.ts).
@@ -607,6 +635,7 @@ export async function createAuthWalletCheckoutSession(
   const {
     email,
     customerId,
+    tier,
     priceId,
     stripe,
     origin,
@@ -654,6 +683,7 @@ export async function createAuthWalletCheckoutSession(
       surface: "elements",
     }),
   );
+  warnOnTierAmountDrift(session, tier, priceId);
 
   if (!session.client_secret) {
     throw new Error("Stripe did not return an elements client secret");
@@ -676,6 +706,7 @@ export async function createAuthWalletCheckoutSession(
     clientSecret: session.client_secret,
     sessionId: session.id,
     returnUrl: withCheckoutSessionId(successUrl, session.id),
+    tier,
   };
 }
 
@@ -684,8 +715,13 @@ export async function createAuthWalletCheckoutSession(
 // sheet, so `checkout_started` keeps meaning "a buyer intended to pay" rather
 // than "a wall was shown". Best-effort by construction: it returns void, never
 // throws, and nothing about the payment depends on it.
+//
+// `tier` is the one the wallet session was created for (#537) — the client
+// echoes the result's `tier`. Re-resolved here like any input: an unoffered
+// or garbled value reports today's plan.
 export async function reportWalletCheckoutStarted(
   sessionId: string,
+  tier?: unknown,
 ): Promise<void> {
   if (!paymentsEnabled() || !walletCheckoutEnabled()) return;
   // Shape-check the caller-supplied id before it becomes a Meta event id.
@@ -719,6 +755,7 @@ export async function reportWalletCheckoutStarted(
       email: user.email,
       capiIdentity,
       attribution: await readAttributionCookies(),
+      tier: resolveCheckoutTier(tier, process.env),
     });
   } catch (err) {
     console.warn("walletCheckout: checkout-intent reporting threw", { error: describeError(err) });

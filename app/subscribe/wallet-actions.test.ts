@@ -988,3 +988,337 @@ describe("prepareAuthCheckout — a stale access-granting row (#515 №108)", ()
     expect(st.sessions).toHaveLength(0);
   });
 });
+
+// #537 — the tier a signed-in checkout sells. The tier arrives RAW from the
+// /checkout URL and only ever picks among the OFFERED tiers (those with a
+// price var); anything else is today's plan. "Ships dark": with only
+// STRIPE_PRICE_MONTHLY set — production until the tiers launch — every Stripe
+// request, URL and Meta payload is byte-identical to a tier-less checkout,
+// whatever the URL says; PostHog's checkout_started only gains
+// `subscription_tier: "premium"`.
+describe("the membership tier (#537)", () => {
+  type TierInput = Parameters<typeof createAuthCheckoutSession>[0]["tier"];
+  const withTier = (tier: unknown) => ({ ...INPUT, tier: tier as TierInput });
+
+  const offerAllThree = () => {
+    vi.stubEnv("STRIPE_PRICE_STANDARD", "price_dummy_standard");
+    vi.stubEnv("STRIPE_PRICE_SUPERFAN", "price_dummy_superfan");
+  };
+
+  // Hands every created session an `amount_subtotal`, as Stripe does — the
+  // shared fake leaves it out.
+  const withSubtotal = (amount: number | null) => {
+    const create = fake.stripe.checkout.sessions.create;
+    vi.spyOn(fake.stripe.checkout.sessions, "create").mockImplementation(
+      async (...args: Parameters<typeof create>) => ({
+        ...(await create(...args)),
+        amount_subtotal: amount,
+      }),
+    );
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe("ships dark — only the Premium price configured", () => {
+    it.each([
+      ["absent", undefined],
+      ["premium", "premium"],
+      ["standard", "standard"],
+      ["superfan", "superfan"],
+      ["gold", "gold"],
+      ["an array", ["superfan"]],
+      ["null", null],
+    ])("tier %s: the same session, the same Meta event, today's value", async (_, tier) => {
+      await createAuthCheckoutSession(INPUT);
+      await createAuthCheckoutSession(tier === undefined ? INPUT : withTier(tier));
+
+      expect(st.sessions).toHaveLength(2);
+      expect(st.sessions[1].params).toEqual(st.sessions[0].params);
+      expect(st.sessions[1].params.line_items).toEqual([
+        { price: "price_monthly", quantity: 1 },
+      ]);
+      const [first, second] = h.capiEvents as Array<{ customData: unknown }>;
+      expect(second.customData).toEqual({
+        value: 25,
+        currency: "USD",
+        content_type: "product",
+        content_ids: ["matio-membership"],
+      });
+      expect(second.customData).toEqual(first.customData);
+      expect(
+        (h.posthogEvents as Array<{ properties: unknown }>).map((e) => e.properties),
+      ).toEqual([
+        { value: 25, currency: "USD", subscription_tier: "premium" },
+        { value: 25, currency: "USD", subscription_tier: "premium" },
+      ]);
+    });
+
+    it.each([["superfan"], ["gold"]])(
+      "an existing subscriber asking for %s is still sent home",
+      async (tier) => {
+        h.selects = [[{ id: "sub_existing" }]];
+
+        expect(await createAuthCheckoutSession(withTier(tier))).toEqual({
+          kind: "redirect",
+          to: "/",
+        });
+        expect(st.sessions).toHaveLength(0);
+      },
+    );
+
+    it("the hosted fallback's cancel URL carries no tier", async () => {
+      h.userAgent = "Mozilla/5.0 (iPhone) FBAN/FBIOS";
+
+      await createAuthCheckoutSession(withTier("superfan"));
+
+      expect(st.sessions[0].params.cancel_url).toBe(
+        "https://matio.tv/subscribe?show=the-scarlet-oath&ep=ep-3&resume=128",
+      );
+    });
+
+    it("the wallet session sells — and reports — the default tier", async () => {
+      const res = await createAuthWalletCheckoutSession(withTier("superfan"), true);
+
+      expect(res).toMatchObject({ kind: "wallet", tier: "premium" });
+      expect(st.sessions[0].params.line_items).toEqual([
+        { price: "price_monthly", quantity: 1 },
+      ]);
+    });
+
+    it("the rate-limit brake answers the same with a tier", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      for (let i = 0; i < AUTH_CHECKOUT_RATELIMIT_PER_HOUR; i++) {
+        await createAuthCheckoutSession(withTier("superfan"));
+      }
+      await expect(
+        createAuthCheckoutSession(withTier("superfan")),
+      ).rejects.toBeInstanceOf(CheckoutRateLimitedError);
+    });
+
+    it("still refuses to sell without the Premium price — the message unchanged", async () => {
+      vi.stubEnv("STRIPE_PRICE_MONTHLY", "");
+
+      await expect(createAuthCheckoutSession(withTier("superfan"))).rejects.toThrow(
+        "Stripe price for monthly not configured",
+      );
+      expect(st.sessions).toHaveLength(0);
+    });
+  });
+
+  describe("all three tiers offered", () => {
+    beforeEach(offerAllThree);
+
+    it.each([
+      ["standard", "price_dummy_standard", 14.99],
+      ["premium", "price_monthly", 25],
+      ["superfan", "price_dummy_superfan", 49],
+    ] as const)("%s: its own price, its own value", async (tier, price, value) => {
+      await createAuthCheckoutSession(withTier(tier));
+
+      const { params } = st.sessions[0];
+      expect(params.line_items).toEqual([{ price, quantity: 1 }]);
+      // The price is the truth: no tier key rides the metadata, where a later
+      // plan switch would leave it stale.
+      expect(Object.keys(metadataOf(0))).not.toContain("tier");
+      expect(JSON.stringify(params)).not.toContain(`"${tier}"`);
+      expect(h.capiEvents).toEqual([
+        expect.objectContaining({
+          customData: {
+            value,
+            currency: "USD",
+            content_type: "product",
+            content_ids: ["matio-membership"],
+          },
+        }),
+      ]);
+      expect(h.posthogEvents).toEqual([
+        expect.objectContaining({
+          event: "checkout_started",
+          properties: { value, currency: "USD", subscription_tier: tier },
+        }),
+      ]);
+    });
+
+    it("a superfan checkout still names no show or episode to Meta (#466)", async () => {
+      await createAuthCheckoutSession(withTier("superfan"));
+
+      const wire = JSON.stringify(h.capiEvents);
+      for (const id of ["the-scarlet-oath", "ep-3", "/watch"]) {
+        expect(wire, id).not.toContain(id);
+      }
+    });
+
+    it("a case variant or an unknown tier buys Premium", async () => {
+      await createAuthCheckoutSession(withTier("Superfan"));
+      await createAuthCheckoutSession(withTier("gold"));
+
+      expect(st.sessions.map((s) => s.params.line_items)).toEqual([
+        [{ price: "price_monthly", quantity: 1 }],
+        [{ price: "price_monthly", quantity: 1 }],
+      ]);
+    });
+
+    it("the hosted fallback's cancel URL keeps a chosen tier; the success URL never does", async () => {
+      h.userAgent = "Mozilla/5.0 (iPhone) FBAN/FBIOS";
+
+      await createAuthCheckoutSession(withTier("superfan"));
+      await createAuthCheckoutSession(withTier("premium"));
+
+      const [superfan, premium] = st.sessions.map((s) => s.params);
+      expect(superfan.cancel_url).toBe(
+        "https://matio.tv/subscribe?show=the-scarlet-oath&ep=ep-3&resume=128&tier=superfan",
+      );
+      expect(superfan.success_url).not.toContain("tier");
+      // The default stays off the URL, as today.
+      expect(premium.cancel_url).toBe(
+        "https://matio.tv/subscribe?show=the-scarlet-oath&ep=ep-3&resume=128",
+      );
+    });
+
+    it("an existing subscriber asking for another tier goes to /subscribe, where the portal is", async () => {
+      h.selects = [[{ id: "sub_existing" }]];
+      expect(await createAuthCheckoutSession(withTier("superfan"))).toEqual({
+        kind: "redirect",
+        to: "/subscribe",
+      });
+
+      h.selects = [[{ id: "sub_existing" }]];
+      expect(await createAuthCheckoutSession(INPUT)).toEqual({
+        kind: "redirect",
+        to: "/",
+      });
+      h.selects = [[{ id: "sub_existing" }]];
+      expect(await createAuthCheckoutSession(withTier("premium"))).toEqual({
+        kind: "redirect",
+        to: "/",
+      });
+      expect(st.sessions).toHaveLength(0);
+    });
+
+    it("Layer 2 (a live subscription only Stripe knows of) sends the same way", async () => {
+      st.stripeSubs = [{ status: "active" }];
+
+      expect(await createAuthWalletCheckoutSession(withTier("standard"), true)).toEqual({
+        kind: "redirect",
+        to: "/subscribe",
+      });
+      expect(await createAuthWalletCheckoutSession(INPUT, true)).toEqual({
+        kind: "redirect",
+        to: "/",
+      });
+      expect(st.sessions).toHaveLength(0);
+    });
+
+    it("the wallet session uses the tier's price and returns the tier the server resolved", async () => {
+      await createAuthCheckoutSession(withTier("superfan"));
+      const res = await createAuthWalletCheckoutSession(withTier("superfan"), true);
+
+      expect(res).toMatchObject({ kind: "wallet", tier: "superfan" });
+      const [embedded, wallet] = st.sessions.map((s) => s.params);
+      expect(wallet.line_items).toEqual([{ price: "price_dummy_superfan", quantity: 1 }]);
+      // Still the same session as /checkout but for the consent pair (and the
+      // surface's own ui_mode / return leg).
+      const SURFACE_KEYS = [
+        "consent_collection",
+        "custom_text",
+        "ui_mode",
+        "return_url",
+        "subscription_data",
+      ];
+      const strip = (p: Record<string, unknown>) =>
+        Object.fromEntries(
+          Object.entries(p).filter(([key]) => !SURFACE_KEYS.includes(key)),
+        );
+      expect(strip(wallet)).toEqual(strip(embedded));
+    });
+  });
+
+  describe("reportWalletCheckoutStarted — the echoed tier", () => {
+    beforeEach(() => {
+      offerAllThree();
+      h.selects = [[{ email: "buyer@example.test" }]];
+    });
+
+    it.each([
+      ["superfan", 49, "superfan"],
+      ["standard", 14.99, "standard"],
+      ["gold", 25, "premium"],
+      [undefined, 25, "premium"],
+    ])("tier %s reports %s", async (tier, value, reported) => {
+      await reportWalletCheckoutStarted("cs_test_1", tier);
+
+      expect(h.capiEvents).toEqual([
+        expect.objectContaining({ customData: expect.objectContaining({ value }) }),
+      ]);
+      expect(h.posthogEvents).toEqual([
+        expect.objectContaining({
+          properties: { value, currency: "USD", subscription_tier: reported },
+        }),
+      ]);
+    });
+
+    it("an unoffered tier reports Premium", async () => {
+      vi.stubEnv("STRIPE_PRICE_SUPERFAN", "");
+
+      await reportWalletCheckoutStarted("cs_test_1", "superfan");
+
+      expect(h.posthogEvents).toEqual([
+        expect.objectContaining({
+          properties: { value: 25, currency: "USD", subscription_tier: "premium" },
+        }),
+      ]);
+    });
+  });
+
+  describe("the drift check — the tier table against what Stripe charges", () => {
+    beforeEach(() => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+    });
+
+    it("logs, by ids and the tier key, a premium session whose subtotal is not $25", async () => {
+      withSubtotal(2600);
+
+      const res = await createAuthCheckoutSession(INPUT);
+
+      // Logged, never blocking: the buyer sees Stripe's real amount.
+      expect(res.kind).toBe("embedded");
+      expect(console.error).toHaveBeenCalledWith(
+        "checkout: tier price amount differs from the tier table",
+        { tier: "premium", priceId: "price_monthly", sessionId: "cs_test_1" },
+      );
+    });
+
+    it("says nothing when the amounts agree", async () => {
+      offerAllThree();
+      withSubtotal(4900);
+
+      const res = await createAuthCheckoutSession(withTier("superfan"));
+
+      expect(res.kind).toBe("embedded");
+      expect(console.error).not.toHaveBeenCalled();
+    });
+
+    it("says nothing when Stripe sent no amount", async () => {
+      withSubtotal(null);
+
+      const res = await createAuthCheckoutSession(INPUT);
+
+      expect(res.kind).toBe("embedded");
+      expect(console.error).not.toHaveBeenCalled();
+    });
+
+    it("checks the wallet session too", async () => {
+      offerAllThree();
+      withSubtotal(1499);
+
+      await createAuthWalletCheckoutSession(withTier("superfan"), true);
+
+      expect(console.error).toHaveBeenCalledWith(
+        "checkout: tier price amount differs from the tier table",
+        { tier: "superfan", priceId: "price_dummy_superfan", sessionId: "cs_test_1" },
+      );
+    });
+  });
+});

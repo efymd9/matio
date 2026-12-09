@@ -588,3 +588,171 @@ describe("createGuestCheckoutSession — refusals reach Stripe as silence", () =
     expect(st.sessions).toHaveLength(0);
   });
 });
+
+// #537 — the tier a guest checkout sells, and the "try again" link that keeps
+// it. With only STRIPE_PRICE_MONTHLY set (production until the tiers launch)
+// every request, URL and Meta payload equals a tier-less checkout; PostHog's
+// checkout_started only gains `subscription_tier: "premium"`.
+describe("createGuestCheckoutSession — the membership tier (#537)", () => {
+  type TierInput = Parameters<typeof createGuestCheckoutSession>[0]["tier"];
+  const withTier = (tier: unknown) => ({ ...INPUT, tier: tier as TierInput });
+  const offerAllThree = () => {
+    vi.stubEnv("STRIPE_PRICE_STANDARD", "price_dummy_standard");
+    vi.stubEnv("STRIPE_PRICE_SUPERFAN", "price_dummy_superfan");
+  };
+
+  beforeEach(() => {
+    h.cookies[`ph_${"phc_test"}_posthog`] = JSON.stringify({ distinct_id: "device-1" });
+    vi.stubEnv("NEXT_PUBLIC_POSTHOG_KEY", "phc_test");
+  });
+
+  it.each([
+    ["absent", undefined],
+    ["premium", "premium"],
+    ["standard", "standard"],
+    ["superfan", "superfan"],
+    ["gold", "gold"],
+    ["an array", ["superfan"]],
+    ["null", null],
+  ])("ships dark — tier %s: the same session, the same Meta event", async (_, tier) => {
+    await createGuestCheckoutSession(INPUT);
+    await createGuestCheckoutSession(tier === undefined ? INPUT : withTier(tier));
+
+    expect(st.sessions).toHaveLength(2);
+    expect(st.sessions[1].params).toEqual(st.sessions[0].params);
+    expect(st.sessions[1].params.line_items).toEqual([
+      { price: "price_monthly", quantity: 1 },
+    ]);
+    const [first, second] = h.capiEvents as Array<{ customData: unknown }>;
+    expect(second.customData).toEqual(first.customData);
+    expect(second.customData).toMatchObject({ value: 25, currency: "USD" });
+    expect(
+      (h.posthogEvents as Array<{ properties: unknown }>).map((e) => e.properties),
+    ).toEqual([
+      { value: 25, currency: "USD", subscription_tier: "premium", flow: "pay_first", utm_source: "tiktok" },
+      { value: 25, currency: "USD", subscription_tier: "premium", flow: "pay_first", utm_source: "tiktok" },
+    ]);
+  });
+
+  it("ships dark — the fallback link drops an unoffered tier", async () => {
+    vi.stubEnv("PAY_FIRST_CHECKOUT", "");
+
+    expect(await createGuestCheckoutSession(withTier("superfan"))).toEqual({
+      kind: "redirect",
+      to: "/subscribe?show=the-scarlet-oath&ep=ep-3&resume=128",
+    });
+  });
+
+  it("an unset Premium price still bounces to /subscribe with pay-first off — not an error", async () => {
+    // The price is read only once the bounces are behind it; reading it first
+    // would turn today's hand-over into the error card.
+    vi.stubEnv("STRIPE_PRICE_MONTHLY", "");
+    vi.stubEnv("PAY_FIRST_CHECKOUT", "");
+    offerAllThree();
+
+    expect(await createGuestCheckoutSession(withTier("superfan"))).toEqual({
+      kind: "redirect",
+      to: "/subscribe?show=the-scarlet-oath&ep=ep-3&resume=128&tier=superfan",
+    });
+    expect(await createGuestCheckoutSession(INPUT)).toEqual({
+      kind: "redirect",
+      to: "/subscribe?show=the-scarlet-oath&ep=ep-3&resume=128",
+    });
+  });
+
+  it("an unset Premium price still refuses a default-tier sale, with today's message", async () => {
+    vi.stubEnv("STRIPE_PRICE_MONTHLY", "");
+
+    await expect(createGuestCheckoutSession(INPUT)).rejects.toThrow(
+      "Stripe price for monthly not configured",
+    );
+    expect(st.sessions).toHaveLength(0);
+  });
+
+  describe("all three tiers offered", () => {
+    beforeEach(offerAllThree);
+
+    it.each([
+      ["standard", "price_dummy_standard", 14.99],
+      ["premium", "price_monthly", 25],
+      ["superfan", "price_dummy_superfan", 49],
+    ] as const)("%s: its own price and value, never in the metadata", async (tier, price, value) => {
+      await createGuestCheckoutSession(withTier(tier));
+
+      const { params } = st.sessions[0];
+      expect(params.line_items).toEqual([{ price, quantity: 1 }]);
+      const meta = (params.subscription_data as { metadata: Record<string, string> }).metadata;
+      expect(Object.keys(meta)).not.toContain("tier");
+      // The return leg never carries it — /welcome has no use for it.
+      expect(params.return_url).toBe(
+        "https://matio.tv/welcome?session_id={CHECKOUT_SESSION_ID}&show=the-scarlet-oath&ep=ep-3&resume=128",
+      );
+      expect(h.capiEvents).toEqual([
+        expect.objectContaining({
+          customData: {
+            value,
+            currency: "USD",
+            content_type: "product",
+            content_ids: ["matio-membership"],
+          },
+        }),
+      ]);
+      expect(h.posthogEvents).toEqual([
+        expect.objectContaining({
+          properties: expect.objectContaining({ value, subscription_tier: tier, flow: "pay_first" }),
+        }),
+      ]);
+    });
+
+    it("the hand-over to the signed-in flow keeps a chosen tier — pay-first off", async () => {
+      vi.stubEnv("PAY_FIRST_CHECKOUT", "");
+
+      expect(await createGuestCheckoutSession(withTier("superfan"))).toEqual({
+        kind: "redirect",
+        to: "/subscribe?show=the-scarlet-oath&ep=ep-3&resume=128&tier=superfan",
+      });
+      expect(await createGuestCheckoutSession(withTier("premium"))).toEqual({
+        kind: "redirect",
+        to: "/subscribe?show=the-scarlet-oath&ep=ep-3&resume=128",
+      });
+      expect(await createGuestCheckoutSession(withTier("Superfan"))).toEqual({
+        kind: "redirect",
+        to: "/subscribe?show=the-scarlet-oath&ep=ep-3&resume=128",
+      });
+    });
+
+    it("…and over the per-IP rate limit", async () => {
+      h.rateLimited = true;
+
+      expect(await createGuestCheckoutSession(withTier("standard"))).toEqual({
+        kind: "redirect",
+        to: "/subscribe?show=the-scarlet-oath&ep=ep-3&resume=128&tier=standard",
+      });
+      expect(st.sessions).toHaveLength(0);
+    });
+
+    it("logs a subtotal that disagrees with the tier table — by ids and the tier key", async () => {
+      const create = fake.stripe.checkout.sessions.create;
+      const spy = vi
+        .spyOn(fake.stripe.checkout.sessions, "create")
+        .mockImplementation(async (...args: Parameters<typeof create>) => ({
+          ...(await create(...args)),
+          amount_subtotal: 2500,
+        }));
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      try {
+        const res = await createGuestCheckoutSession(withTier("superfan"));
+
+        expect(res.kind).toBe("embedded");
+        expect(error).toHaveBeenCalledWith(
+          "checkout: tier price amount differs from the tier table",
+          { tier: "superfan", priceId: "price_dummy_superfan", sessionId: "cs_test_1" },
+        );
+      } finally {
+        spy.mockRestore();
+        error.mockRestore();
+      }
+    });
+  });
+});

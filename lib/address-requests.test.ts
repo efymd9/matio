@@ -695,6 +695,7 @@ describe("the by-address predicates match the account erasure's own (lib/erase-u
       getStripe: () => ({
         subscriptions: { update: vi.fn(), retrieve: vi.fn() },
         customers: { search: vi.fn(async () => ({ data: [], has_more: false })) },
+        subscriptionSchedules: { release: vi.fn() },
       }),
       posthog: null,
     });

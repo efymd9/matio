@@ -18,6 +18,8 @@ import {
   type CheckoutTargetInput,
   embeddedCheckoutEnabled,
   expireIfOpen,
+  resolveCheckoutPrice,
+  warnOnTierAmountDrift,
 } from "@/lib/checkout-session";
 import { buildWatchPath, resolveCheckoutTarget } from "@/lib/checkout-target";
 import { CONSENT_COOKIE, hasMarketingConsent } from "@/lib/cookie-consent";
@@ -36,16 +38,18 @@ import { describeError } from "@/lib/observability";
 import { buildCheckoutSessionParams } from "@/lib/checkout-session-params";
 import { sendCapiEvents } from "@/lib/meta-capi";
 import {
-  MEMBERSHIP_CURRENCY,
-  MEMBERSHIP_VALUE,
-} from "@/lib/meta-pixel-events";
-import {
   captureServerEvent,
   toPosthogConsentMetadata,
 } from "@/lib/posthog-server";
 import { guestCheckoutRateLimited } from "@/lib/checkout-rate-limit";
 import { getStripe } from "@/lib/stripe";
 import { liveAccessCondition } from "@/lib/subscription-access";
+import {
+  DEFAULT_TIER,
+  TIER_CURRENCY,
+  resolveCheckoutTier,
+  tierValue,
+} from "@/lib/subscription-tiers";
 import { getClientIp, hashClientIp, TRIAL_COOKIE } from "@/lib/trial";
 
 // Pay-first ("invisible account") checkout entry point: NO auth — the
@@ -80,7 +84,18 @@ export async function createGuestCheckoutSession(
   if (target.episodeId) fallbackParams.set("ep", target.episodeId);
   if (target.resume) fallbackParams.set("resume", target.resume);
   const fallbackQs = fallbackParams.toString();
-  const subscribeFallback = `/subscribe${fallbackQs ? `?${fallbackQs}` : ""}`;
+  // The signed-in flow the fallback hands over to keeps the tier the buyer
+  // chose (#537) — the default stays off the URL, so today's link is
+  // unchanged. The pure resolver: the price itself is read further down, and
+  // reading it here would turn every bounce below into an error when the
+  // price is unset. The success URL reuses fallbackQs and never carries it.
+  const fallbackTier = resolveCheckoutTier(input.tier, process.env);
+  const subscribeQs = new URLSearchParams(fallbackParams);
+  if (fallbackTier !== DEFAULT_TIER) subscribeQs.set("tier", fallbackTier);
+  const subscribeFallbackQs = subscribeQs.toString();
+  const subscribeFallback = `/subscribe${
+    subscribeFallbackQs ? `?${subscribeFallbackQs}` : ""
+  }`;
 
   // Flag off → the auth flow takes over (proxy routes anonymous visitors
   // to Clerk sign-up). Also catches a stale navigation after a rollback.
@@ -163,10 +178,8 @@ export async function createGuestCheckoutSession(
     maxAge: CLAIM_COOKIE_MAX_AGE,
   });
 
-  const priceId = process.env.STRIPE_PRICE_MONTHLY;
-  if (!priceId) {
-    throw new Error("Stripe price for monthly not configured");
-  }
+  // The tier's price (#537): an unoffered or garbled tier buys today's plan.
+  const { tier, priceId } = resolveCheckoutPrice(input.tier);
   const stripe = getStripe();
   // Refuses on a deployment with no usable origin instead of charging the
   // card and returning the buyer to localhost (#202).
@@ -265,6 +278,7 @@ export async function createGuestCheckoutSession(
   // cannot both believe they were first; fail closed, so a client secret is
   // handed out only once the previous session is provably not payable.
   await expirePreviousGuestSession(stripe, claimToken, session.id);
+  warnOnTierAmountDrift(session, tier, priceId);
 
   // Checkout-intent signals, server-side before the redirect (browser
   // beacons race the cross-origin navigation — see startCheckout). No
@@ -295,9 +309,11 @@ export async function createGuestCheckoutSession(
             clientIpAddress: capiIdentity?.ip,
             clientUserAgent: capiIdentity?.ua,
           },
+          // The chosen tier's list price (#537); content_ids stays the one
+          // membership id for every tier.
           customData: {
-            value: MEMBERSHIP_VALUE,
-            currency: MEMBERSHIP_CURRENCY,
+            value: tierValue(tier),
+            currency: TIER_CURRENCY,
             content_type: "product",
             content_ids: ["matio-membership"],
           },
@@ -312,8 +328,9 @@ export async function createGuestCheckoutSession(
             distinctId: phDistinctId,
             event: "checkout_started",
             properties: {
-              value: MEMBERSHIP_VALUE,
-              currency: MEMBERSHIP_CURRENCY,
+              value: tierValue(tier),
+              currency: TIER_CURRENCY,
+              subscription_tier: tier,
               flow: "pay_first",
               ...(attribution.first.source
                 ? { utm_source: attribution.first.source }

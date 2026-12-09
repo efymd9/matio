@@ -1,3 +1,5 @@
+import { generateKeyPairSync } from "node:crypto";
+import jwt from "jsonwebtoken";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -8,7 +10,14 @@ vi.mock("server-only", () => ({}));
 const h = vi.hoisted(() => ({
   reads: [] as unknown[][],
   sign: vi.fn<
-    (playbackId: string, ttl: number, clip?: { startSeconds: number; endSeconds: number }) => string
+    (
+      playbackId: string,
+      ttl: number,
+      opts?: {
+        clip?: { startSeconds: number; endSeconds: number };
+        quality?: "hd" | "uhd";
+      },
+    ) => string
   >(),
 }));
 
@@ -113,10 +122,39 @@ describe("resolveHeroPreview", () => {
     // Every re-mint by /api/hero-preview-token opens the same window —
     // 0:00 to 1:00 — never the next minute of the (paid) episode.
     expect(HERO_TEASER_CLIP_SECONDS).toBe(60);
-    expect(h.sign).toHaveBeenCalledWith("pb-1", HERO_PREVIEW_TTL_SECONDS, {
-      startSeconds: 0,
-      endSeconds: 60,
-    });
+    // No `quality`: the public teaser takes the signer's HD cap (#537).
+    expect(h.sign.mock.calls).toEqual([
+      ["pb-1", HERO_PREVIEW_TTL_SECONDS, { clip: { startSeconds: 0, endSeconds: 60 } }],
+    ]);
+  });
+
+  it("with the REAL signer, the teaser token is clipped AND capped at 1080p", async () => {
+    const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const pem = pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    vi.stubEnv("MUX_SIGNING_KEY_ID", "dummy-key-id");
+    vi.stubEnv("MUX_SIGNING_KEY_PRIVATE_KEY", Buffer.from(pem).toString("base64"));
+    const real =
+      await vi.importActual<typeof import("@/lib/mux-token")>("@/lib/mux-token");
+    h.sign.mockImplementation(real.signMuxPlaybackToken);
+    h.reads = [SEASON, [{ muxPlaybackId: "pb-1", muxPlaybackPolicy: "signed" }]];
+
+    try {
+      const { previewToken } = await resolveHeroPreview("show-1");
+      const claims = jwt.verify(
+        previewToken!,
+        pair.publicKey.export({ type: "spki", format: "pem" }).toString(),
+        { algorithms: ["RS256"] },
+      ) as jwt.JwtPayload;
+      expect(claims).toMatchObject({
+        sub: "pb-1",
+        aud: "v",
+        asset_start_time: 0,
+        asset_end_time: 60,
+        max_resolution: "1080p",
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("degrades to a token-less preview when signing fails (key unset)", async () => {

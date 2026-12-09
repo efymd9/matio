@@ -18,7 +18,7 @@ const h = vi.hoisted(() => ({
     | { playbackId: string | null; showId: string; access: string }
     | undefined,
   cookie: undefined as string | undefined,
-  hasActiveSubscription: vi.fn(),
+  activeSubscriptionTier: vi.fn(),
   findTrialSession: vi.fn(),
   mintTrialSession: vi.fn(),
   stampSignupWall: vi.fn(),
@@ -63,7 +63,7 @@ vi.mock("@/lib/episode-access", async (importOriginal) => {
   return { resolveRequestTier: actual.resolveRequestTier };
 });
 vi.mock("@/lib/subscription-access", () => ({
-  hasActiveSubscription: h.hasActiveSubscription,
+  activeSubscriptionTier: h.activeSubscriptionTier,
 }));
 vi.mock("@/lib/mux-token", () => ({ signMuxPlaybackToken: h.sign }));
 vi.mock("@/lib/attribution", () => ({
@@ -117,7 +117,7 @@ beforeEach(() => {
   h.realIp = false;
   h.cookie = undefined;
   h.row = { playbackId: "pb-1", showId: SHOW, access: "free" };
-  h.hasActiveSubscription.mockReset().mockResolvedValue(false);
+  h.activeSubscriptionTier.mockReset().mockResolvedValue(null);
   h.findTrialSession.mockReset().mockResolvedValue(null);
   h.mintTrialSession.mockReset().mockResolvedValue({
     expiresAt: new Date(Date.now() + 60_000),
@@ -205,6 +205,8 @@ describe("signup gate (REQUIRE_SIGNUP=1) — the episode's tier decides (#198)",
 
       expect(res.status).toBe(200);
       expect(await res.json()).toMatchObject({ mode: "member" });
+      // Not a subscriber: the signer's default — the HD cap — with no option.
+      expect(h.sign.mock.calls).toEqual([["pb-1", 3600]]);
     },
   );
 });
@@ -247,6 +249,7 @@ describe("open free mode — everything plays", () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ mode: "free" });
+    expect(h.sign.mock.calls).toEqual([["pb-1", 3600]]);
     // The funnel row is a free-tier one — never a 60s preview (#462).
     expect(h.mintTrialSession.mock.calls[0][0]).toMatchObject({
       kind: "episodes",
@@ -267,11 +270,65 @@ describe("open free mode — everything plays", () => {
   );
 });
 
+// #537: the subscriber's tier sets the quality cap. Only this branch passes a
+// quality at all; Premium and Superfan lift the cap, Standard keeps it.
+describe("the subscriber's tier and the quality cap (#537)", () => {
+  it.each([
+    ["standard", "hd"],
+    ["premium", "uhd"],
+    ["superfan", "uhd"],
+  ] as const)("a %s subscriber gets the %s token", async (tier, quality) => {
+    vi.stubEnv("PAYMENTS_ENABLED", "1");
+    h.userId = "user_1";
+    h.activeSubscriptionTier.mockResolvedValue(tier);
+    h.row = { playbackId: "pb-1", showId: SHOW, access: "subscriber" };
+
+    const res = await GET(get());
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ mode: "subscriber" });
+    expect(h.activeSubscriptionTier).toHaveBeenCalledWith("user_1");
+    expect(h.sign.mock.calls).toEqual([["pb-1", 3600, { quality }]]);
+  });
+
+  it("asks nothing about subscriptions for an anonymous request", async () => {
+    vi.stubEnv("PAYMENTS_ENABLED", "1");
+    h.row = { playbackId: "pb-1", showId: SHOW, access: "free" };
+
+    await GET(get());
+
+    expect(h.activeSubscriptionTier).not.toHaveBeenCalled();
+    expect(h.sign.mock.calls).toEqual([["pb-1", 3600]]);
+  });
+
+  it("a Premium row plays uncapped in free mode too — the check is not a payments branch", async () => {
+    h.userId = "user_1";
+    h.activeSubscriptionTier.mockResolvedValue("premium");
+    h.row = { playbackId: "pb-1", showId: SHOW, access: "free" };
+
+    const res = await GET(get());
+
+    expect(await res.json()).toMatchObject({ mode: "subscriber" });
+    expect(h.sign.mock.calls).toEqual([["pb-1", 3600, { quality: "uhd" }]]);
+  });
+
+  it("a signed-in member in paid mode gets the default, capped token", async () => {
+    vi.stubEnv("PAYMENTS_ENABLED", "1");
+    h.userId = "user_1";
+    h.row = { playbackId: "pb-1", showId: SHOW, access: "member" };
+
+    const res = await GET(get());
+
+    expect(await res.json()).toMatchObject({ mode: "member" });
+    expect(h.sign.mock.calls).toEqual([["pb-1", 3600]]);
+  });
+});
+
 describe("paid mode — the tier means money again", () => {
   it("hands a subscriber the long-lived token", async () => {
     vi.stubEnv("PAYMENTS_ENABLED", "1");
     h.userId = "user_1";
-    h.hasActiveSubscription.mockResolvedValue(true);
+    h.activeSubscriptionTier.mockResolvedValue("premium");
     h.row = { playbackId: "pb-1", showId: SHOW, access: "subscriber" };
 
     const res = await GET(get());
@@ -279,9 +336,10 @@ describe("paid mode — the tier means money again", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ mode: "subscriber" });
     // The whole episode: the teaser clip is the home hero's alone
-    // (lib/hero-preview.ts) — a third argument here would cut a subscriber's
-    // episode to its first minute.
-    expect(h.sign).toHaveBeenCalledWith("pb-1", 3600);
+    // (lib/hero-preview.ts) — a clip here would cut a subscriber's episode to
+    // its first minute. A Premium row (every subscriber before #537) plays
+    // uncapped.
+    expect(h.sign.mock.calls).toEqual([["pb-1", 3600, { quality: "uhd" }]]);
   });
 
   it("refuses a signed-in non-subscriber on a subscriber episode with subscribe_required", async () => {
@@ -374,7 +432,7 @@ describe("paid mode — registration first, then the paywall (#462)", () => {
 
   it("plays for a subscriber", async () => {
     h.userId = "user_1";
-    h.hasActiveSubscription.mockResolvedValue(true);
+    h.activeSubscriptionTier.mockResolvedValue("premium");
 
     const res = await GET(get());
 

@@ -93,6 +93,20 @@ describe("MRR price", () => {
     // sorted by MRR, highest first
     expect(rows[0].campaign).toBe("launch");
   });
+
+  it("prices each tier at its own list price, summed in cents (#537)", () => {
+    const rows = mergeCampaignRows(
+      [],
+      [],
+      [
+        { source: "yt", medium: "video", campaign: "mix", n: 2, paying: 2, tier: "standard" },
+        { source: "yt", medium: "video", campaign: "mix", n: 1, paying: 1, tier: "superfan" },
+      ],
+    );
+    // 2 × 14.99 + 49 — exact, no float drift from adding 14.99 twice
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ activeSubs: 3, mrr: 78.98 });
+  });
 });
 
 describe("live subscription snapshot", () => {
@@ -108,19 +122,24 @@ describe("loadDashboard — the subscription snapshots", () => {
   const render = (where: unknown) => new PgDialect().sqlToQuery(where as SQL);
   const isActiveSnapshot = (q: { table: string; fields: string; where: unknown }) =>
     q.table === "subscriptions" &&
-    q.fields === "n" &&
+    q.fields === "n,tier" &&
     q.where !== undefined &&
     /"status" = \$1 and "subscriptions"\."current_period_end" > \$2\)$/.test(render(q.where).sql);
 
   it("count only subscriptions whose period has not ended, and price MRR from that count", async () => {
     h.log = [];
-    h.answer = (q) => (isActiveSnapshot(q) ? [{ n: 4 }] : [{}]);
+    h.answer = (q) => (isActiveSnapshot(q) ? [{ tier: "premium", n: 4 }] : [{}]);
     const before = Date.now();
 
     const d = await loadDashboard(parseFilters({}, NOW), true);
 
     const snapshots = h.log
-      .filter((q) => q.table === "subscriptions" && q.fields === "n" && q.where !== undefined)
+      .filter(
+        (q) =>
+          q.table === "subscriptions" &&
+          (q.fields === "n" || q.fields === "n,tier") &&
+          q.where !== undefined,
+      )
       .map((q) => render(q.where))
       .filter((q) => q.sql.includes('"current_period_end" >'));
     // Exactly the two snapshots — active, and every access-granting status —
@@ -136,6 +155,22 @@ describe("loadDashboard — the subscription snapshots", () => {
     expect(new Date(clocks[0]).getTime()).toBeGreaterThanOrEqual(before);
     expect(d.kpis.activeSubs).toBe(4);
     expect(d.kpis.mrr).toBe(100);
+  });
+
+  it("prices the active snapshot per tier (#537)", async () => {
+    h.log = [];
+    h.answer = (q) =>
+      isActiveSnapshot(q)
+        ? [
+            { tier: "premium", n: 3 },
+            { tier: "superfan", n: 1 },
+          ]
+        : [{}];
+
+    const d = await loadDashboard(parseFilters({}, NOW), true);
+
+    expect(d.kpis.activeSubs).toBe(4);
+    expect(d.kpis.mrr).toBe(124);
   });
 
   it("leaves an ended access-granting row out of the status donut on the snapshots' clock", async () => {

@@ -5,6 +5,7 @@ import { format, inspect } from "node:util";
 import type * as SentrySdk from "@sentry/nextjs";
 import { getTableName } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
+import { NextRequest } from "next/server";
 import Stripe from "stripe";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -52,8 +53,10 @@ const {
   stripeUpdate,
   stripeRetrieve,
   stripeSearch,
+  scheduleRelease,
   stripeSessionList,
   stripeSessionExpire,
+  stripeSessionCreate,
   billingPortalCreate,
   erasedCustomer,
   sentryMessage,
@@ -69,8 +72,10 @@ const {
   stripeUpdate: vi.fn(),
   stripeRetrieve: vi.fn(),
   stripeSearch: vi.fn(),
+  scheduleRelease: vi.fn(),
   stripeSessionList: vi.fn(),
   stripeSessionExpire: vi.fn(),
+  stripeSessionCreate: vi.fn(),
   billingPortalCreate: vi.fn(),
   erasedCustomer: vi.fn(),
   sentryMessage: vi.fn(),
@@ -99,6 +104,9 @@ vi.mock("@/lib/stripe", () => ({
       retrieve: stripeRetrieve,
       list: async () => ({ data: [] }),
     },
+    // The erasure's release of a pending plan change (#537) — a spy, so its
+    // failure text can carry a marker.
+    subscriptionSchedules: { release: scheduleRelease },
     // The checkout session builder's calls (#214): inert, so the audit case
     // reaches the CAPI identity capture it exists to watch. The one-open-
     // session sweep that follows every create (#217) is spied, so its failure
@@ -116,11 +124,9 @@ vi.mock("@/lib/stripe", () => ({
     billingPortal: { sessions: { create: billingPortalCreate } },
     checkout: {
       sessions: {
-        create: async () => ({
-          id: "cs_test_dummy",
-          client_secret: "cs_secret_dummy",
-          url: "https://checkout.stripe.com/dummy",
-        }),
+        // A spy (#537): the tier drift check reads the created session's
+        // subtotal, so a case can hand it one next to a marker.
+        create: stripeSessionCreate,
         list: stripeSessionList,
         expire: stripeSessionExpire,
         retrieve: async (id: string) => ({ id, status: "open" }),
@@ -361,7 +367,7 @@ import { GET as retentionCron } from "@/app/api/cron/retention/route";
 import { GET as readyz } from "@/app/api/readyz/route";
 import { POST as clerkWebhook } from "@/app/api/webhooks/clerk/route";
 import { POST as stripeWebhook } from "@/app/api/webhooks/stripe/route";
-import { GET as billingPortal } from "@/app/api/billing-portal/route";
+import { GET as billingPortalRoute } from "@/app/api/billing-portal/route";
 import { POST as deleteAccount } from "@/app/api/v1/account/delete/route";
 import { POST as saveProgress } from "@/app/api/v1/progress/route";
 import { POST as saveSegments } from "@/app/api/v1/watch-segments/route";
@@ -450,9 +456,15 @@ beforeEach(() => {
   clerkVerify.mockReset();
   stripeUpdate.mockReset().mockResolvedValue({ id: "sub_dummy" });
   stripeRetrieve.mockReset().mockResolvedValue({ status: "canceled" });
+  scheduleRelease.mockReset();
   stripeSearch.mockReset().mockResolvedValue({ data: [], has_more: false });
   stripeSessionList.mockReset().mockResolvedValue({ data: [] });
   stripeSessionExpire.mockReset().mockResolvedValue({ id: "cs_test_dummy" });
+  stripeSessionCreate.mockReset().mockResolvedValue({
+    id: "cs_test_dummy",
+    client_secret: "cs_secret_dummy",
+    url: "https://checkout.stripe.com/dummy",
+  });
   billingPortalCreate.mockReset();
   erasedCustomer.mockReset().mockResolvedValue(false);
   // mockReset puts back the refusing implementation the claim spy was built with.
@@ -974,6 +986,89 @@ describe("log audit · Clerk user.deleted (account erasure)", () => {
     expect(logged()).not.toContain(MARKER_EMAIL);
     expect(logged()).toContain("sub_dummy");
     expect(logged()).toContain("resource_missing");
+  });
+
+  // A pending plan change (#537): the refused cancellation's retry path —
+  // the schedule's release failing — logs ids, the schedule id included, and
+  // the error's class and code; never what the refusal or the failure quote.
+  it("does not echo Stripe's text when a pending plan change's schedule cannot be released", async () => {
+    stripeUpdate.mockRejectedValue(
+      Stripe.errors.StripeError.generate({
+        statusCode: 400,
+        type: "invalid_request_error",
+        code: "resource_exception",
+        message: `Subscription of ${MARKER_EMAIL} is managed by a schedule`,
+      } as never),
+    );
+    stripeRetrieve.mockResolvedValue({
+      status: "active",
+      schedule: "sub_sched_dummy",
+      customer_email: MARKER_EMAIL,
+    });
+    scheduleRelease.mockRejectedValue(
+      Stripe.errors.StripeError.generate({
+        statusCode: 500,
+        type: "api_error",
+        message: `Could not release the schedule of ${MARKER_EMAIL} (${MARKER_NAME})`,
+      } as never),
+    );
+    const req = deletedWithLiveSubscription();
+    const logged = captureConsole();
+
+    const res = await clerkWebhook(req);
+
+    expect(res.status).toBe(200);
+    expect(scheduleRelease).toHaveBeenCalledTimes(1);
+    expect(logged()).not.toContain(MARKER_EMAIL);
+    expect(logged()).not.toContain(MARKER_NAME);
+    expect(logged()).toContain("could not release the subscription schedule");
+    expect(logged()).toContain("sub_sched_dummy");
+    expect(logged()).toContain("sub_dummy");
+    const sentry = sentryMessage.mock.calls.map(render).join("\n");
+    expect(sentry).not.toContain(MARKER_EMAIL);
+    expect(sentry).not.toContain(MARKER_NAME);
+  });
+
+  // The other half of that path: the schedule released, the retried
+  // cancellation failing — its own line, the same ids, still no quoted text.
+  it("does not echo Stripe's text when the cancellation fails after the schedule was released", async () => {
+    stripeUpdate
+      .mockRejectedValueOnce(
+        Stripe.errors.StripeError.generate({
+          statusCode: 400,
+          type: "invalid_request_error",
+          code: "resource_exception",
+          message: `Subscription of ${MARKER_EMAIL} is managed by a schedule`,
+        } as never),
+      )
+      .mockRejectedValue(
+        Stripe.errors.StripeError.generate({
+          statusCode: 500,
+          type: "api_error",
+          message: `Could not cancel the subscription of ${MARKER_EMAIL} (${MARKER_NAME})`,
+        } as never),
+      );
+    stripeRetrieve.mockResolvedValue({
+      status: "active",
+      schedule: "sub_sched_dummy",
+      customer_email: MARKER_EMAIL,
+    });
+    scheduleRelease.mockResolvedValue({ id: "sub_sched_dummy" });
+    const req = deletedWithLiveSubscription();
+    const logged = captureConsole();
+
+    const res = await clerkWebhook(req);
+
+    expect(res.status).toBe(200);
+    expect(scheduleRelease).toHaveBeenCalledTimes(1);
+    expect(logged()).not.toContain(MARKER_EMAIL);
+    expect(logged()).not.toContain(MARKER_NAME);
+    expect(logged()).toContain("subscription schedule released, cancellation still failed");
+    expect(logged()).toContain("sub_sched_dummy");
+    expect(logged()).toContain("sub_dummy");
+    const sentry = sentryMessage.mock.calls.map(render).join("\n");
+    expect(sentry).not.toContain(MARKER_EMAIL);
+    expect(sentry).not.toContain(MARKER_NAME);
   });
 
   // A row stored as canceled whose period has not ended is checked at Stripe
@@ -2606,7 +2701,9 @@ describe("log audit · Stripe mirror — unrecognised price and the duplicate gu
   it("an EXISTING row on an unknown price: the degraded-mirror warning carries ids only", async () => {
     select
       .mockImplementationOnce(() => selectChain([{ id: "user_1", email: MARKER_EMAIL }]))
-      .mockImplementationOnce(() => selectChain([{ status: "active", plan: "monthly" }]));
+      .mockImplementationOnce(() =>
+        selectChain([{ status: "active", plan: "monthly", tier: "standard" }]),
+      );
     const logged = captureConsole();
 
     await mirrorSubscription(dirtySub());
@@ -2614,6 +2711,41 @@ describe("log audit · Stripe mirror — unrecognised price and the duplicate gu
     expect(logged()).toContain("unrecognised price");
     expect(logged()).toContain("sub_marker");
     expect(logged()).toContain("price_marker_retired");
+    expectIdsOnly(logged());
+    expect(sentryMessage).not.toHaveBeenCalled();
+  });
+
+  it("a membership price that names no tier (#537): the warning carries ids only", async () => {
+    select
+      .mockImplementationOnce(() => selectChain([{ id: "user_1", email: MARKER_EMAIL }]))
+      .mockImplementationOnce(() =>
+        selectChain([{ status: "active", plan: "monthly", tier: "premium" }]),
+      );
+    const logged = captureConsole();
+
+    await mirrorSubscription(
+      dirtySub({
+        // The subscription's own metadata is data too; it must not be echoed.
+        metadata: { attr_first_campaign: MARKER_NAME },
+        items: {
+          data: [
+            {
+              price: {
+                id: "price_marker_untiered",
+                unit_amount: 1499,
+                currency: "usd",
+                metadata: { plan: "monthly", nickname: MARKER_EMAIL },
+              },
+              current_period_end: 1_900_000_000,
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(logged()).toContain("membership price carries no tier");
+    expect(logged()).toContain("sub_marker");
+    expect(logged()).toContain("price_marker_untiered");
     expectIdsOnly(logged());
     expect(sentryMessage).not.toHaveBeenCalled();
   });
@@ -3019,6 +3151,52 @@ describe("log audit · checkout session builder (prepareAuthCheckout, #214)", ()
   });
 });
 
+describe("log audit · checkout tier price drift (#537)", () => {
+  // After every create the builders compare the session's subtotal with the
+  // tier table and log a disagreement. The session Stripe hands back carries
+  // the buyer's details next to the amount, and the signed-in user carries
+  // the address; only the tier key and ids may come out.
+  beforeEach(() => {
+    vi.stubEnv("PAYMENTS_ENABLED", "1");
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://matio.tv");
+    vi.stubEnv("NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY", "pk_test_dummy");
+    vi.stubEnv("STRIPE_PRICE_MONTHLY", "price_dummy");
+    vi.stubEnv("STRIPE_PRICE_SUPERFAN", "price_dummy_superfan");
+    walletAudit.consent = "";
+    const chain = { from: () => chain, where: () => chain, limit: async () => [] };
+    select.mockImplementation(() => chain);
+    stripeSessionCreate.mockResolvedValue({
+      id: "cs_test_dummy",
+      client_secret: "cs_secret_dummy",
+      url: "https://checkout.stripe.com/dummy",
+      amount_subtotal: 2600,
+      customer_email: MARKER_EMAIL,
+      customer_details: { email: MARKER_EMAIL, name: MARKER_NAME },
+      metadata: { note: MARKER_SECRET },
+    });
+  });
+
+  it("names the tier, the price and the session — never the buyer", async () => {
+    const logged = captureConsole();
+
+    const res = await createAuthCheckoutSession({
+      show: null,
+      ep: null,
+      resume: null,
+      tier: "superfan",
+    });
+
+    expect(res.kind).toBe("embedded");
+    for (const marker of [MARKER_EMAIL, MARKER_NAME, MARKER_SECRET]) {
+      expect(logged()).not.toContain(marker);
+    }
+    expect(logged()).toContain("checkout: tier price amount differs from the tier table");
+    expect(logged()).toContain("superfan");
+    expect(logged()).toContain("price_dummy_superfan");
+    expect(logged()).toContain("cs_test_dummy");
+  });
+});
+
 describe("log audit · one-open-session sweep after a checkout create (#217)", () => {
   // Every create is followed by list + expire of the buyer's other open
   // sessions; when that cannot be completed the new session is closed and the
@@ -3357,6 +3535,10 @@ describe("log audit · Stripe webhook signature failure", () => {
 });
 
 describe("log audit · /api/billing-portal (#515 №100)", () => {
+  const billingPortal = (query = "") =>
+    billingPortalRoute(
+      new NextRequest(`https://matio.test/api/billing-portal${query}`),
+    );
   it("a refused portal session is logged by user id and class — none of the response the StripeError carries", async () => {
     // The signed-in user (the @/lib/admin mock) carries the address; the
     // SDK's own factory builds the refusal with the markers in its message,
@@ -3409,6 +3591,82 @@ describe("log audit · /api/billing-portal (#515 №100)", () => {
     expect(sentryException).toHaveBeenCalledTimes(1);
     expect(render(sentryException.mock.calls[0][1])).not.toContain(MARKER_EMAIL);
     expect(sentryException.mock.calls[0][1].tags.userId).toBe("user_1");
+  });
+
+  // The tiers configuration's two step-downs (#537): a refused deep link,
+  // then a refused configuration. Each logs a warning — and the second sends
+  // Sentry a message — carrying the user id and the refusal's class and code,
+  // never what the StripeError quotes back.
+  it("the tiers configuration's step-downs log the user id and the refusal's code — none of what the refusal quotes", async () => {
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://matio.test");
+    vi.stubEnv("PAYMENTS_ENABLED", "1");
+    vi.stubEnv("STRIPE_PORTAL_CONFIGURATION", "bpc_dummy_tiers");
+    select.mockImplementation((fields: object) => ({
+      from: () => ({
+        where: () => ({
+          limit: async () =>
+            "stripeSubscriptionId" in fields
+              ? [{ stripeSubscriptionId: "sub_dummy" }]
+              : [{ id: "row_dummy" }],
+        }),
+      }),
+    }));
+    const refusal = () =>
+      Stripe.errors.StripeError.generate({
+        statusCode: 400,
+        type: "invalid_request_error",
+        code: "parameter_invalid",
+        param: MARKER_EMAIL,
+        message: `Cannot update the subscription of ${MARKER_EMAIL} (${MARKER_NAME})`,
+        requestId: "req_dummy_marker",
+        headers: { "request-id": "req_dummy_marker", "x-echo": MARKER_NAME },
+      } as never);
+    billingPortalCreate
+      .mockRejectedValueOnce(refusal())
+      .mockRejectedValueOnce(refusal())
+      .mockResolvedValueOnce({ url: "https://billing.stripe.test/p/session/dummy" });
+    const lines: string[] = [];
+    for (const method of ["log", "info", "warn", "error", "debug"] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+        lines.push(format(...args));
+      });
+    }
+
+    const res = await billingPortal("?flow=plan");
+
+    expect(res.headers.get("location")).toBe(
+      "https://billing.stripe.test/p/session/dummy",
+    );
+    expect(billingPortalCreate).toHaveBeenCalledTimes(3);
+    const printed = lines.join("\n");
+    for (const marker of [MARKER_EMAIL, MARKER_NAME]) {
+      expect(printed).not.toContain(marker);
+    }
+    for (const message of [
+      "billing-portal: plan flow refused",
+      "billing-portal: fallback to default configuration",
+    ]) {
+      const line = vi
+        .mocked(console.warn)
+        .mock.calls.find((call) => call[0] === message);
+      expect(Object.keys(line?.[1] as object).sort()).toEqual([
+        "code",
+        "name",
+        "statusCode",
+        "userId",
+      ]);
+      expect(line?.[1]).toMatchObject({ userId: "user_1", code: "parameter_invalid" });
+    }
+    // One Sentry message — the step down to the default configuration —
+    // with ids and codes as tags; never the exception (its text quotes the request).
+    expect(sentryException).not.toHaveBeenCalled();
+    expect(sentryMessage).toHaveBeenCalledTimes(1);
+    expect(render(sentryMessage.mock.calls[0])).not.toContain(MARKER_EMAIL);
+    expect(render(sentryMessage.mock.calls[0])).not.toContain(MARKER_NAME);
+    expect(sentryMessage.mock.calls[0][1]).toEqual({
+      level: "warning",
+      tags: { userId: "user_1", fallback: "portal_default", code: "parameter_invalid" },
+    });
   });
 });
 
