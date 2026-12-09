@@ -211,6 +211,13 @@
       "when": 1792102888024,
       "tag": "0029_clean_lifeguard",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1796848232722,
+      "tag": "0030_easy_scrambler",
+      "breakpoints": true
     }
   ]
 }

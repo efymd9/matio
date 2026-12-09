@@ -109,6 +109,14 @@ async function main() {
   console.log("\nThen push to Vercel (then redeploy to pick them up):");
   console.log("  vercel env rm STRIPE_PRICE_MONTHLY production --yes");
   console.log(`  echo -n "${price.id}" | vercel env add STRIPE_PRICE_MONTHLY production`);
+  // #514: the webhook mirror recognises a subscription's price by this env
+  // var OR the price's metadata.plan — say so before anyone rotates it.
+  console.log(
+    "\nExisting subscriptions stay on their old price id. Before switching STRIPE_PRICE_MONTHLY,",
+  );
+  console.log(
+    `make sure every price live subscribers are on carries metadata.plan="${PLAN}" (prices created here do).`,
+  );
 }
 
 main().catch((err) => {

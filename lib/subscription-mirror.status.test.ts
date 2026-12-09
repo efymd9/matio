@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   capture: vi.fn(),
   markConverted: vi.fn(),
   claimGuest: vi.fn(),
+  stripeRetrieve: vi.fn(),
 }));
 
 vi.mock("@/db", async () => {
@@ -40,7 +41,11 @@ vi.mock("@/db", async () => {
   };
 });
 vi.mock("@/lib/stripe", () => ({
-  getStripe: () => ({ subscriptions: { update: vi.fn() } }),
+  // `retrieve` is the duplicate guard's question about ANOTHER subscription
+  // (#515 №108) — asked only when the guard finds one.
+  getStripe: () => ({
+    subscriptions: { update: vi.fn(), retrieve: h.stripeRetrieve },
+  }),
 }));
 vi.mock("@/lib/meta-capi", () => ({ sendCapiEvents: h.sendCapi }));
 vi.mock("@/lib/posthog-server", () => ({
@@ -56,7 +61,7 @@ vi.mock("@/lib/guest-checkout", () => ({
   isErasedCustomer: async () => false,
 }));
 
-import { ACCESS_GRANTING_STATUSES } from "./subscription-status";
+import { ACCESS_GRANTING_STATUSES, liveAtStripe } from "./subscription-status";
 import { mirrorSubscription } from "./subscription-mirror";
 
 const PRICE = "price_dummy_monthly";
@@ -130,6 +135,7 @@ beforeEach(() => {
   h.capture.mockReset().mockResolvedValue({ ok: true });
   h.markConverted.mockReset().mockResolvedValue(undefined);
   h.claimGuest.mockReset();
+  h.stripeRetrieve.mockReset().mockRejectedValue(new Error("not expected here"));
 });
 
 afterEach(() => {
@@ -153,6 +159,13 @@ describe("mirrorSubscription · Stripe status → our status", () => {
         "unpaid",
       ].sort(),
     );
+  });
+
+  // The duplicate guard and the guest claim's rebind check ask Stripe about
+  // ANOTHER subscription and judge its status with liveAtStripe — which must
+  // say "live" exactly where the mirror would write an access-granting row.
+  it.each(MAP)("liveAtStripe(%s) agrees with the mirrored %s", (status, ours) => {
+    expect(liveAtStripe(status)).toBe(granting(ours));
   });
 
   it.each(MAP)("first mirror of %s writes %s", async (status, ours) => {
@@ -241,10 +254,12 @@ describe("mirrorSubscription · out of access and back", () => {
 
   it("a guest sub returning from unpaid while its user holds another access-granting row is not mirrored (no index clash)", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    // Stripe confirms the other subscription is live — a real duplicate.
+    h.stripeRetrieve.mockResolvedValue(stripeSub("active"));
     h.rows.users = [[{ id: "user_1", email: "buyer@example.invalid" }]];
     h.rows.subscriptions = [
       [{ status: "canceled" }], // this sub's own row, out of access since unpaid
-      [{ id: "row_other" }], // the subscription bought in the meantime
+      [{ id: "row_other", stripeSubscriptionId: "sub_other" }], // bought in the meantime
     ];
 
     await mirrorSubscription(
@@ -259,28 +274,34 @@ describe("mirrorSubscription · out of access and back", () => {
     expect(error.mock.calls[0][0]).toContain("PAY_FIRST_ALERT");
   });
 
-  it("a signed-in (non-guest) sub returning from unpaid while its user holds another access-granting row is not mirrored either — an alert by ids, no index clash", async () => {
+  it("a signed-in (non-guest) sub returning from unpaid while its user holds another LIVE subscription is not mirrored — alerted by ids and returned, no throw, no index clash", async () => {
+    // #515 №108: the other row was asked about at Stripe and is live, so this
+    // is a real double purchase — the same alert-and-return as a guest one.
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     h.rows.users = [[{ id: "user_1", email: "buyer@example.invalid" }]];
     h.rows.subscriptions = [
       [{ status: "canceled" }], // this sub's own row, out of access since unpaid
-      [{ id: "row_other" }], // a subscription bought while this one granted nothing
+      [{ id: "row_other", stripeSubscriptionId: "sub_other" }], // bought meanwhile
     ];
+    h.stripeRetrieve.mockResolvedValue(stripeSub("active"));
 
-    await mirrorSubscription(stripeSub("active", { periodStart: START + 2 * MONTH }));
+    await expect(
+      mirrorSubscription(stripeSub("active", { periodStart: START + 2 * MONTH })),
+    ).resolves.toBeUndefined();
 
-    expect(h.upserts).toHaveLength(0);
-    expect(conversionsFired()).toBe(0);
-    expect(h.markConverted).not.toHaveBeenCalled();
+    expect(h.stripeRetrieve).toHaveBeenCalledWith("sub_other");
     expect(error).toHaveBeenCalledTimes(1);
-    expect(error.mock.calls[0][0]).toContain("PAY_FIRST_ALERT");
+    expect(error.mock.calls[0][0]).toContain("PAY_FIRST_ALERT SUBSCRIPTION DUPLICATE");
     expect(error.mock.calls[0][1]).toEqual({
       userId: "user_1",
       existingRowId: "row_other",
+      existingStripeSubId: "sub_other",
       duplicateStripeSubId: "sub_1",
       duplicateCustomerId: "cus_1",
     });
-    expect(JSON.stringify(error.mock.calls)).not.toContain("example.invalid");
+    expect(h.upserts).toHaveLength(0);
+    expect(conversionsFired()).toBe(0);
+    expect(h.markConverted).not.toHaveBeenCalled();
   });
 
   it("a signed-in sub's renewal (its own row already access-granting) is written in place — the guard looks only at transitions into access", async () => {

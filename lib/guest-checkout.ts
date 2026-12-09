@@ -9,8 +9,10 @@ import {
   fromStripeMetadata,
 } from "@/lib/attribution";
 import { withRedactedFailure } from "@/lib/db-errors";
+import { describeError } from "@/lib/observability";
 import { getStripe } from "@/lib/stripe";
 import { ACCESS_GRANTING_STATUSES } from "@/lib/subscription-access";
+import { liveAtStripe } from "@/lib/subscription-status";
 import { linkTrialSessionsByToken } from "@/lib/trial";
 
 // Pay-first ("invisible account") guest checkout. The paywall CTA sends an
@@ -148,6 +150,23 @@ async function ensureClerkUser(
   }
 }
 
+// Whether Stripe still holds the subscription behind a stale access-granting
+// row (the rebind check below). `resource_missing` means Stripe no longer
+// knows it — not live. Any other failure to ask answers "live": that keeps
+// the account's current binding, which is what the claim did before #515 and
+// can only cost a churned re-buyer's billing portal its new customer, while
+// guessing "dead" could orphan a subscription Stripe is still charging.
+async function subscriptionLiveAtStripe(
+  stripeSubscriptionId: string,
+): Promise<boolean> {
+  try {
+    const sub = await getStripe().subscriptions.retrieve(stripeSubscriptionId);
+    return liveAtStripe(sub.status);
+  } catch (err) {
+    return describeError(err).code !== "resource_missing";
+  }
+}
+
 // Best-effort, idempotent anonymous-funnel stitching: exact-token trial
 // linkage + user-level attribution, read back from the same Stripe
 // metadata channel the signed-in flow uses. Run on EVERY claim path
@@ -247,8 +266,19 @@ export async function claimGuestCheckout(
       // orphan an account that still holds an access-granting sub on its
       // current customer (its webhook mirroring resolves the user by that
       // customer; the duplicate guard refuses this guest sub anyway).
+      //
+      // The row is looked up by the INDEX's predicate (status only), not
+      // liveAccessCondition (#515 №108): a row past its period may still be
+      // a subscription Stripe is charging — its renewal just has not been
+      // mirrored yet — and repointing the account away from its customer
+      // would cut that subscription off from its webhooks for good. So a
+      // stale row is asked about at Stripe, and only a subscription Stripe
+      // no longer holds (stopped, or unknown) lets the rebind through.
       const [accessRow] = await db
-        .select({ id: subscriptions.id })
+        .select({
+          stripeSubscriptionId: subscriptions.stripeSubscriptionId,
+          currentPeriodEnd: subscriptions.currentPeriodEnd,
+        })
         .from(subscriptions)
         .where(
           and(
@@ -257,7 +287,13 @@ export async function claimGuestCheckout(
           ),
         )
         .limit(1);
-      if (accessRow) rebind = false;
+      if (
+        accessRow &&
+        (accessRow.currentPeriodEnd > new Date() ||
+          (await subscriptionLiveAtStripe(accessRow.stripeSubscriptionId)))
+      ) {
+        rebind = false;
+      }
     }
   }
 
