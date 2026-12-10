@@ -32,37 +32,44 @@ afterEach(() => {
   nav.pathname = "/";
 });
 
-describe("SiteHeader — the /subscribe link is never prefetched (#259)", () => {
-  // Why: for a signed-out visitor proxy.ts answers /subscribe with a 307 to
-  // Clerk's origin. next/link's prefetch fetch cannot follow a cross-origin
-  // redirect (CORS) and rejects as an unhandled "Failed to fetch" — one Sentry
-  // event per header that renders. It stays a next/link: a signed-in visitor
-  // gets client navigation on click.
+describe("SiteHeader — no Subscribe link (#549)", () => {
+  // Owner, 10.12.2026: everything about the subscription sits behind the
+  // profile icon (the account menu's "Manage subscription"); the header nav
+  // carries no way to /subscribe — on a wide screen or in the phone menu.
+  const SUBSCRIBE = /subscribe/i;
 
-  it("desktop nav: a next/link with prefetch switched off", () => {
-    render(<SiteHeader authSlot={null} paymentsEnabled />);
+  it("desktop nav: Browse, About, Press — and nothing that leads to /subscribe", () => {
+    const { container } = render(<SiteHeader authSlot={null} />);
 
-    const subscribe = screen.getByRole("link", { name: en.header.subscribe });
-    expect(subscribe.getAttribute("href")).toBe("/subscribe");
-    expect(isNextLink(subscribe)).toBe(true);
-    expect(prefetchOf(subscribe)).toBe("false");
+    const inlineNav = screen.getByRole("navigation");
+    expect([...inlineNav.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual([
+      "/",
+      "/about",
+      "/press",
+    ]);
+    expect(screen.queryByRole("link", { name: SUBSCRIBE })).toBeNull();
+    expect(container.querySelector('a[href^="/subscribe"]')).toBeNull();
   });
 
-  it("mobile menu: the same rule on the menu item", () => {
-    // The popup is portaled and exists only while open; opened, its items are
-    // on screen — which is exactly when next/link would prefetch them.
-    render(<SiteHeader authSlot={null} paymentsEnabled />);
+  it("phone menu: the same three items, no Subscribe", () => {
+    // The popup is portaled and exists only while open.
+    render(<SiteHeader authSlot={null} />);
     fireEvent.click(screen.getByRole("button", { name: en.header.menuAria }));
 
-    const item = screen.getByRole("menuitem", { name: en.header.subscribe });
-    expect(item.getAttribute("href")).toBe("/subscribe");
-    expect(isNextLink(item)).toBe(true);
-    expect(prefetchOf(item)).toBe("false");
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.getAttribute("href")),
+    ).toEqual(["/", "/about", "/press"]);
+    expect(screen.queryByRole("menuitem", { name: SUBSCRIBE })).toBeNull();
+    expect(document.querySelector('a[href^="/subscribe"]')).toBeNull();
   });
 
-  it("leaves the other nav links on next/link's default prefetch", () => {
-    // The control: /subscribe is the exception, not a header-wide switch.
-    render(<SiteHeader authSlot={null} paymentsEnabled />);
+  it("keeps the account slot — the profile menu is where the subscription lives", () => {
+    render(<SiteHeader authSlot={<button type="button">account-slot</button>} />);
+    expect(screen.getByRole("button", { name: "account-slot" })).toBeTruthy();
+  });
+
+  it("the nav links stay next/link with its default prefetch", () => {
+    render(<SiteHeader authSlot={null} />);
     fireEvent.click(screen.getByRole("button", { name: en.header.menuAria }));
 
     const about = [
@@ -87,7 +94,6 @@ describe("SiteHeader — the trimmed header on the /ideas landing (#297)", () =>
     const { container } = render(
       <SiteHeader
         authSlot={<button type="button">account-slot</button>}
-        paymentsEnabled
       />,
     );
 
@@ -104,7 +110,6 @@ describe("SiteHeader — the trimmed header on the /ideas landing (#297)", () =>
     render(
       <SiteHeader
         authSlot={<button type="button">account-slot</button>}
-        paymentsEnabled
       />,
     );
 
@@ -130,7 +135,7 @@ describe("SiteHeader — the trimmed header on the /ideas landing (#297)", () =>
     it("/ideas: absolute, not fixed, and no frosted bar after a scroll", () => {
       nav.pathname = "/ideas";
       scrollTo(400);
-      render(<SiteHeader authSlot={null} paymentsEnabled />);
+      render(<SiteHeader authSlot={null} />);
 
       const header = screen.getByRole("banner");
       expect(header.classList.contains("absolute")).toBe(true);
@@ -143,7 +148,7 @@ describe("SiteHeader — the trimmed header on the /ideas landing (#297)", () =>
 
     it("/about: fixed, and frosted once the page scrolls", () => {
       nav.pathname = "/about";
-      render(<SiteHeader authSlot={null} paymentsEnabled />);
+      render(<SiteHeader authSlot={null} />);
       const header = screen.getByRole("banner");
       expect(header.classList.contains("fixed")).toBe(true);
       expect(header.classList.contains("bg-espresso/85")).toBe(false);
@@ -160,7 +165,6 @@ describe("SiteHeader — the trimmed header on the /ideas landing (#297)", () =>
     const { container } = render(
       <SiteHeader
         authSlot={<button type="button">account-slot</button>}
-        paymentsEnabled
       />,
     );
 
