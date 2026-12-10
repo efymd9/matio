@@ -25,6 +25,8 @@ const h = vi.hoisted(() => ({
   selectBarrier: 0,
   heldSelects: [] as Array<() => void>,
   retrieve: null as unknown as (...args: unknown[]) => Promise<unknown>,
+  /** A statement whose SQL matches fails the way the driver does. */
+  failWhen: null as RegExp | null,
 }));
 vi.mock("server-only", () => ({}));
 const sentry = vi.hoisted(() => ({ captureMessage: vi.fn() }));
@@ -140,6 +142,7 @@ beforeEach(() => {
   h.statements = [];
   h.selectBarrier = 0;
   h.heldSelects = [];
+  h.failWhen = null;
   h.retrieve = vi.fn(async () => {
     throw new Error("unexpected asset GET");
   });
@@ -202,6 +205,18 @@ describe("POST /api/webhooks/mux — video.asset.ready on an episode without a v
     await deliver(ready("asset-1"));
     expect(h.row).toMatchObject({ status: "ready", mux_playback_id: "pb-asset-1" });
     expect(stamps()).toHaveLength(1);
+  });
+
+  it("a stamp that fails rolls the ready write back, so Mux's retry still stamps the release", async () => {
+    h.failWhen = /"released_at" = \$1/;
+    await expect(deliver(ready("asset-1"))).rejects.toThrow(/released_at/);
+    expect(h.row).toEqual(episode());
+
+    h.failWhen = null;
+    const res = await deliver(ready("asset-1"));
+    expect(res.status).toBe(200);
+    expect(h.row).toMatchObject({ status: "ready", mux_asset_id: "asset-1" });
+    expect(h.row!.released_at).toEqual(expect.any(String));
   });
 
   it("writes nothing for a ready asset without a playback id — a 'ready' row nobody can play", async () => {
@@ -464,6 +479,22 @@ describe("POST /api/webhooks/mux — replacing a live episode's video", () => {
       passthrough: E,
       existingMuxAssetId: "a0",
     });
+  });
+
+  it("an event matched to u1 is refused by the UPDATE when u2 took the slot before it ran", async () => {
+    // The handler reads R·U(u1); while it asks Mux about the asset, the
+    // admin starts u2 (W1 commits). The match (u1) is stale — only the
+    // write's own WHERE keeps b1, the upload the admin replaced, off the site.
+    for (const event of [created("b1"), ready("b1"), errored("b1")]) {
+      h.row = RU("u1");
+      h.retrieve = vi.fn(async () => {
+        h.row = RU("u2");
+        return assetGet("b1", "u1");
+      });
+      expect((await deliver(event)).status).toBe(200);
+      expect(h.retrieve).toHaveBeenCalledTimes(1);
+      expect(h.row).toEqual(RU("u2"));
+    }
   });
 
   it("an asset whose GET names another episode is not the replacement", async () => {

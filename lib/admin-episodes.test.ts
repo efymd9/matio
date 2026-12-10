@@ -293,9 +293,20 @@ describe("introMarksWithin — the marks a viewer is given", () => {
 
   it("hides both when the end does not fit a shorter replacement", () => {
     expect(introMarksWithin(5, 90, 60)).toEqual({ start: null, end: null });
-    // Within the last second counts as not fitting — the length is rounded.
-    expect(introMarksWithin(5, 59, 60)).toEqual({ start: null, end: null });
-    expect(introMarksWithin(5, 58, 60)).toEqual({ start: 5, end: 58 });
+    // At the end (the stored length is rounded) does not fit…
+    expect(introMarksWithin(5, 60, 60)).toEqual({ start: null, end: null });
+    // …one second before it does — the same bound the form saves with.
+    expect(introMarksWithin(5, 59, 60)).toEqual({ start: 5, end: 59 });
+  });
+
+  it("gives viewers every pair the form accepts for that length", () => {
+    expect(parseIntroMarkers("5", "59", 60)).toEqual({ ok: true, start: 5, end: 59 });
+    expect(introMarksWithin(5, 59, 60)).toEqual({ start: 5, end: 59 });
+    expect(parseIntroMarkers("30", "89", 90)).toEqual({ ok: true, start: 30, end: 89 });
+    expect(introMarksWithin(30, 89, 90)).toEqual({ start: 30, end: 89 });
+    // And what the form refuses, viewers are not given.
+    expect(parseIntroMarkers("5", "60", 60)).toMatchObject({ ok: false, problem: "past_duration" });
+    expect(introMarksWithin(5, 60, 60)).toEqual({ start: null, end: null });
   });
 
   it("keeps the marks when the length is not known", () => {

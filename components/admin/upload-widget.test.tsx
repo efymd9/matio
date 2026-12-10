@@ -672,6 +672,57 @@ describe("UploadWidget — замена видео без простоя (#542)"
     expect(screen.queryByRole("note")).toBeNull();
   });
 
+  it("короткий ролик переключился раньше второго шага: всё равно «новая версия на сайте» и строка про отметки", async () => {
+    // Первый шаг: замена. Второй застал ассет уже живым и ответил replacing:false.
+    server.createUpload.mockResolvedValue({
+      ok: true,
+      uploadUrl: "https://storage.example/upload",
+      uploadId: "up-1",
+      replacing: true,
+    });
+    server.markReprocessing.mockResolvedValue({ ok: true, replacing: false });
+    const view = render(widget(live()));
+    await pick(videoFile());
+    await click(tw.replaceVideo);
+    await finishChunks();
+
+    view.rerender(widget(live({ assetId: "b1", durationSeconds: 540 })));
+    expect(screen.getByText(tw.replacementLive)).toBeTruthy();
+    expect(screen.queryByText(tw.transcodingDone)).toBeNull();
+    expect(screen.getByRole("note").textContent).toBe(tw.durationChanged("10:00", "9:00"));
+  });
+
+  it("загрузку усыновили как замену (первое видео стало готово во время неё): живое видео — не новая версия", async () => {
+    vi.useFakeTimers();
+    try {
+      // Строка без видео: первый шаг — не замена.
+      server.markReprocessing.mockResolvedValue({
+        ok: true,
+        replacing: true,
+        liveAssetId: "a1",
+        liveDurationSeconds: 600,
+      });
+      const view = await startUpload();
+      await finishChunks();
+
+      // Строка стала R(a1) с этой загрузкой в слоте: новая версия ещё обрабатывается.
+      view.rerender(widget(live({ assetId: "a1", pendingUploadId: "up-1", pendingAssetId: "a2" })));
+      expect(screen.queryByText(tw.replacementLive)).toBeNull();
+      expect(screen.getByText(tu.replacementProcessingLine)).toBeTruthy();
+      const before = nav.refresh.mock.calls.length;
+      await act(async () => {
+        vi.advanceTimersByTime(31_000);
+      });
+      expect(nav.refresh.mock.calls.length).toBeGreaterThan(before);
+
+      // Вебхук переключил на a2.
+      view.rerender(widget(live({ assetId: "a2", durationSeconds: 600 })));
+      expect(screen.getByText(tw.replacementLive)).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("T-U2: Mux не смог обработать новый файл — красная строка, прежнее видео на месте, «Скрыть»", async () => {
     const view = await startReplacement();
     view.rerender(widget(live({ pendingUploadId: "up-1", pendingAssetId: "b1" })));

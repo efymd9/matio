@@ -54,7 +54,12 @@ export const episodes = pgTable(
     muxPlaybackPolicy: text("mux_playback_policy"),
     // Replacing the video of a PLAYABLE episode without downtime (#542,
     // lib/episode-asset.ts). Both are written only while the row is playable
-    // (status 'ready' with a playback id) and cleared by every legacy write:
+    // (status 'ready' with a playback id). The admin's legacy marks
+    // (markLegacyReady / markLegacyProcessing) clear them; the webhook's
+    // legacy writes (applyLegacyReady, applyLegacyErrored, fillCreatedAsset)
+    // leave them alone, so a non-playable row with pending ids can only come
+    // from an older build — check for pending ids before any rollback
+    // (runbook «4K-мастера»).
     //   pending_upload_id — the Mux direct upload of the replacement,
     //     recorded when the upload is CREATED (before any byte), so even a
     //     short clip that is ready before the browser reports the end of the

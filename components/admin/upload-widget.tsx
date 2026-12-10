@@ -329,11 +329,26 @@ export function UploadWidget({
       return;
     }
     const answer = marked;
-    setRun((r) =>
-      r && r.uploadId === uploadId
-        ? { ...r, replacing: answer.replacing, superseded: answer.superseded === true }
-        : r,
-    );
+    setRun((r) => {
+      if (!r || r.uploadId !== uploadId) return r;
+      const superseded = answer.superseded === true;
+      if (answer.replacing && !r.replacing && answer.liveAssetId !== undefined) {
+        // Adopted: the row got its first video while this upload ran, so
+        // the upload is now a replacement of THAT video — compare against
+        // it, not against the empty row the upload started on.
+        return {
+          ...r,
+          replacing: true,
+          superseded,
+          assetAtStart: answer.liveAssetId,
+          durationAtStart: answer.liveDurationSeconds ?? null,
+          pendingAssetAtStart: null,
+        };
+      }
+      // Never downgraded: a replacement this tab started stays one even
+      // when the mark finds it already live (a short clip promoted first).
+      return { ...r, replacing: r.replacing || answer.replacing, superseded };
+    });
     if (answer.unconfirmed) setNotConfirmed(true);
     setStatus("uploaded");
     // Polling (effect above) takes over from here until the webhook moves

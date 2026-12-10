@@ -81,7 +81,13 @@ const {
   sentryMessage: vi.fn(),
   sentryException: vi.fn(),
 }));
-vi.mock("@/db", () => ({ db: { execute, select, update, delete: del, insert } }));
+vi.mock("@/db", () => {
+  // `transaction` runs its callback on the same mocks (the Mux webhook's
+  // first-video ready writes its release stamp inside one, #542).
+  const db: Record<string, unknown> = { execute, select, update, delete: del, insert };
+  db.transaction = async (fn: (tx: unknown) => Promise<unknown>) => fn(db);
+  return { db };
+});
 vi.mock("server-only", () => ({}));
 // Sentry is the second sink these paths report to (the Clerk erasure and the
 // retention cron both send a message with tags; the #350 failure paths send
@@ -4568,6 +4574,38 @@ describe("log audit · /api/webhooks/mux (replacing a live episode's video, #542
       `mux: replacement asset errored {"episodeId":"${EPISODE_ID}","assetId":"b1"}`,
     ]);
     expect(clean(refused(), notPlayable())).toEqual([]);
+  });
+
+  it("a ready asset without a playback id on an episode with no video yet is logged by ids", async () => {
+    const row = {
+      id: EPISODE_ID,
+      status: "processing",
+      muxAssetId: null,
+      muxPlaybackId: null,
+      muxPlaybackPolicy: null,
+      durationSeconds: null,
+      muxResolutionTier: null,
+      muxPendingUploadId: null,
+      muxPendingAssetId: null,
+      releasedAt: null,
+    };
+    const chain = { from: () => chain, where: () => chain, limit: async () => [row] };
+    select.mockImplementation(() => chain);
+    writesMatch([{ id: EPISODE_ID }]);
+    const logged = captureConsole();
+
+    const res = await deliver("video.asset.ready", {
+      id: "b1",
+      playback_ids: [],
+      errors: { type: "invalid_input", messages: [`${MARKER_NAME} ${MARKER_EMAIL}.mov`] },
+    });
+
+    expect(res.status).toBe(200);
+    expect(update).not.toHaveBeenCalled();
+    expect(logged()).toBe(
+      `mux: ready asset without a playback id {"episodeId":"${EPISODE_ID}","assetId":"b1"}`,
+    );
+    expect(clean(logged(), await res.text())).toEqual([]);
   });
 });
 

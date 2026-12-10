@@ -109,23 +109,26 @@ export function episodeOnSite(
 
 // ─── Skip-intro markers ─────────────────────────────────────────────────
 
+/** The one bound on an end mark, shared by the form (parseIntroMarkers)
+ *  and the read filter (introMarksWithin), so the admin can never save a
+ *  mark that viewers are then not given: the end must fall BEFORE the
+ *  video's length. `>=`, because the stored length is rounded. An unknown
+ *  length (null / 0) bounds nothing. */
+export function introEndPastDuration(end: number, durationSeconds: number | null): boolean {
+  return durationSeconds !== null && durationSeconds > 0 && end >= durationSeconds;
+}
+
 /** The marks a viewer is given: none when the end mark does not fit the
  *  video — after a replacement with a shorter cut (#542), "Skip intro"
  *  would seek to (or past) the end. The stored marks are left alone: a
  *  re-encode a second shorter must not erase the admin's data; filtering
- *  at read time protects the site and the app alike. `>=` and the one
- *  second of slack mirror parseIntroMarkers (the length is rounded). */
+ *  at read time protects the site and the app alike. */
 export function introMarksWithin(
   start: number | null,
   end: number | null,
   durationSeconds: number | null,
 ): { start: number | null; end: number | null } {
-  if (
-    end !== null &&
-    durationSeconds !== null &&
-    durationSeconds > 0 &&
-    end >= durationSeconds - 1
-  ) {
+  if (end !== null && introEndPastDuration(end, durationSeconds)) {
     return { start: null, end: null };
   }
   return { start, end };
@@ -181,11 +184,7 @@ export function parseIntroMarkers(
   if (end <= start) {
     return { ok: false, problem: "end_not_after_start", field: "end" };
   }
-  if (
-    durationSeconds !== null &&
-    durationSeconds > 0 &&
-    end >= durationSeconds
-  ) {
+  if (introEndPastDuration(end, durationSeconds)) {
     return { ok: false, problem: "past_duration", field: "end" };
   }
   return { ok: true, start, end };

@@ -39,6 +39,10 @@ vi.mock("@/db", async () => {
       const result = Promise.resolve(rows);
       return Object.assign(result, { values: () => result });
     },
+    // db.transaction (the first-video ready and its release stamp, #542).
+    begin(fn: (tx: unknown) => Promise<unknown>) {
+      return fn(this);
+    },
   };
   return { db: drizzle(client as never, { schema }) };
 });

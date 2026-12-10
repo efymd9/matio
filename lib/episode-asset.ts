@@ -40,6 +40,8 @@ import { isUuid } from "@/lib/is-uuid";
 // Logs carry ids, statuses and seconds only.
 
 export type Db = typeof appDb;
+/** A write that may run inside `db.transaction` as well as on `db`. */
+export type DbOrTx = Db | Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 type EpisodeStatus = "processing" | "ready" | "errored";
 
@@ -435,7 +437,7 @@ export function applyLegacyReadyModel(row: EpisodeAssetRow, ev: AssetEvent): Mod
   };
 }
 
-export function applyLegacyReadyQuery(db: Db, episodeId: string, ev: AssetEvent) {
+export function applyLegacyReadyQuery(db: DbOrTx, episodeId: string, ev: AssetEvent) {
   return db
     .update(episodes)
     .set({
@@ -467,7 +469,7 @@ export function stampsRelease(preRead: Pick<EpisodeAssetRow, "status">, updated:
 // release-retention window keys on it. Uploads to draft shows get stamped
 // later by the publish action instead. Separate targeted UPDATE so a
 // re-encoded asset can't move an existing release date.
-export function stampReleaseQuery(db: Db, episodeId: string) {
+export function stampReleaseQuery(db: DbOrTx, episodeId: string) {
   return db
     .update(episodes)
     .set({ releasedAt: new Date() })
@@ -514,8 +516,15 @@ export async function applyLegacyReady(
     });
     return false;
   }
-  const updated = (await applyLegacyReadyQuery(db, row.id, ev)).length > 0;
-  if (stampsRelease(row, updated)) await stampReleaseQuery(db, row.id);
+  // One transaction: the stamp keys on the pre-read not being ready yet, so
+  // a ready write committed without its stamp (a failed stamp, then Mux's
+  // retry) would read 'ready' on the retry and never stamp. Rolled back
+  // together, the retry starts from the same pre-read and stamps.
+  const updated = await db.transaction(async (tx) => {
+    const u = (await applyLegacyReadyQuery(tx, row.id, ev)).length > 0;
+    if (stampsRelease(row, u)) await stampReleaseQuery(tx, row.id);
+    return u;
+  });
   if (!updated && row.muxAssetId) {
     // Episode already attached to a different asset — refused. This blocks
     // an edited passthrough (or a forged event) from re-pointing someone

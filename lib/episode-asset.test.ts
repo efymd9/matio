@@ -660,6 +660,24 @@ describe("never nulls a playable row", () => {
       }
     });
 
+    it("events matched against R·U(u1) and written after W1(u2) are refused by the write itself", () => {
+      // The handler read R·U(u1) and matched u1; the admin started u2 before
+      // its UPDATE ran. Only the WHERE (pendingMatches) stands between b1 —
+      // the upload the admin replaced — and the live slot.
+      for (const inPayload of [true, false]) {
+        const t = timeline(RU("u1"));
+        const lateCreated = t.prepare(created("b1", "u1", { inPayload }));
+        const lateReady = t.prepare(ready("b1", "u1", { inPayload }));
+        const lateErrored = t.prepare(errored("b1", "u1", { inPayload }));
+        t.write((r) => startReplacementModel(r, "u2"));
+        lateCreated();
+        lateReady();
+        lateErrored();
+        expect(t.row).toEqual(RU("u2"));
+        expect(t.row.muxAssetId).toBe("a0");
+      }
+    });
+
     it("a foreign asset with our episode's passthrough is refused on R", () => {
       const t = timeline(R);
       t.event(ready("c1", "u-foreign"));
@@ -677,9 +695,13 @@ describe("never nulls a playable row", () => {
     it("a manual rollback to the old asset is not undone by a redelivered ready of the new one", () => {
       const t = timeline(RP());
       t.event(ready("b1", "u1"));
-      t.write((r) => ({ row: { ...r, muxAssetId: "a0", muxPlaybackId: "pb-a0", durationSeconds: 600 } }));
+      // The runbook's statement («4K-мастера» step 5.7): asset, signed
+      // playback id, length and quality back together.
+      t.write((r) => ({
+        row: { ...r, muxAssetId: "a0", muxPlaybackId: "pb-a0", durationSeconds: 600, muxResolutionTier: null },
+      }));
       t.event(ready("b1", "u1"));
-      expect(t.row.muxAssetId).toBe("a0");
+      expect(t.row).toEqual(R);
     });
   });
 
@@ -842,6 +864,7 @@ type Write = { set: Record<string, unknown> };
 function fakeDb(rowsFor: (set: Record<string, unknown>) => Array<{ id: string }>, selectRows: EpisodeAssetRow[] = []) {
   const writes: Write[] = [];
   const db = {
+    transaction: async <T,>(fn: (tx: unknown) => Promise<T>) => fn(db),
     update: () => ({
       set: (set: Record<string, unknown>) => ({
         where: () => {

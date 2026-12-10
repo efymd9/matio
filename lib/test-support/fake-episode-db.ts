@@ -163,5 +163,16 @@ export function fakePostgresClient(state: FakeEpisodeDb) {
           : Promise.resolve().then(run);
       return Object.assign(rows, { values: () => rows });
     },
+    /** `db.transaction`: the statements run against the same row; a throw
+     *  inside puts the row back as it was at BEGIN (a rollback). */
+    async begin<T>(fn: (tx: unknown) => Promise<T>): Promise<T> {
+      const snapshot = state.row ? { ...state.row } : null;
+      try {
+        return await fn(this);
+      } catch (e) {
+        state.row = snapshot;
+        throw e;
+      }
+    },
   };
 }

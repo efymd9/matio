@@ -460,7 +460,9 @@ describe("markEpisodeReprocessing — adoption (the row became playable during t
 
     const result = await markEpisodeReprocessing(E, "upload-1", false);
 
-    expect(result).toEqual({ ok: true, replacing: true });
+    // The live video it now replaces rides along: the widget began on a row
+    // with no video and must not read a0 as the new version.
+    expect(result).toEqual({ ok: true, replacing: true, liveAssetId: "a0", liveDurationSeconds: 600 });
     expect(h.row).toEqual(RP("upload-1", "b1"));
     const adopt = h.order.indexOf("db:update");
     expect(h.order.lastIndexOf("mux:uploads.retrieve")).toBeGreaterThan(adopt);
@@ -474,13 +476,26 @@ describe("markEpisodeReprocessing — adoption (the row became playable during t
 
     const result = await markEpisodeReprocessing(E, "upload-1", false);
 
-    expect(result).toEqual({ ok: true, replacing: true });
+    expect(result).toEqual({ ok: true, replacing: true, liveAssetId: "a1", liveDurationSeconds: 600 });
     expect(h.row).toMatchObject({
       status: "ready",
       mux_asset_id: "a1",
       mux_pending_upload_id: "upload-1",
       mux_pending_asset_id: null,
     });
+  });
+
+  it("T-M7c: an adopted upload already ready is promoted at once — the answer still names the video it replaced", async () => {
+    h.row = R();
+    h.uploadGet
+      .mockResolvedValueOnce(upload("upload-1", { status: "waiting" }))
+      .mockResolvedValueOnce(upload("upload-1", { asset_id: "b1" }));
+    h.assetGet.mockResolvedValue(readyAsset("b1"));
+
+    const result = await markEpisodeReprocessing(E, "upload-1", false);
+
+    expect(result).toEqual({ ok: true, replacing: true, liveAssetId: "a0", liveDurationSeconds: 600 });
+    expect(h.row).toMatchObject({ status: "ready", mux_asset_id: "b1", mux_pending_upload_id: null });
   });
 });
 
@@ -542,7 +557,7 @@ describe("markEpisodeReprocessing — the legacy path (nothing playable)", () =>
 
     const result = await markEpisodeReprocessing(E, "upload-1", false);
 
-    expect(result).toEqual({ ok: true, replacing: true });
+    expect(result).toEqual({ ok: true, replacing: true, liveAssetId: "a1", liveDurationSeconds: 600 });
     expect(h.row).toMatchObject({
       status: "ready",
       mux_asset_id: "a1",

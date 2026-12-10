@@ -1371,6 +1371,12 @@ export type MarkReprocessingResult =
       /** Mux could not be asked about the upload — the row was marked from
        *  what the database knew; the widget says so at once. */
       unconfirmed?: true;
+      /** Set when the upload was ADOPTED as a replacement (the row became
+       *  playable during it): the live video it replaces. The widget
+       *  started the upload on a row with no video, so without these it
+       *  would read that live video as the new one. */
+      liveAssetId?: string | null;
+      liveDurationSeconds?: number | null;
     }
   | { ok: false };
 
@@ -1499,7 +1505,11 @@ async function markOnPlayable(
     // Asked about AFTER the write — the null lookup above is exactly the
     // case where its asset may only now exist.
     const adopted = await loadEpisodeAsset(db, row.id);
-    if (adopted) return settleOwnUpload(adopted, uploadId);
+    if (adopted) {
+      // Read before settling: a ready asset is promoted inside it.
+      const live = { liveAssetId: adopted.muxAssetId, liveDurationSeconds: adopted.durationSeconds };
+      return { ...(await settleOwnUpload(adopted, uploadId)), ...live };
+    }
     return { ok: true, replacing: true };
   }
   // This tab started a replacement whose slot has since been cleared or
