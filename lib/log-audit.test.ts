@@ -217,10 +217,21 @@ vi.mock("next/cache", () => ({
 }));
 // Mux, as the admin's upload actions reach it: spies, so a refusal can be
 // seeded with a marker the way a vendor error echoes the request.
-const muxAudit = vi.hoisted(() => ({ create: vi.fn(), retrieve: vi.fn() }));
+// The asset webhook (#542) reaches it too: `unwrap` hands back the event the
+// case seeds, and the asset's own GET is a spy whose failure can echo text.
+const muxAudit = vi.hoisted(() => ({
+  create: vi.fn(),
+  retrieve: vi.fn(),
+  assetRetrieve: vi.fn(),
+  event: null as unknown,
+}));
 vi.mock("@/lib/mux", () => ({
   getMux: () => ({
-    video: { uploads: { create: muxAudit.create, retrieve: muxAudit.retrieve } },
+    video: {
+      uploads: { create: muxAudit.create, retrieve: muxAudit.retrieve },
+      assets: { retrieve: muxAudit.assetRetrieve },
+    },
+    webhooks: { unwrap: async () => muxAudit.event },
   }),
 }));
 vi.mock("@/lib/admin", () => ({
@@ -367,6 +378,7 @@ import { GET as retentionCron } from "@/app/api/cron/retention/route";
 import { GET as readyz } from "@/app/api/readyz/route";
 import { POST as clerkWebhook } from "@/app/api/webhooks/clerk/route";
 import { POST as stripeWebhook } from "@/app/api/webhooks/stripe/route";
+import { POST as muxWebhook } from "@/app/api/webhooks/mux/route";
 import { GET as billingPortalRoute } from "@/app/api/billing-portal/route";
 import { POST as deleteAccount } from "@/app/api/v1/account/delete/route";
 import { POST as saveProgress } from "@/app/api/v1/progress/route";
@@ -4380,6 +4392,165 @@ describe("log audit · admin panel write failures (#512)", () => {
       `markEpisodeReprocessing failed {"episodeId":"${EPISODE_ID}","error":"DrizzleQueryError"}`,
     ]);
     expect(clean(logged(), render(result))).toEqual([]);
+  });
+});
+
+describe("log audit · /api/webhooks/mux (replacing a live episode's video, #542)", () => {
+  // The webhook now logs the replacement's own story — switched, failed,
+  // not playable, the asset's GET failed, refused — and reports a changed
+  // cut to Sentry. What may come out: the episode id, asset ids, the error's
+  // class, Mux's HTTP status and seconds. Seeded below: the vendor's error
+  // text (a refusal can echo the request), and the payload's free-text
+  // fields — an errored asset's `errors.messages` quote the uploaded file,
+  // whose NAME is whatever the operator's disk called it, and `meta` is
+  // operator-editable text.
+  const EPISODE_ID = "11111111-2222-4333-8444-000000000005";
+  const MARKERS = [MARKER_EMAIL, MARKER_NAME, MARKER_STORY];
+  const clean = (...outputs: string[]) =>
+    MARKERS.filter((m) => outputs.some((o) => o.includes(m)));
+
+  /** A playable episode on asset a0, with a replacement pending. */
+  function pending(upload: string, asset: string | null) {
+    const row = {
+      id: EPISODE_ID,
+      status: "ready",
+      muxAssetId: "a0",
+      muxPlaybackId: "pb-a0",
+      muxPlaybackPolicy: "signed",
+      durationSeconds: 600,
+      muxResolutionTier: "1080p",
+      muxPendingUploadId: upload,
+      muxPendingAssetId: asset,
+      releasedAt: null,
+    };
+    const chain = { from: () => chain, where: () => chain, limit: async () => [row] };
+    select.mockImplementation(() => chain);
+  }
+  /** Every UPDATE matches one row. */
+  function writesMatch(rows: Array<{ id: string }>) {
+    update.mockImplementation(() => ({
+      set: () => ({
+        where: () => Object.assign(Promise.resolve(rows), { returning: async () => rows }),
+      }),
+    }));
+  }
+  const free = {
+    meta: { title: MARKER_STORY, creator_id: MARKER_EMAIL, external_id: MARKER_NAME },
+  };
+  function deliver(type: string, data: Record<string, unknown>) {
+    muxAudit.event = { type, data: { passthrough: EPISODE_ID, ...free, ...data } };
+    vi.stubEnv("MUX_WEBHOOK_SIGNING_SECRET", "whsec-dummy");
+    return muxWebhook(
+      new NextRequest("https://matio.test/api/webhooks/mux", { method: "POST", body: "{}" }),
+    );
+  }
+
+  beforeEach(() => {
+    muxAudit.assetRetrieve.mockReset();
+  });
+
+  it("a failed asset GET is a 503 logged by ids, class and status — not Mux's text", async () => {
+    pending("u1", null);
+    muxAudit.assetRetrieve.mockRejectedValue(
+      Object.assign(new Error(`503 for ${MARKER_EMAIL}: ${MARKER_STORY}`), {
+        name: "InternalServerError",
+        status: 503,
+        error: { messages: [MARKER_NAME] },
+      }),
+    );
+    const logged = captureConsole();
+
+    const res = await deliver("video.asset.ready", {
+      id: "b1",
+      playback_ids: [{ id: "pb-b1", policy: "signed" }],
+      duration: 590,
+    });
+
+    expect(res.status).toBe(503);
+    expect(logged()).toBe(
+      `mux: asset lookup failed {"episodeId":"${EPISODE_ID}","assetId":"b1","error":"InternalServerError","status":503}`,
+    );
+    expect(clean(logged(), await res.text())).toEqual([]);
+  });
+
+  it("the switch is logged, and a changed cut reported to Sentry, by ids and seconds only", async () => {
+    pending("u1", "b1");
+    writesMatch([{ id: EPISODE_ID }]);
+    const logged = captureConsole();
+
+    const res = await deliver("video.asset.ready", {
+      id: "b1",
+      upload_id: "u1",
+      playback_ids: [{ id: "pb-b1", policy: "signed" }],
+      duration: 590,
+      resolution_tier: "2160p",
+    });
+
+    expect(res.status).toBe(200);
+    expect(logged()).toBe(
+      `mux: episode video replaced {"episodeId":"${EPISODE_ID}","assetId":"b1","supersededAssetId":"a0","durationDeltaSeconds":-10}`,
+    );
+    expect(sentryMessage.mock.calls).toEqual([
+      [
+        "mux: replacement changed duration",
+        {
+          level: "warning",
+          tags: { episodeId: EPISODE_ID },
+          extra: { assetId: "b1", durationDeltaSeconds: -10 },
+        },
+      ],
+    ]);
+    expect(clean(logged(), render(sentryMessage.mock.calls))).toEqual([]);
+  });
+
+  it("a failed replacement is logged by ids — not the error Mux quotes about the uploaded file", async () => {
+    pending("u1", "b1");
+    writesMatch([{ id: EPISODE_ID }]);
+    const logged = captureConsole();
+
+    await deliver("video.asset.errored", {
+      id: "b1",
+      upload_id: "u1",
+      errors: { type: "invalid_input", messages: [`${MARKER_NAME} ${MARKER_EMAIL}.mov: no video stream`] },
+    });
+
+    expect(logged()).toBe(
+      `mux: replacement asset errored {"episodeId":"${EPISODE_ID}","assetId":"b1"}`,
+    );
+    expect(clean(logged())).toEqual([]);
+  });
+
+  it("a refused event and a replacement that is not playable are logged by ids and the policy", async () => {
+    // A ready for another asset on the playable row: refused.
+    pending("u1", "b1");
+    writesMatch([]);
+    const refused = captureConsole();
+    await deliver("video.asset.ready", {
+      id: "c1",
+      upload_id: "u-other",
+      playback_ids: [{ id: "pb-c1", policy: "signed" }],
+    });
+    await deliver("video.asset.errored", { id: "c1", upload_id: "u-other" });
+    expect(refused().split("\n")).toEqual([
+      `video.asset.ready would re-point episode to a different asset {"assetId":"c1","passthrough":"${EPISODE_ID}","existingMuxAssetId":"a0"}`,
+      `video.asset.errored refused {"assetId":"c1","passthrough":"${EPISODE_ID}","existingMuxAssetId":"a0"}`,
+    ]);
+    vi.restoreAllMocks();
+
+    // The pending asset arrives with a public playback id: failed, not promoted.
+    pending("u1", "b1");
+    writesMatch([{ id: EPISODE_ID }]);
+    const notPlayable = captureConsole();
+    await deliver("video.asset.ready", {
+      id: "b1",
+      upload_id: "u1",
+      playback_ids: [{ id: "pb-b1", policy: "public" }],
+    });
+    expect(notPlayable().split("\n")).toEqual([
+      `mux: replacement asset not playable {"episodeId":"${EPISODE_ID}","assetId":"b1","policy":"public"}`,
+      `mux: replacement asset errored {"episodeId":"${EPISODE_ID}","assetId":"b1"}`,
+    ]);
+    expect(clean(refused(), notPlayable())).toEqual([]);
   });
 });
 

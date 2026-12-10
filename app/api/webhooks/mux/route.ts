@@ -1,13 +1,40 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { NextRequest } from "next/server";
 import { db } from "@/db";
-import { episodes, seasons, shows } from "@/db/schema";
+import {
+  applyAssetEvent,
+  loadEpisodeForPassthrough,
+  matchReplacement,
+  toAssetEvent,
+  type AssetEventType,
+} from "@/lib/episode-asset";
 import { getMux } from "@/lib/mux";
 
 // Webhooks need the raw body for signature verification + DB writes via
 // postgres-js; both want the Node runtime.
 export const runtime = "nodejs";
 
+const ASSET_EVENTS: Record<
+  "video.asset.created" | "video.asset.ready" | "video.asset.errored",
+  AssetEventType
+> = {
+  "video.asset.created": "created",
+  "video.asset.ready": "ready",
+  "video.asset.errored": "errored",
+};
+
+// Dispatch only (#542): which write an asset event makes, and why it is safe
+// against redelivery, reordering and parallel delivery, lives in
+// lib/episode-asset.ts. In short — an event about the replacement pending on
+// a PLAYABLE episode switches the row in one write once the new asset is
+// ready (or records its failure while the old video keeps playing); any
+// other event keeps the pre-#542 semantics, now as one conditional UPDATE
+// each, and can never touch a playable row on behalf of another asset.
+//
+// The answer is 200 for everything that was handled or deliberately refused
+// (a malformed or foreign passthrough, an orphaned asset): a non-2xx makes
+// Mux retry for 24 hours. The one 503 is "cannot tell yet" — the asset's own
+// GET failed while deciding whether the event belongs to the replacement —
+// and that is exactly what the retry is for.
 export async function POST(req: NextRequest) {
   const signingSecret = process.env.MUX_WEBHOOK_SIGNING_SECRET;
   if (!signingSecret) {
@@ -18,144 +45,33 @@ export async function POST(req: NextRequest) {
   }
 
   const body = await req.text();
+  const mux = getMux();
 
-  let event: Awaited<ReturnType<ReturnType<typeof getMux>["webhooks"]["unwrap"]>>;
+  let event: Awaited<ReturnType<typeof mux.webhooks.unwrap>>;
   try {
-    event = await getMux().webhooks.unwrap(body, req.headers, signingSecret);
+    event = await mux.webhooks.unwrap(body, req.headers, signingSecret);
   } catch (err) {
     console.error("Mux webhook signature verification failed:", err);
     return new Response("Bad signature", { status: 400 });
   }
 
-  if (event.type === "video.asset.ready") {
-    const { id, passthrough, playback_ids, duration } = event.data;
-    const target = await resolveEpisodeFromPassthrough(passthrough, id, event.type);
-    if (target) {
-      const first = playback_ids?.[0];
-      await db
-        .update(episodes)
-        .set({
-          muxAssetId: id,
-          muxPlaybackId: first?.id ?? null,
-          muxPlaybackPolicy: first?.policy ?? null,
-          durationSeconds:
-            typeof duration === "number" ? Math.round(duration) : null,
-          status: "ready",
-        })
-        .where(eq(episodes.id, target.id));
-      // Release stamp (write-if-null): an episode landing ready on an
-      // already-published show is public from this moment — the analytics
-      // release-retention window keys on it. Uploads to draft shows get
-      // stamped later by the publish action instead. Separate targeted
-      // UPDATE so a re-encoded asset (ready fires again) can't move an
-      // existing release date.
-      await db
-        .update(episodes)
-        .set({ releasedAt: new Date() })
-        .where(
-          and(
-            eq(episodes.id, target.id),
-            isNull(episodes.releasedAt),
-            // A branch (#143) is not a release — no pulse marker, no
-            // release-retention row for an episode nobody reaches by
-            // position. Same rule as the publish action's stamp.
-            isNull(episodes.branchOfEpisodeId),
-            inArray(
-              episodes.seasonId,
-              db
-                .select({ id: seasons.id })
-                .from(seasons)
-                .innerJoin(shows, eq(seasons.showId, shows.id))
-                .where(
-                  and(eq(shows.status, "published"), isNull(shows.deletedAt)),
-                ),
-            ),
-          ),
-        );
-    }
-  } else if (event.type === "video.asset.created") {
-    // Mux has made an asset out of a finished upload and started
-    // transcoding (#512). Remember WHICH asset: `episodes.status` defaults
-    // to `processing`, so (processing, no asset) cannot tell "never had a
-    // video" from "transcoding" — the admin read «Нет видео» on an episode
-    // whose video was minutes from ready. (processing, asset) is the
-    // transcoding state.
-    //
-    // Additive and conditional: it fills an EMPTY asset id on a row that is
-    // still `processing`, in one UPDATE, so it can never race another writer
-    // into a wrong state. A ready or errored row is left alone, and a row
-    // that still points at its previous asset (a replacement whose upload
-    // the admin panel has not marked yet) is refused by the re-point guard
-    // below — markEpisodeReprocessing stores the id itself in that case.
-    const { id, passthrough } = event.data;
-    const target = await resolveEpisodeFromPassthrough(passthrough, id, event.type);
-    if (target) {
-      await db
-        .update(episodes)
-        .set({ muxAssetId: id })
-        .where(
-          and(
-            eq(episodes.id, target.id),
-            isNull(episodes.muxAssetId),
-            eq(episodes.status, "processing"),
-          ),
-        );
-    }
-  } else if (event.type === "video.asset.errored") {
-    const { id, passthrough } = event.data;
-    const target = await resolveEpisodeFromPassthrough(passthrough, id, event.type);
-    if (target) {
-      await db
-        .update(episodes)
-        .set({ status: "errored", muxAssetId: id })
-        .where(eq(episodes.id, target.id));
+  if (
+    event.type === "video.asset.created" ||
+    event.type === "video.asset.ready" ||
+    event.type === "video.asset.errored"
+  ) {
+    const type = ASSET_EVENTS[event.type];
+    const asset = event.data;
+    const row = await loadEpisodeForPassthrough(db, asset.passthrough, asset.id, event.type);
+    if (row) {
+      const ev = toAssetEvent(asset);
+      const match = await matchReplacement(row, ev, mux);
+      const outcome = await applyAssetEvent(db, row, type, ev, match);
+      if (outcome.kind === "retry") {
+        return new Response("Asset lookup unavailable, retry", { status: 503 });
+      }
     }
   }
 
   return new Response("OK", { status: 200 });
-}
-
-// Mux's `passthrough` field is operator-editable (anyone with Mux dashboard
-// access can change it on an asset after upload), and a compromised webhook
-// signing secret turns any signed body into a valid event. Don't blindly
-// trust passthrough as an episode id: verify the row exists, and reject
-// events that try to re-point an episode at a different Mux asset than the
-// one already attached. Falls back to 200 + warn log so we don't trigger a
-// Mux retry storm on a malformed/forged event.
-async function resolveEpisodeFromPassthrough(
-  passthrough: string | undefined,
-  assetId: string,
-  eventType: string,
-): Promise<{ id: string } | null> {
-  if (!passthrough || !/^[0-9a-f-]{36}$/i.test(passthrough)) {
-    console.warn(`${eventType} with invalid passthrough`, {
-      assetId,
-      passthrough,
-    });
-    return null;
-  }
-  const [row] = await db
-    .select({ id: episodes.id, muxAssetId: episodes.muxAssetId })
-    .from(episodes)
-    .where(eq(episodes.id, passthrough))
-    .limit(1);
-  if (!row) {
-    console.warn(`${eventType} passthrough matches no episode`, {
-      assetId,
-      passthrough,
-    });
-    return null;
-  }
-  if (row.muxAssetId && row.muxAssetId !== assetId) {
-    // Episode already attached to a different asset — refuse to overwrite.
-    // This blocks the "edit passthrough in Mux dashboard to redirect events
-    // at someone else's episode" attack.
-    console.warn(`${eventType} would re-point episode to a different asset`, {
-      assetId,
-      passthrough,
-      existingMuxAssetId: row.muxAssetId,
-    });
-    return null;
-  }
-  return { id: row.id };
 }
