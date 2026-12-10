@@ -529,6 +529,12 @@ describe("POST /api/webhooks/mux — replacing a live episode's video", () => {
     }
   });
 
+  it("an errored event naming the LIVE asset under the pending upload's id never makes it the pending asset", async () => {
+    h.row = RU("u2");
+    await deliver(errored("a0", "u2"));
+    expect(h.row).toEqual(RU("u2"));
+  });
+
   it("R·F: a late ready of the failed asset changes nothing", async () => {
     h.row = RF("b1");
     await deliver(ready("b1", "u1"));

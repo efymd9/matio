@@ -7,6 +7,7 @@ vi.mock("@sentry/nextjs", () => ({ captureMessage: sentry.captureMessage }));
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import * as schema from "@/db/schema";
+import { fakePostgresClient, type FakeEpisodeDb } from "@/lib/test-support/fake-episode-db";
 import {
   adoptReplacementModel,
   adoptReplacementQuery,
@@ -330,6 +331,105 @@ describe("the write models", () => {
     expect(clearAbandonedUploadModel(RU("u1"), "u1").row).toEqual(R);
     expect(clearAbandonedUploadModel(RU("u2"), "u1").updated).toBe(false);
     expect(clearAbandonedUploadModel(RP(), "u1").updated).toBe(false);
+  });
+});
+
+// ─── Model and SQL, case by case ────────────────────────────────────────
+// The pins above fix each statement's TEXT; these run a statement over the
+// in-memory row of lib/test-support/fake-episode-db.ts and demand that it
+// leaves exactly what its model leaves. Each case is a guard that no other
+// test exercises — dropping it from the model OR from the SQL fails here.
+
+const SNAKE: Record<keyof EpisodeAssetRow, string> = {
+  id: "id",
+  status: "status",
+  muxAssetId: "mux_asset_id",
+  muxPlaybackId: "mux_playback_id",
+  muxPlaybackPolicy: "mux_playback_policy",
+  durationSeconds: "duration_seconds",
+  muxResolutionTier: "mux_resolution_tier",
+  muxPendingUploadId: "mux_pending_upload_id",
+  muxPendingAssetId: "mux_pending_asset_id",
+  releasedAt: "released_at",
+};
+
+/** Runs `query` over a copy of `start` and answers what the SQL did. */
+async function runSql(
+  start: EpisodeAssetRow,
+  query: (db: Db) => PromiseLike<unknown[]>,
+): Promise<ModelResult> {
+  const state: FakeEpisodeDb = {
+    row: Object.fromEntries(
+      (Object.keys(SNAKE) as Array<keyof EpisodeAssetRow>).map((k) => [SNAKE[k], start[k] as string | number | null]),
+    ),
+    published: true,
+    statements: [],
+    selectBarrier: 0,
+    heldSelects: [],
+  };
+  const db = drizzle(fakePostgresClient(state) as never, { schema }) as unknown as Db;
+  const updated = (await query(db)).length > 0;
+  const after = Object.fromEntries(
+    (Object.keys(SNAKE) as Array<keyof EpisodeAssetRow>).map((k) => [k, state.row![SNAKE[k]]]),
+  ) as unknown as EpisodeAssetRow;
+  return { row: after, updated };
+}
+
+async function expectTwins(model: ModelResult, start: EpisodeAssetRow, query: (db: Db) => PromiseLike<unknown[]>) {
+  expect(await runSql(start, query)).toEqual(model);
+}
+
+describe("model and SQL agree on the guards nothing else reaches", () => {
+  it("W3a / W4 match by the pending ASSET even when the pending upload is another one", async () => {
+    // Not reachable through matchReplacement today (W1 refuses R·P, W4
+    // clears PU), but the plan's guard is `PU = matchedU OR PA = asset` and
+    // both halves hold it.
+    const start = RP("u2", "b1");
+    const promoted = promoteReadyAssetModel(start, readyEv("b1"), "u1");
+    expect(promoted.updated).toBe(true);
+    expect(promoted.row.muxAssetId).toBe("b1");
+    await expectTwins(promoted, start, (db) => promoteReadyAssetQuery(db, E, readyEv("b1"), "u1"));
+
+    const failed = failReplacementModel(start, "u1", "b1");
+    expect(failed.row).toEqual(RF("b1"));
+    await expectTwins(failed, start, (db) => failReplacementQuery(db, E, "u1", "b1"));
+  });
+
+  it("W4 refuses an errored event for the LIVE asset — PA never becomes the live id", async () => {
+    const start = RU("u2");
+    const r = failReplacementModel(start, "u2", "a0");
+    expect(r.updated).toBe(false);
+    expect(r.row.muxPendingAssetId).toBeNull();
+    await expectTwins(r, start, (db) => failReplacementQuery(db, E, "u2", "a0"));
+  });
+
+  it("fillCreatedAsset: never over another asset (T(a2) + created a1)", async () => {
+    const start = row({ muxAssetId: "a2" });
+    const r = fillCreatedAssetModel(start, "a1");
+    expect(r.updated).toBe(false);
+    expect(r.row.muxAssetId).toBe("a2");
+    await expectTwins(r, start, (db) => fillCreatedAssetQuery(db, E, "a1"));
+  });
+
+  it("fillCreatedAsset: only on a processing row (an errored row with no asset stays as it is)", async () => {
+    const start = row({ status: "errored" });
+    const r = fillCreatedAssetModel(start, "b1");
+    expect(r).toEqual({ row: start, updated: false });
+    await expectTwins(r, start, (db) => fillCreatedAssetQuery(db, E, "b1"));
+  });
+
+  it("markLegacyErrored: E(b) for asset b is no write", async () => {
+    const start = row({ status: "errored", muxAssetId: "b1" });
+    const r = markLegacyErroredModel(start, "b1");
+    expect(r.updated).toBe(false);
+    await expectTwins(r, start, (db) => markLegacyErroredQuery(db, E, "b1"));
+  });
+
+  it("adoptReplacement refuses R·F — a failed replacement is not turned into R·U", async () => {
+    const start = RF("b_failed");
+    const r = adoptReplacementModel(start, "u1");
+    expect(r).toEqual({ row: start, updated: false });
+    await expectTwins(r, start, (db) => adoptReplacementQuery(db, E, "u1"));
   });
 });
 

@@ -73,7 +73,7 @@ vi.mock("@/db", async () => {
   return { db: drizzle(client as never, { schema }) };
 });
 
-import type { Row } from "@/lib/test-support/fake-episode-db";
+import { evalWhere, type Row } from "@/lib/test-support/fake-episode-db";
 import {
   createMuxUpload,
   discardPendingVersion,
@@ -497,6 +497,14 @@ describe("markEpisodeReprocessing — adoption (the row became playable during t
     expect(result).toEqual({ ok: true, replacing: true, liveAssetId: "a0", liveDurationSeconds: 600 });
     expect(h.row).toMatchObject({ status: "ready", mux_asset_id: "b1", mux_pending_upload_id: null });
   });
+  it("a legacy-started upload that finds R·F is superseded — the failed replacement is not turned into R·U", async () => {
+    h.row = RF("b_failed");
+
+    const result = await markEpisodeReprocessing(E, "upload-1", false);
+
+    expect(result).toEqual({ ok: true, replacing: true, superseded: true });
+    expect(h.row).toEqual(RF("b_failed"));
+  });
 });
 
 describe("markEpisodeReprocessing — the legacy path (nothing playable)", () => {
@@ -533,6 +541,22 @@ describe("markEpisodeReprocessing — the legacy path (nothing playable)", () =>
       status: 503,
     });
     expect(JSON.stringify(error.mock.calls)).not.toContain("is busy");
+  });
+
+  it("an errored lookup of the asset the errored row already names writes nothing", async () => {
+    h.row = Er("b1");
+    const before = { ...h.row };
+    h.uploadGet.mockResolvedValue(upload("upload-1", { asset_id: "b1" }));
+    h.assetGet.mockResolvedValue(erroredAsset("b1"));
+
+    const result = await markEpisodeReprocessing(E, "upload-1");
+
+    expect(result).toEqual({ ok: true, replacing: false });
+    expect(h.row).toEqual(Er("b1"));
+    // The one UPDATE it issues (markLegacyErrored) matches no row.
+    expect(writes()).toHaveLength(1);
+    const [{ sql, params }] = writes();
+    expect(evalWhere(sql.replace(/^.* where /, "").replace(/ returning .*$/, ""), params, before, true)).toBe(false);
   });
 
   it("an asset GET that fails keeps the asset id and says unconfirmed", async () => {
