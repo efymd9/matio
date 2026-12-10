@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.27.0](https://github.com/efymd9/matio/compare/matio-v0.26.1...matio-v0.27.0) (2026-12-10)
+
+
+### Features
+
+* замена видео эпизода без простоя — эпизод остаётся на сайте, пока перекодируется новая версия ([#542](https://github.com/efymd9/matio/issues/542)) ([#546](https://github.com/efymd9/matio/issues/546)) ([5e546d5](https://github.com/efymd9/matio/commit/5e546d5c5193a8a53cc977fd30afa5669f24e219))
+* три тарифа на пейволле и /subscribe, цена до checkout, загрузки до 4K ([#470](https://github.com/efymd9/matio/issues/470), [#537](https://github.com/efymd9/matio/issues/537)) ([#545](https://github.com/efymd9/matio/issues/545)) ([30a93a8](https://github.com/efymd9/matio/commit/30a93a878f8c7fb3cfbc04e185cb4fb7e5494192))
+* фундамент трёх тарифов подписки — тариф на подписке, выбор в checkout, смена через портал, потолок качества ([#537](https://github.com/efymd9/matio/issues/537)) ([#541](https://github.com/efymd9/matio/issues/541)) ([5a3efda](https://github.com/efymd9/matio/commit/5a3efda8b5f6c5928e0ae8ab9ae52217e0b6cf5f))
+* шапка без ссылки Subscribe — подписка только в меню профиля ([#549](https://github.com/efymd9/matio/issues/549)) ([#550](https://github.com/efymd9/matio/issues/550)) ([a465984](https://github.com/efymd9/matio/commit/a465984fe6f9f08fa823bfb6a6db1a165fb227e1))
+
+
+### Bug fixes
+
+* биллинг не теряет подписчиков — смена цены, зависшие события Stripe, повторная покупка, портал ([#514](https://github.com/efymd9/matio/issues/514), [#515](https://github.com/efymd9/matio/issues/515)) ([#538](https://github.com/efymd9/matio/issues/538)) ([d8a7e86](https://github.com/efymd9/matio/commit/d8a7e8652a42cd6fb6097ffc7853749805951bd8))
+
 ## [0.26.1](https://github.com/efymd9/matio/compare/matio-v0.26.0...matio-v0.26.1) (2026-12-09)
 
 
