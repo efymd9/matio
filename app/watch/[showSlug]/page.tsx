@@ -41,6 +41,7 @@ import {
   linkTrialSessionsToCurrentUser,
 } from "@/lib/trial";
 import { linkVisitorToUser } from "@/lib/visitor";
+import { introMarksWithin } from "@/lib/admin-episodes";
 
 // Belt-and-braces noindex. /watch is Disallowed in robots.txt (crawling it
 // costs trial-session machinery), but a disallow alone still allows URL-only
@@ -235,6 +236,14 @@ export default async function WatchPage({
         // Missing signing env or other failure — fall back to tone gradient.
         thumbnailUrl = null;
       }
+      // Marks that no longer fit the episode's length (its video was
+      // replaced with a shorter cut, #542) are hidden, not trusted: «Skip
+      // intro» would seek past the end. The stored marks are left alone.
+      const intro = introMarksWithin(
+        e.introStartSeconds,
+        e.introEndSeconds,
+        e.durationSeconds,
+      );
       return {
         id: e.id,
         number: e.number,
@@ -243,8 +252,8 @@ export default async function WatchPage({
         description: e.description,
         durationSeconds: e.durationSeconds,
         playbackId: e.muxPlaybackId!,
-        introStartSeconds: e.introStartSeconds,
-        introEndSeconds: e.introEndSeconds,
+        introStartSeconds: intro.start,
+        introEndSeconds: intro.end,
         thumbnailUrl,
         tier: resolveEffectiveTier(e.access, {
           paymentsOn,

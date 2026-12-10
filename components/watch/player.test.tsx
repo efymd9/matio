@@ -47,6 +47,9 @@ const probe = vi.hoisted(() => ({
   destroys: 0,
   // Props of the live probe's latest render — what the NEXT initialize reads.
   lastProps: null as Record<string, unknown> | null,
+  // Every render's (playbackId, token) pair — a token signed for one id
+  // handed over with another would 403 every segment (#542).
+  renders: [] as Array<{ playbackId: unknown; token: unknown }>,
 }));
 
 vi.mock("@mux/mux-video-react", async () => {
@@ -67,6 +70,10 @@ vi.mock("@mux/mux-video-react", async () => {
   >(function MuxVideoProbe(props, ref) {
     const { playbackId, envKey, disableTracking, disableCookies } = props;
     probe.lastProps = props;
+    probe.renders.push({
+      playbackId,
+      token: (props.tokens as { playback?: unknown } | undefined)?.playback,
+    });
     const native = Object.fromEntries(
       Object.entries(props).filter(([k]) => !MUX_ONLY.has(k)),
     );
@@ -302,7 +309,11 @@ const BRANCHING: PlayerEpisode[] = [
 
 function renderPlayer(
   orientation: "horizontal" | "vertical" = "horizontal",
-  opts: { episodes?: PlayerEpisode[]; initialEpisodeId?: string } = {},
+  opts: {
+    episodes?: PlayerEpisode[];
+    initialEpisodeId?: string;
+    resumeSeconds?: number;
+  } = {},
 ) {
   return render(
     <Player
@@ -314,6 +325,7 @@ function renderPlayer(
       showTitle="The Scarlet Oath"
       freeMode
       orientation={orientation}
+      resumeSeconds={opts.resumeSeconds}
     />,
   );
 }
@@ -323,6 +335,7 @@ beforeEach(() => {
   probe.teardowns = 0;
   probe.destroys = 0;
   probe.lastProps = null;
+  probe.renders = [];
   media.play.mockClear();
   media.pause.mockClear();
   media.load.mockClear();
@@ -1349,5 +1362,247 @@ describe("Player → Meta events name no video (#466)", () => {
       ],
     ]);
     expectNoVideo(calls);
+  });
+});
+
+// #542: an episode's video can be replaced while a viewer watches. The token
+// route signs for whatever asset is live at that moment and names its id in
+// the body; the player must hand <MuxVideo> that id TOGETHER with the token,
+// at every site that installs a token — and never remount the element to do
+// it (the refresh's own nonce remount aside). A shorter new cut must not end
+// the episode on a resume or a refresh restore.
+describe("Player — a replaced video swaps in with its token (#542)", () => {
+  // Token responses: `ids[episodeId]` is a list of playback ids handed out in
+  // turn (the last one repeats); undefined = an older deploy without the field.
+  function serveTokens(
+    ids: Record<string, Array<string | undefined>>,
+    expiresIn = 3600,
+  ) {
+    const calls: Record<string, number> = {};
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/api/playback-token")) {
+        const ep = new URL(url, "http://localhost").searchParams.get("episode_id")!;
+        const n = (calls[ep] = (calls[ep] ?? 0) + 1);
+        const list = ids[ep] ?? [undefined];
+        const playbackId = list[Math.min(n, list.length) - 1];
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            token: `tok-${ep}-${n}`,
+            expiresIn,
+            mode: "member",
+            ...(playbackId === undefined ? {} : { playbackId }),
+          }),
+        } as unknown as Response;
+      }
+      throw new Error(`offline: ${url}`);
+    });
+  }
+
+  // Every render of every <MuxVideo> carried a pair the route actually
+  // issued — never a token beside another asset's id.
+  function expectPairsIssuedTogether(issued: Record<string, string>) {
+    for (const r of probe.renders) {
+      if (r.token === undefined) continue;
+      expect(issued[String(r.token)], `token ${String(r.token)}`).toBe(r.playbackId);
+    }
+  }
+
+  beforeEach(() => {
+    vi.mocked(capturePostHog).mockClear();
+    actions.saveWatchProgress.mockClear();
+    nav.replace.mockClear();
+    setConsent(false);
+  });
+
+  it.each(["horizontal", "vertical"] as const)(
+    "[%s] T-P1: a refresh that names a new id installs it together with its token",
+    async (orientation) => {
+      mockViewport(orientation === "vertical");
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+      });
+      try {
+        // A 70s token: the refresh fires 10s after install (60s lead).
+        serveTokens({ "ep-1": [undefined, "pb-new"] }, 70);
+        renderPlayer(orientation);
+        await advanceUntil(() => probe.inits.length === 1);
+        expect(probe.inits[0].playbackId).toBe("pb-1");
+        const first = probe.inits[0].el;
+        clock(first, 600).seek(120);
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10_500);
+        });
+        await advanceUntil(() => probe.inits.length === 2);
+        expect(tokenFetches()).toEqual(["ep-1", "ep-1"]);
+        expect(probe.inits[1].playbackId).toBe("pb-new");
+        expect(probe.lastProps).toMatchObject({
+          playbackId: "pb-new",
+          tokens: { playback: "tok-ep-1-2" },
+        });
+        expectPairsIssuedTogether({ "tok-ep-1-1": "pb-1", "tok-ep-1-2": "pb-new" });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("T-P2: a response without the field keeps the page's id — initial fetch and refresh", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    });
+    try {
+      serveTokens({ "ep-1": [undefined] }, 70);
+      renderPlayer("horizontal");
+      await advanceUntil(() => probe.inits.length === 1);
+      clock(probe.inits[0].el, 600).seek(120);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_500);
+      });
+      await advanceUntil(() => probe.inits.length === 2);
+      expect(probe.inits.map((i) => i.playbackId)).toEqual(["pb-1", "pb-1"]);
+      expect(probe.lastProps).toMatchObject({
+        playbackId: "pb-1",
+        tokens: { playback: "tok-ep-1-2" },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["horizontal", "vertical"] as const)(
+    "[%s] T-P3: initial fetch, prefetch, preloader and the gapless advance all use the id the route named",
+    async (orientation) => {
+      mockViewport(orientation === "vertical");
+      serveTokens({ "ep-1": ["pb-new-1"], "ep-2": ["pb-new-2"] });
+      renderPlayer(orientation);
+      const video = (await screen.findByTestId("mux-video")) as HTMLVideoElement;
+      await waitFor(() => expect(probe.inits).toHaveLength(1));
+      // The initial fetch: the named id, not the page's pb-1.
+      expect(probe.inits[0].playbackId).toBe("pb-new-1");
+      const c = clock(video, 600);
+
+      // The prefetch 40s from the end warms the NEW id in the preloader.
+      c.seek(560);
+      await waitFor(() => expect(tokenFetches()).toEqual(["ep-1", "ep-2"]));
+      await waitFor(() =>
+        expect(
+          [...document.querySelectorAll("video")]
+            .filter((v) => v !== video)
+            .map((v) => v.getAttribute("src")),
+        ).toEqual(["https://stream.mux.com/pb-new-2.m3u8"]),
+      );
+
+      // The gapless advance installs it on the SAME element, with the
+      // prefetched token — no further fetch, no remount.
+      await c.end();
+      await waitFor(() =>
+        expect(
+          probe.inits.some((i) => i.el === video && i.playbackId === "pb-new-2"),
+        ).toBe(true),
+      );
+      expect(visibleVideo()).toBe(video);
+      expect(tokenFetches()).toEqual(["ep-1", "ep-2"]);
+      expect(probe.inits.some((i) => i.playbackId === "pb-2")).toBe(false);
+      expectPairsIssuedTogether({ "tok-ep-1-1": "pb-new-1", "tok-ep-2-1": "pb-new-2" });
+    },
+  );
+
+  it.each(["horizontal", "vertical"] as const)(
+    "[%s] T-P4: a refresh onto a shorter cut restores before its end — no ended, no advance, no completed",
+    async (orientation) => {
+      mockViewport(orientation === "vertical");
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+      });
+      try {
+        serveTokens({ "ep-1": [undefined, "pb-short"] }, 70);
+        renderPlayer(orientation);
+        await advanceUntil(() => probe.inits.length === 1);
+        // 500s into a 600s cut, playing.
+        const c1 = clock(probe.inits[0].el, 600);
+        c1.setPaused(false);
+        c1.seek(500);
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10_500);
+        });
+        await advanceUntil(() => probe.inits.length === 2);
+        const fresh = probe.inits[1].el;
+        expect(probe.inits[1].playbackId).toBe("pb-short");
+
+        // The new asset is 400s long: the saved 500 lies past its end.
+        const c2 = clock(fresh, 400);
+        await act(async () => {
+          fresh.dispatchEvent(new Event("loadedmetadata"));
+        });
+        expect(fresh.currentTime).toBe(395);
+        c2.seek(395);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1_000);
+        });
+
+        // Still on episode 1, on the same element: nothing ended, nothing
+        // advanced (the next episode's prefetch inside the last 45s is the
+        // ordinary warm-up, not an advance).
+        expect(fresh.ended).toBe(false);
+        expect(visibleVideo()).toBe(fresh);
+        expect(probe.inits.filter((i) => i.el === fresh).map((i) => i.playbackId)).toEqual([
+          "pb-short",
+        ]);
+        expect(nav.replace).not.toHaveBeenCalledWith(
+          expect.stringContaining("ep=ep-2"),
+          expect.anything(),
+        );
+        expect(capturePostHog).not.toHaveBeenCalledWith(
+          "episode_auto_advanced",
+          expect.anything(),
+        );
+        expect(
+          actions.saveWatchProgress.mock.calls.some((args) =>
+            (args as unknown[])[2] === true,
+          ),
+        ).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(["horizontal", "vertical"] as const)(
+    "[%s] T-P5: an initial resume past the end of a shorter cut lands before its end",
+    async (orientation) => {
+      mockViewport(orientation === "vertical");
+      serveTokens({ "ep-1": ["pb-short"] });
+      renderPlayer(orientation, { resumeSeconds: 590 });
+      const video = (await screen.findByTestId("mux-video")) as HTMLVideoElement;
+      await waitFor(() => expect(probe.inits).toHaveLength(1));
+      clock(video, 300);
+      await act(async () => {
+        video.dispatchEvent(new Event("loadedmetadata"));
+      });
+      expect(video.currentTime).toBe(295);
+      expect(video.ended).toBe(false);
+      expect(tokenFetches()).toEqual(["ep-1"]);
+      expect(
+        actions.saveWatchProgress.mock.calls.some((args) =>
+          (args as unknown[])[2] === true,
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it("an ordinary resume inside the cut still seeks exactly there", async () => {
+    renderPlayer("horizontal", { resumeSeconds: 120 });
+    const video = (await screen.findByTestId("mux-video")) as HTMLVideoElement;
+    await waitFor(() => expect(probe.inits).toHaveLength(1));
+    clock(video, 600);
+    await act(async () => {
+      video.dispatchEvent(new Event("loadedmetadata"));
+    });
+    expect(video.currentTime).toBe(120);
   });
 });

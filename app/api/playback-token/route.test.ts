@@ -445,3 +445,43 @@ describe("paid mode — registration first, then the paywall (#462)", () => {
     expect(h.mintTrialSession).not.toHaveBeenCalled();
   });
 });
+
+// #542: an episode's video can be replaced while a viewer watches. A token
+// signed for the new asset plays only with the new id, so every 200 names the
+// id its token was signed for — the player takes the pair from the body.
+describe("every 200 body names the playback id its token was signed for (#542)", () => {
+  it("subscriber", async () => {
+    vi.stubEnv("PAYMENTS_ENABLED", "1");
+    h.userId = "user_1";
+    h.activeSubscriptionTier.mockResolvedValue("premium");
+    h.row = { playbackId: "pb-new", showId: SHOW, access: "subscriber" };
+
+    const res = await GET(get());
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ mode: "subscriber", playbackId: "pb-new" });
+    expect(h.sign.mock.calls[0][0]).toBe("pb-new");
+  });
+
+  it("free", async () => {
+    h.row = { playbackId: "pb-new", showId: SHOW, access: "free" };
+
+    const res = await GET(get());
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ mode: "free", playbackId: "pb-new" });
+    expect(h.sign.mock.calls[0][0]).toBe("pb-new");
+  });
+
+  it("member", async () => {
+    vi.stubEnv("PAYMENTS_ENABLED", "1");
+    h.userId = "user_1";
+    h.row = { playbackId: "pb-new", showId: SHOW, access: "member" };
+
+    const res = await GET(get());
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ mode: "member", playbackId: "pb-new" });
+    expect(h.sign.mock.calls[0][0]).toBe("pb-new");
+  });
+});
