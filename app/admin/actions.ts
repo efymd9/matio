@@ -1,7 +1,7 @@
 "use server";
 
 import { del } from "@vercel/blob";
-import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { refresh, revalidatePath, revalidateTag } from "next/cache";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
@@ -18,7 +18,11 @@ import {
   type NewShow,
 } from "@/db/schema";
 import { requireAdmin } from "@/lib/admin";
-import { isRowNumber, parseIntroMarkers } from "@/lib/admin-episodes";
+import {
+  isRowNumber,
+  parseIntroMarkers,
+  replacementState,
+} from "@/lib/admin-episodes";
 import {
   parseForkForm,
   validateBranchGraph,
@@ -31,6 +35,26 @@ import {
 import { isChoiceTarget } from "@/lib/branching-db";
 import { CATALOG_TAG } from "@/lib/catalog";
 import { isUniqueViolation } from "@/lib/db-errors";
+import {
+  adoptReplacementQuery,
+  clearAbandonedUploadQuery,
+  discardPendingQuery,
+  isPlayable,
+  isPlayableEvent,
+  loadEpisodeAsset,
+  markLegacyErroredQuery,
+  markLegacyProcessingQuery,
+  markLegacyReadyQuery,
+  settleKnownAsset,
+  stampReleaseQuery,
+  stampsRelease,
+  startReplacement,
+  toAssetEvent,
+  type EpisodeAssetRow,
+  type MuxAssetLike,
+  type SettleOutcome,
+} from "@/lib/episode-asset";
+import { isUuid } from "@/lib/is-uuid";
 import { getMux } from "@/lib/mux";
 import { isValidSlug } from "@/lib/slug";
 
@@ -132,9 +156,15 @@ function checkbox(formData: FormData, key: string): boolean {
 //                        the browser never submits it empty
 //                        "Actor not found" / "Show not found"  ids from the form
 //   createMuxUpload      "Episode not found"                id from the widget
+//                        (a malformed one too, checked before the read)
 //                        — a Mux failure is a typed result (#512): production
 //                        masks a thrown message, so the widget never could
-//                        "render it"
+//                        "render it"; so are a refused replacement and a
+//                        failed write (#542)
+//
+// Never throw (#542) — every failure, a forged id included, is a typed
+// result: markEpisodeReprocessing, discardPendingVersion,
+// reconcilePendingVersion.
 //
 // `grep -n 'throw new Error' app/admin/actions.ts` must match this list and
 // nothing else.
@@ -1193,31 +1223,62 @@ export async function moveCastMember(
 }
 
 // ---------- Mux ----------
+//
+// The video of an episode (#542). Replacing the video of a PLAYABLE episode
+// (ready, with a playback id) never takes it off the site: the upload is
+// recorded as the row's pending replacement when it is CREATED, the old
+// asset keeps playing while Mux transcodes the new one, and the row switches
+// in one write once it is ready — the webhook's or, when that was missed,
+// the one settleKnownAsset makes. An episode with nothing playable keeps the
+// pre-#542 path. Every write is one conditional statement in
+// lib/episode-asset.ts; these actions only read, ask Mux, and pick one.
+//
+// None of them throws for anything an admin can cause: a Mux or database
+// failure is a typed result the widget turns into its own copy (production
+// masks a thrown message). createMuxUpload's forged-id throw is the one
+// left, in the registry above.
 
 // How long the direct-upload URL stays usable. See the note at the call site.
 const MUX_UPLOAD_TIMEOUT_SECONDS = 86_400; // 24 hours
 
 export type CreateMuxUploadResult =
-  | { ok: true; uploadUrl: string; uploadId: string }
-  | { ok: false; code: "mux_unavailable" };
+  | { ok: true; uploadUrl: string; uploadId: string; replacing: boolean }
+  | {
+      ok: false;
+      code: "mux_unavailable" | "replacement_in_progress" | "start_failed";
+    };
 
 // A Mux failure — the API answering 4xx/5xx (an account limit, an outage),
 // missing credentials, a response with no URL — comes back as a code the
 // widget turns into its own copy (#512). It used to be thrown, and
 // production masks a thrown server-action message: the editor read
 // "Minified React error #441" where «Не удалось начать загрузку» was meant.
-// Only the forged episode id is still a throw.
+//
+// On a playable row (#542) the new upload is recorded as the pending
+// replacement before its URL is handed out — a short clip can be ready
+// before the browser reports the end of its upload, and only a recorded
+// upload is recognised as the replacement. While a replacement is already
+// transcoding (R·P) a second upload is refused before Mux is asked for
+// anything; the admin waits for it or discards it. Nothing is cleared here:
+// the old video stays live whatever happens to the new one, and an
+// abandoned upload only leaves a pending marker that reconcile clears.
 export async function createMuxUpload(
   episodeId: string,
 ): Promise<CreateMuxUploadResult> {
   await requireAdmin();
+  if (!isUuid(episodeId)) throw new Error("Episode not found");
 
-  const [episode] = await db
-    .select({ id: episodes.id })
-    .from(episodes)
-    .where(eq(episodes.id, episodeId))
-    .limit(1);
-  if (!episode) throw new Error("Episode not found");
+  let row: EpisodeAssetRow | null;
+  try {
+    row = await loadEpisodeAsset(db, episodeId);
+  } catch (e) {
+    logFailure("createMuxUpload: episode read failed", episodeId, e);
+    return { ok: false, code: "start_failed" };
+  }
+  if (!row) throw new Error("Episode not found");
+  if (replacementState(row) === "processing") {
+    return { ok: false, code: "replacement_in_progress" };
+  }
 
   // Scope the upload URL's CORS to our origin so a leaked URL can't be used
   // from someone else's page. Falls back to `*` only in local dev where
@@ -1251,7 +1312,7 @@ export async function createMuxUpload(
       },
     });
   } catch (e) {
-    logMuxFailure("createMuxUpload: Mux refused the upload", episodeId, e);
+    logFailure("createMuxUpload: Mux refused the upload", episodeId, e);
     return { ok: false, code: "mux_unavailable" };
   }
 
@@ -1259,21 +1320,36 @@ export async function createMuxUpload(
     console.error("createMuxUpload: Mux returned no upload URL", { episodeId });
     return { ok: false, code: "mux_unavailable" };
   }
+  const minted = { ok: true as const, uploadUrl: upload.url, uploadId: upload.id };
 
-  // Deliberately do NOT clear playback fields or flip status here. If we
-  // did and the admin closed the tab before the upload progressed, the
-  // episode would be stuck in "processing" forever (the webhook's
-  // resolveEpisodeFromPassthrough refuses to overwrite a different
-  // existing asset_id — see app/api/webhooks/mux/route.ts). Clearing is
-  // done by markEpisodeReprocessing after the browser → Mux upload
-  // actually completes, bounding the broken window to the transcoding
-  // duration only.
-  return { ok: true, uploadUrl: upload.url, uploadId: upload.id };
+  // Nothing to protect: the legacy path. The row is changed only once the
+  // bytes are in Mux (markEpisodeReprocessing), so a cancelled upload
+  // strands nothing.
+  if (!isPlayable(row)) return { ...minted, replacing: false };
+
+  try {
+    if (await startReplacement(db, episodeId, upload.id)) {
+      return { ...minted, replacing: true };
+    }
+    // Refused: another tab's replacement got to R·P between the read and
+    // this write (the write is conditional on it) — or the row stopped
+    // being playable, which leaves the legacy path.
+    const fresh = await loadEpisodeAsset(db, episodeId);
+    if (fresh && replacementState(fresh) === "processing") {
+      return { ok: false, code: "replacement_in_progress" };
+    }
+    return { ...minted, replacing: false };
+  } catch (e) {
+    // The upload was not recorded: its asset would not be recognised as
+    // the replacement, so its URL is not handed out.
+    logFailure("createMuxUpload: replacement not recorded", episodeId, e);
+    return { ok: false, code: "start_failed" };
+  }
 }
 
 // The episode id, the error's class and Mux's HTTP status — never the
 // message or a body, which can echo what was sent.
-function logMuxFailure(what: string, episodeId: string, e: unknown) {
+function logFailure(what: string, episodeId: string, e: unknown) {
   console.error(what, {
     episodeId,
     error: e instanceof Error ? e.name : "unknown",
@@ -1284,7 +1360,19 @@ function logMuxFailure(what: string, episodeId: string, e: unknown) {
   });
 }
 
-export type MarkReprocessingResult = { ok: true } | { ok: false };
+export type MarkReprocessingResult =
+  | {
+      ok: true;
+      /** The upload is (or was) a replacement of a playable video — the
+       *  widget reads the pending columns, not the status. */
+      replacing: boolean;
+      /** A newer upload took the pending slot: this one will never go live. */
+      superseded?: true;
+      /** Mux could not be asked about the upload — the row was marked from
+       *  what the database knew; the widget says so at once. */
+      unconfirmed?: true;
+    }
+  | { ok: false };
 
 // The asset Mux made out of a finished direct upload — BEST EFFORT. The
 // upload record gains its `asset_id` only once Mux has moved it to
@@ -1292,77 +1380,70 @@ export type MarkReprocessingResult = { ok: true } | { ok: false };
 // chunk it is often not there yet (the `video.asset.created` webhook fills
 // it in then). The upload id comes from the browser, so it is trusted only
 // when the upload was minted for THIS episode — the passthrough stance of
-// the webhook. Any failure reads as "not known": a Mux hiccup must not turn
-// a finished upload into an error. Bounded on the request itself — the
-// client's defaults (60s × 3 attempts) would hold the widget at 100% for
-// minutes, or outlive the function, before the fallback write ran.
-const UPLOAD_LOOKUP_OPTIONS = { timeout: 5_000, maxRetries: 0 } as const;
+// the webhook. Bounded on the request itself — the client's defaults (60s ×
+// 3 attempts) would hold the widget at 100% for minutes, or outlive the
+// function, before the fallback write ran.
+const MUX_LOOKUP_OPTIONS = { timeout: 5_000, maxRetries: 0 } as const;
+
+type UploadLookup =
+  | { kind: "asset"; assetId: string }
+  | { kind: "none" }
+  | { kind: "failed" };
 
 async function assetOfUpload(
   uploadId: string,
   episodeId: string,
-): Promise<string | null> {
+): Promise<UploadLookup> {
   try {
     const upload = await getMux().video.uploads.retrieve(
       uploadId,
-      UPLOAD_LOOKUP_OPTIONS,
+      MUX_LOOKUP_OPTIONS,
     );
-    if (upload.new_asset_settings?.passthrough !== episodeId) return null;
-    return upload.asset_id ?? null;
+    if (upload.new_asset_settings?.passthrough !== episodeId) return { kind: "none" };
+    return upload.asset_id
+      ? { kind: "asset", assetId: upload.asset_id }
+      : { kind: "none" };
   } catch (e) {
-    logMuxFailure("markEpisodeReprocessing: upload lookup failed", episodeId, e);
-    return null;
+    logFailure("markEpisodeReprocessing: upload lookup failed", episodeId, e);
+    return { kind: "failed" };
   }
 }
 
 // Called by the admin upload widget once `@mux/upchunk` fires its
-// `success` event — the upload has finished and Mux will (eventually)
-// transcode. Clearing here, rather than inside createMuxUpload, makes
-// cancelled uploads non-destructive: the previous asset stays live
-// until the new one is genuinely on its way.
+// `success` event — the bytes are in Mux and it will (eventually)
+// transcode. `replacing` is what createMuxUpload answered this tab.
 //
-// What it writes (#512). `episodes.status` DEFAULTS to `processing`, so a
-// row with no asset id cannot tell "never had a video" from "transcoding" —
-// which is why a transcoding episode read «Нет видео» everywhere and a
-// brand-new one claimed its video was "already uploaded". When Mux already
-// knows the new asset, its id is stored with the `processing` status:
-// (processing, asset) now MEANS transcoding. Only ever the ASSET id — the
-// upload id in that column would make the webhook's re-point guard refuse
-// the real asset's `ready` event and leave the episode processing for ever.
+// A replacement (the row's pending upload is this one): the asset Mux made
+// is recorded, and if it has already settled — a short clip can be ready
+// before this runs — the row is switched (or the replacement failed) here
+// and now, the same writes the webhook makes. Nothing about the live video
+// changes otherwise.
 //
-// The WHERE is the hardening for a short clip: its `video.asset.ready` can
-// land BEFORE this action runs. The row then already carries this very
-// asset, ready — and must not be written back to `processing`, a state no
-// later event would ever end. `mux_asset_id IS DISTINCT FROM <asset>`.
+// The legacy path (nothing playable): (processing, asset) MEANS transcoding
+// (#512) — only ever the ASSET id, never the upload id — and an asset that
+// is already ready or errored is written as such (the webhook refused it,
+// the row still naming the previous asset). None of these writes touches a
+// row that has meanwhile become playable: if it did, the upload is adopted
+// as its replacement (only when this tab did not already start one).
 //
-// refresh(): the action runs from the episode page, and without it the
-// page keeps its props — after REPLACING a ready episode's video the widget
-// went on reading `ready` and announced «Готово» seconds after the upload,
-// over a row that was processing with its playback detached.
+// refresh() on every ok answer: the action runs from the episode page, and
+// without it the page keeps its props — the widget would go on reading the
+// state from before the upload.
 export async function markEpisodeReprocessing(
   episodeId: string,
   uploadId: string,
+  replacing = false,
 ): Promise<MarkReprocessingResult> {
   await requireAdmin();
-  const assetId = await assetOfUpload(uploadId, episodeId);
+  if (!isUuid(episodeId) || typeof uploadId !== "string" || uploadId === "") {
+    return { ok: false };
+  }
   try {
-    await db
-      .update(episodes)
-      .set({
-        status: "processing",
-        muxAssetId: assetId,
-        muxPlaybackId: null,
-        muxPlaybackPolicy: null,
-        durationSeconds: null,
-      })
-      .where(
-        assetId === null
-          ? eq(episodes.id, episodeId)
-          : and(
-              eq(episodes.id, episodeId),
-              or(isNull(episodes.muxAssetId), ne(episodes.muxAssetId, assetId)),
-            ),
-      );
+    const row = await loadEpisodeAsset(db, episodeId);
+    if (!row) return { ok: false };
+    const result = await markUpload(row, uploadId, replacing === true);
+    refresh();
+    return result;
   } catch (e) {
     console.error("markEpisodeReprocessing failed", {
       episodeId,
@@ -1370,6 +1451,219 @@ export async function markEpisodeReprocessing(
     });
     return { ok: false };
   }
-  refresh();
-  return { ok: true };
+}
+
+type MarkAnswer = Extract<MarkReprocessingResult, { ok: true }>;
+
+async function markUpload(
+  row: EpisodeAssetRow,
+  uploadId: string,
+  replacing: boolean,
+): Promise<MarkAnswer> {
+  if (row.muxPendingUploadId === uploadId) return settleOwnUpload(row, uploadId);
+  if (row.muxPendingUploadId !== null) {
+    return { ok: true, replacing: true, superseded: true };
+  }
+  if (isPlayable(row)) return markOnPlayable(row, uploadId, replacing);
+  return markLegacy(row, uploadId, replacing);
+}
+
+// The row's pending upload is this one: record its asset (if Mux has made
+// it) and settle it if it already has.
+async function settleOwnUpload(row: EpisodeAssetRow, uploadId: string): Promise<MarkAnswer> {
+  const lookup = await assetOfUpload(uploadId, row.id);
+  if (lookup.kind === "asset") {
+    await settleKnownAsset(db, getMux(), row, uploadId, lookup.assetId);
+  }
+  return { ok: true, replacing: true };
+}
+
+// A playable row with nothing pending.
+async function markOnPlayable(
+  row: EpisodeAssetRow,
+  uploadId: string,
+  replacing: boolean,
+): Promise<MarkAnswer> {
+  const lookup = await assetOfUpload(uploadId, row.id);
+  if (
+    lookup.kind === "asset" &&
+    (lookup.assetId === row.muxAssetId || lookup.assetId === row.muxPendingAssetId)
+  ) {
+    // Already settled: live (a short clip promoted before this ran, or a
+    // first video readied during the upload), or failed (R·F). No write.
+    return { ok: true, replacing: lookup.assetId !== row.muxAssetId };
+  }
+  if (!replacing && (await adoptReplacementQuery(db, row.id, uploadId)).length > 0) {
+    // The row became playable during THIS upload (its first video was
+    // readied meanwhile), so the upload was never recorded: adopt it.
+    // Asked about AFTER the write — the null lookup above is exactly the
+    // case where its asset may only now exist.
+    const adopted = await loadEpisodeAsset(db, row.id);
+    if (adopted) return settleOwnUpload(adopted, uploadId);
+    return { ok: true, replacing: true };
+  }
+  // This tab started a replacement whose slot has since been cleared or
+  // taken — discarded, given up on, or another upload adopted.
+  return { ok: true, replacing: true, superseded: true };
+}
+
+// Nothing playable: the pre-#542 mark, made conditional.
+async function markLegacy(
+  row: EpisodeAssetRow,
+  uploadId: string,
+  replacing: boolean,
+): Promise<MarkAnswer> {
+  const lookup = await assetOfUpload(uploadId, row.id);
+  let unconfirmed = lookup.kind === "failed";
+  let updated: boolean;
+  if (lookup.kind === "asset") {
+    const assetId = lookup.assetId;
+    let asset: MuxAssetLike | null;
+    try {
+      asset = await getMux().video.assets.retrieve(assetId, MUX_LOOKUP_OPTIONS);
+    } catch (e) {
+      logFailure("markEpisodeReprocessing: asset lookup failed", row.id, e);
+      asset = null;
+      unconfirmed = true;
+    }
+    const ev = asset ? toAssetEvent(asset) : null;
+    if (asset?.status === "ready" && ev && isPlayableEvent(ev)) {
+      // Ready before this ran, refused by the webhook (the row still named
+      // its previous asset).
+      updated = (await markLegacyReadyQuery(db, row.id, ev)).length > 0;
+      if (stampsRelease(row, updated)) await stampReleaseQuery(db, row.id);
+    } else if (asset?.status === "errored") {
+      updated = (await markLegacyErroredQuery(db, row.id, assetId)).length > 0;
+    } else {
+      updated = (await markLegacyProcessingQuery(db, row.id, assetId)).length > 0;
+    }
+  } else {
+    updated = (await markLegacyProcessingQuery(db, row.id, null)).length > 0;
+  }
+
+  if (!updated && !replacing) {
+    // Refused: the row is playable by now (a fast ready of this very asset,
+    // or of an earlier upload's) — the playable path decides, once.
+    const fresh = await loadEpisodeAsset(db, row.id);
+    if (fresh && isPlayable(fresh) && fresh.muxPendingUploadId === null) {
+      return markOnPlayable(fresh, uploadId, false);
+    }
+  }
+  return unconfirmed
+    ? { ok: true, replacing: false, unconfirmed: true }
+    : { ok: true, replacing: false };
+}
+
+export type DiscardPendingVersionResult =
+  | { ok: true; outcome: "discarded" | "promoted" }
+  | { ok: false; code: "stale" | "failed" };
+
+// «Отменить новую версию» (R·P) / «Скрыть» (R·F): drop the pending
+// replacement the admin was SHOWN — never a newer one a stale page cannot
+// know about. The live video is untouched and nothing is deleted at Mux
+// (docs/registry.md: superseded assets). When the replacement went live
+// first, that is the answer.
+export async function discardPendingVersion(
+  episodeId: string,
+  shownPendingAssetId: string,
+): Promise<DiscardPendingVersionResult> {
+  await requireAdmin();
+  if (
+    !isUuid(episodeId) ||
+    typeof shownPendingAssetId !== "string" ||
+    shownPendingAssetId === ""
+  ) {
+    return { ok: false, code: "failed" };
+  }
+  try {
+    if ((await discardPendingQuery(db, episodeId, shownPendingAssetId)).length > 0) {
+      console.log("mux: replacement discarded", {
+        episodeId,
+        assetId: shownPendingAssetId,
+      });
+      refresh();
+      return { ok: true, outcome: "discarded" };
+    }
+    const fresh = await loadEpisodeAsset(db, episodeId);
+    refresh();
+    return fresh?.muxAssetId === shownPendingAssetId
+      ? { ok: true, outcome: "promoted" }
+      : { ok: false, code: "stale" };
+  } catch (e) {
+    logFailure("discardPendingVersion failed", episodeId, e);
+    return { ok: false, code: "failed" };
+  }
+}
+
+export type ReconcilePendingVersionResult =
+  | {
+      ok: true;
+      outcome:
+        | "promoted"
+        | "failed"
+        | "processing"
+        | "uploading"
+        | "cleared"
+        | "nothing";
+    }
+  | { ok: false; code: "mux_unavailable" | "failed" };
+
+const ABANDONED_UPLOAD_STATUSES = new Set(["errored", "cancelled", "timed_out"]);
+
+// «Проверить в Mux»: the way out when the webhook that would settle a
+// pending replacement was lost (or Mux gave up after 24 h of retries). Asks
+// Mux about the pending upload / asset by the ids on the row — never lists
+// the shared account — and makes the same writes the webhook would.
+// Idempotent: on a settled row it answers what it finds.
+export async function reconcilePendingVersion(
+  episodeId: string,
+): Promise<ReconcilePendingVersionResult> {
+  await requireAdmin();
+  if (!isUuid(episodeId)) return { ok: false, code: "failed" };
+  try {
+    const result = await reconcileRow(episodeId);
+    refresh();
+    return result;
+  } catch (e) {
+    logFailure("reconcilePendingVersion failed", episodeId, e);
+    return { ok: false, code: "failed" };
+  }
+}
+
+async function reconcileRow(episodeId: string): Promise<ReconcilePendingVersionResult> {
+  const row = await loadEpisodeAsset(db, episodeId);
+  if (!row) return { ok: false, code: "failed" };
+  const state = replacementState(row);
+  const pendingUpload = row.muxPendingUploadId;
+
+  if (state === "processing" && pendingUpload && row.muxPendingAssetId) {
+    return settled(
+      await settleKnownAsset(db, getMux(), row, pendingUpload, row.muxPendingAssetId),
+    );
+  }
+  if (state !== "uploading" || !pendingUpload) return { ok: true, outcome: "nothing" };
+
+  let upload: { status?: string; asset_id?: string };
+  try {
+    upload = await getMux().video.uploads.retrieve(pendingUpload, MUX_LOOKUP_OPTIONS);
+  } catch (e) {
+    logFailure("reconcilePendingVersion: upload lookup failed", episodeId, e);
+    return { ok: false, code: "mux_unavailable" };
+  }
+  if (upload.asset_id) {
+    return settled(
+      await settleKnownAsset(db, getMux(), row, pendingUpload, upload.asset_id),
+    );
+  }
+  if (upload.status && ABANDONED_UPLOAD_STATUSES.has(upload.status)) {
+    const cleared = (await clearAbandonedUploadQuery(db, episodeId, pendingUpload)).length > 0;
+    return { ok: true, outcome: cleared ? "cleared" : "nothing" };
+  }
+  return { ok: true, outcome: "uploading" };
+}
+
+function settled(outcome: SettleOutcome): ReconcilePendingVersionResult {
+  return outcome === "unavailable"
+    ? { ok: false, code: "mux_unavailable" }
+    : { ok: true, outcome };
 }

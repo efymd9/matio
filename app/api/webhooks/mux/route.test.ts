@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The Mux asset webhook, end to end: the real route, the real
 // lib/episode-asset.ts and the real Drizzle builders, over a fake postgres
-// client whose tiny SQL evaluator runs each emitted statement against ONE
-// in-memory episodes row. So every assertion below is about the row a
+// client whose tiny SQL evaluator (lib/test-support/fake-episode-db.ts)
+// runs each emitted statement against ONE in-memory episodes row. So every assertion below is about the row a
 // sequence of deliveries leaves behind — what the SQL really does — and
 // not about which builder was called (episode-asset.test.ts pins the SQL
 // text and runs the same timelines through the pure models).
@@ -13,9 +13,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // the row switches in one write; nothing that is not the pending
 // replacement can touch a playable row; and the release stamp follows a
 // FIRST video only (#143 rules unchanged).
-
-type Cell = string | number | null;
-type Row = Record<string, Cell>;
 
 const h = vi.hoisted(() => ({
   row: null as Record<string, string | number | null> | null,
@@ -28,7 +25,6 @@ const h = vi.hoisted(() => ({
   selectBarrier: 0,
   heldSelects: [] as Array<() => void>,
   retrieve: null as unknown as (...args: unknown[]) => Promise<unknown>,
-  engine: null as unknown as (sql: string, params: unknown[]) => unknown[][],
 }));
 vi.mock("server-only", () => ({}));
 const sentry = vi.hoisted(() => ({ captureMessage: vi.fn() }));
@@ -43,145 +39,12 @@ vi.mock("@/lib/mux", () => ({
 vi.mock("@/db", async () => {
   const { drizzle } = await import("drizzle-orm/postgres-js");
   const schema = await import("@/db/schema");
-  const client = {
-    options: { parsers: {}, serializers: {} },
-    unsafe(sql: string, params: unknown[]) {
-      const run = () => h.engine(sql, params);
-      const isSelect = sql.startsWith("select");
-      const rows = isSelect && h.selectBarrier > 0
-        ? new Promise<unknown[][]>((resolve) => {
-            h.heldSelects.push(() => resolve(run()));
-            if (h.heldSelects.length >= h.selectBarrier) {
-              h.selectBarrier = 0;
-              for (const release of h.heldSelects.splice(0)) release();
-            }
-          })
-        : Promise.resolve().then(run);
-      return Object.assign(rows, { values: () => rows });
-    },
-  };
-  return { db: drizzle(client as never, { schema }) };
+  const { fakePostgresClient } = await import("@/lib/test-support/fake-episode-db");
+  return { db: drizzle(fakePostgresClient(h) as never, { schema }) };
 });
 
+import type { Row } from "@/lib/test-support/fake-episode-db";
 import { POST } from "./route";
-
-// ─── The SQL evaluator ──────────────────────────────────────────────────
-// Exactly the grammar the episode writes emit: and / or / not, parentheses,
-// `col = $n`, `col is [not] null`, `col IS DISTINCT FROM $n`, and the
-// stamp's `season_id in (select …)` (answered by h.published). SQL's
-// three-valued logic: a comparison with NULL is unknown, and an unknown
-// WHERE does not match.
-
-type Tri = boolean | null;
-
-function evalWhere(where: string, params: unknown[], row: Row): Tri {
-  const tokens = where.match(/"[^"]+"(?:\."[^"]+")?|\$\d+|\(|\)|=|[A-Za-z_]+/g) ?? [];
-  let i = 0;
-  const peek = () => tokens[i]?.toLowerCase();
-  const next = () => tokens[i++];
-  const expect_ = (t: string) => {
-    if (peek() !== t) throw new Error(`fake db: expected ${t} at ${tokens.slice(i).join(" ")}`);
-    i++;
-  };
-  const col = (t: string) => t.replace(/^.*"\.?"?([^"]+)"$/, "$1");
-  const param = (t: string) => {
-    const v = params[Number(t.slice(1)) - 1];
-    return v === undefined ? null : (v as Cell);
-  };
-  const and3 = (a: Tri, b: Tri): Tri => (a === false || b === false ? false : a === null || b === null ? null : true);
-  const or3 = (a: Tri, b: Tri): Tri => (a === true || b === true ? true : a === null || b === null ? null : false);
-
-  function orExpr(): Tri {
-    let v = andExpr();
-    while (peek() === "or") {
-      next();
-      v = or3(v, andExpr());
-    }
-    return v;
-  }
-  function andExpr(): Tri {
-    let v = notExpr();
-    while (peek() === "and") {
-      next();
-      v = and3(v, notExpr());
-    }
-    return v;
-  }
-  function notExpr(): Tri {
-    if (peek() === "not") {
-      next();
-      const v = notExpr();
-      return v === null ? null : !v;
-    }
-    return primary();
-  }
-  function primary(): Tri {
-    if (peek() === "(") {
-      next();
-      const v = orExpr();
-      expect_(")");
-      return v;
-    }
-    const name = col(next());
-    const value = row[name] ?? null;
-    const op = peek();
-    if (op === "=") {
-      next();
-      const p = param(next());
-      return value === null || p === null ? null : String(value) === String(p);
-    }
-    if (op === "is" && tokens[i + 1]?.toLowerCase() === "distinct") {
-      i += 3; // IS DISTINCT FROM
-      const p = param(next());
-      return value === null || p === null ? value !== p : String(value) !== String(p);
-    }
-    if (op === "is") {
-      next();
-      const negated = peek() === "not";
-      if (negated) next();
-      expect_("null");
-      return negated ? value !== null : value === null;
-    }
-    if (op === "in") {
-      next();
-      expect_("(");
-      for (let depth = 1; depth > 0; ) {
-        const t = next();
-        if (t === "(") depth++;
-        if (t === ")") depth--;
-      }
-      if (name !== "season_id") throw new Error(`fake db: unexpected IN on ${name}`);
-      return h.published;
-    }
-    throw new Error(`fake db: cannot read ${tokens.slice(i - 1).join(" ")}`);
-  }
-
-  const v = orExpr();
-  if (i !== tokens.length) throw new Error(`fake db: trailing ${tokens.slice(i).join(" ")}`);
-  return v;
-}
-
-h.engine = (sql, params) => {
-  h.statements.push({ sql, params });
-  const row = h.row;
-  const select = sql.match(/^select (.+) from "episodes" where (.+) limit \$\d+$/);
-  if (select) {
-    const columns = select[1].split(", ").map((c) => c.replace(/"/g, ""));
-    if (!row || evalWhere(select[2], params, row) !== true) return [];
-    return [columns.map((c) => row[c] ?? null)];
-  }
-  const update = sql.match(/^update "episodes" set (.+?) where (.+?)(?: returning (.+))?$/);
-  if (update) {
-    if (!row || evalWhere(update[2], params, row) !== true) return [];
-    for (const assignment of update[1].split(", ")) {
-      const [, column, p] = assignment.match(/^"([^"]+)" = \$(\d+)$/)!;
-      const v = params[Number(p) - 1];
-      row[column] = v === undefined ? null : (v as Cell);
-    }
-    return update[3] ? [[row.id]] : [];
-  }
-  throw new Error(`fake db: unexpected statement ${sql}`);
-};
 
 // ─── Fixtures ───────────────────────────────────────────────────────────
 

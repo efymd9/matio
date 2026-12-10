@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, act } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, act, waitFor, within } from "@testing-library/react";
 
 // upchunk is replaced by a probe that records the OPTIONS it was created with
 // and lets the test drive its events. The options are the subject here: issue
@@ -26,10 +26,12 @@ vi.mock("@mux/upchunk", () => ({
   },
 }));
 
-// The two server actions arrive as props (bound to the episode by the page).
+// The server actions arrive as props (bound to the episode by the page).
 const server = {
   createUpload: vi.fn(),
   markReprocessing: vi.fn(),
+  discard: vi.fn(),
+  reconcile: vi.fn(),
 };
 
 const nav = vi.hoisted(() => ({ refresh: vi.fn() }));
@@ -49,21 +51,45 @@ type Row = {
   episodeStatus?: "processing" | "ready" | "errored";
   assetId?: string | null;
   liveOnSite?: boolean;
+  pendingUploadId?: string | null;
+  pendingAssetId?: string | null;
+  durationSeconds?: number | null;
 };
 
 // A row as the page hands it over. The default is a brand-new episode: the
 // status column defaults to `processing`, and there is no asset.
-function widget({ episodeStatus = "processing", assetId = null, liveOnSite = false }: Row = {}) {
+function widget({
+  episodeStatus = "processing",
+  assetId = null,
+  liveOnSite = false,
+  pendingUploadId = null,
+  pendingAssetId = null,
+  durationSeconds = null,
+}: Row = {}) {
   return (
     <UploadWidget
       episodeStatus={episodeStatus}
       assetId={assetId}
       liveOnSite={liveOnSite}
+      pendingUploadId={pendingUploadId}
+      pendingAssetId={pendingAssetId}
+      durationSeconds={durationSeconds}
       createUpload={server.createUpload}
       markReprocessing={server.markReprocessing}
+      discardAction={server.discard}
+      reconcileAction={server.reconcile}
     />
   );
 }
+
+/** A playable episode on asset a0, 10:00 long — `over` applied. */
+const live = (over: Row = {}): Row => ({
+  episodeStatus: "ready",
+  assetId: "asset-0",
+  liveOnSite: true,
+  durationSeconds: 600,
+  ...over,
+});
 
 function videoFile(name = "episode-4.mp4", type = "video/mp4") {
   return new File(["x"], name, { type });
@@ -105,8 +131,11 @@ beforeEach(() => {
     ok: true,
     uploadUrl: "https://storage.example/upload",
     uploadId: "up-1",
+    replacing: false,
   });
-  server.markReprocessing.mockReset().mockResolvedValue({ ok: true });
+  server.markReprocessing.mockReset().mockResolvedValue({ ok: true, replacing: false });
+  server.discard.mockReset().mockResolvedValue({ ok: true, outcome: "discarded" });
+  server.reconcile.mockReset().mockResolvedValue({ ok: true, outcome: "nothing" });
   nav.refresh.mockReset();
 });
 
@@ -176,8 +205,9 @@ describe("UploadWidget — устойчивость к обрыву связи",
   it("успешная загрузка отмечает эпизод обрабатываемым — с id ЭТОЙ загрузки", async () => {
     await startUpload();
     await finishChunks();
-    // По id загрузки сервер узнаёт, какой ассет Mux из неё сделал.
-    expect(server.markReprocessing).toHaveBeenCalledWith("up-1");
+    // По id загрузки сервер узнаёт, какой ассет Mux из неё сделал; второй
+    // аргумент — что ответил первый шаг: замена это или нет (#542).
+    expect(server.markReprocessing).toHaveBeenCalledWith("up-1", false);
     expect(screen.queryByText(tw.uploadFailed)).toBeNull();
   });
 
@@ -307,7 +337,7 @@ describe("UploadWidget — ошибки говорят на языке адми�
     await click(tw.tryAgain);
 
     expect(server.markReprocessing).toHaveBeenCalledTimes(2);
-    expect(server.markReprocessing).toHaveBeenLastCalledWith("up-1");
+    expect(server.markReprocessing).toHaveBeenLastCalledWith("up-1", false);
     // Ни новой ссылки, ни новой загрузки файла.
     expect(server.createUpload).toHaveBeenCalledTimes(1);
     expect(chunk.options).toHaveLength(1);
@@ -484,56 +514,29 @@ describe("UploadWidget — после загрузки", () => {
     }
   });
 
-  it("потерянный вебхук не оставляет поллинг работать вечно", async () => {
+  it("потерянный вебхук не оставляет поллинг работать вечно — на потолке один раз спрашивает Mux", async () => {
     vi.useFakeTimers();
     try {
       await startUpload();
       await finishChunks();
 
-      // 15 минут — потолок: после него интервал глушит сам себя, даже если
-      // строка так и не перешла в ready (вебхук потерян).
+      // 60 минут — потолок (4K-мастер обрабатывается десятки минут): после
+      // него интервал глушит сам себя, даже если строка так и не перешла в
+      // ready (вебхук потерян), а вместо поллинга — одна сверка с Mux.
       await act(async () => {
-        vi.advanceTimersByTime(15 * 60_000 + 1000);
+        vi.advanceTimersByTime(59 * 60_000);
       });
+      expect(server.reconcile).not.toHaveBeenCalled();
+      await act(async () => {
+        vi.advanceTimersByTime(2 * 60_000);
+      });
+      expect(server.reconcile).toHaveBeenCalledTimes(1);
       const atCeiling = nav.refresh.mock.calls.length;
       await act(async () => {
         vi.advanceTimersByTime(120_000);
       });
       expect(nav.refresh.mock.calls.length).toBe(atCeiling);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("замена видео у ГОТОВОГО эпизода: «Готово» не раньше, чем готово НОВОЕ видео", async () => {
-    vi.useFakeTimers();
-    try {
-      // Строка: ready со старым ассетом. Сразу после загрузки страница ещё
-      // не перерисована — статус всё ещё `ready`, но он про СТАРОЕ видео.
-      // Раньше виджет читал его буквально и через секунду после загрузки
-      // объявлял «Готово», не поллил, а эпизод стоял без видео.
-      const view = await startUpload({ episodeStatus: "ready", assetId: "asset-old" });
-      await finishChunks();
-
-      expect(screen.getByText(tw.transcodingWait)).toBeTruthy();
-      expect(screen.queryByText(tw.transcodingDone)).toBeNull();
-      await act(async () => {
-        vi.advanceTimersByTime(21_000);
-      });
-      expect(nav.refresh.mock.calls.length).toBeGreaterThanOrEqual(2);
-
-      // Страница перерисовалась: строка в обработке с новым ассетом.
-      view.rerender(widget({ episodeStatus: "processing", assetId: "asset-new" }));
-      expect(screen.getByText(tw.transcodingWait)).toBeTruthy();
-
-      // Mux закончил.
-      view.rerender(widget({ episodeStatus: "ready", assetId: "asset-new" }));
-      expect(screen.getByText(tw.transcodingDone)).toBeTruthy();
-      const before = nav.refresh.mock.calls.length;
-      await act(async () => {
-        vi.advanceTimersByTime(60_000);
-      });
-      expect(nav.refresh.mock.calls.length).toBe(before);
+      expect(server.reconcile).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
@@ -571,10 +574,10 @@ describe("UploadWidget — после загрузки", () => {
   });
 });
 
-// Замена видео у готового эпизода отключает прежнее в ту же секунду, когда
-// новый файл догрузился (#512) — об этом сказано ДО нажатия.
+// Что будет при замене готового видео, сказано ДО нажатия (#512). С #542 —
+// что прежнее видео остаётся на сайте, пока новое обрабатывается.
 describe("UploadWidget — предупреждение перед заменой", () => {
-  it("у эпизода на сайте: он пропадёт с сайта до конца обработки", async () => {
+  it("у эпизода на сайте: текущее видео остаётся на сайте до переключения", async () => {
     render(widget({ episodeStatus: "ready", assetId: "asset-1", liveOnSite: true }));
     await pick(videoFile());
 
@@ -605,5 +608,319 @@ describe("UploadWidget — предупреждение перед замено�
 
     expect(server.createUpload).not.toHaveBeenCalled();
     expect(server.markReprocessing).not.toHaveBeenCalled();
+  });
+});
+
+// Замена видео у эпизода на сайте (#542): прежнее видео играет, пока новое
+// обрабатывается, и эпизод переключается сам. Виджет читает не статус
+// строки (он всё время `ready`), а «ожидающие» колонки и id ассета.
+const tu = ru.adminUi;
+
+async function startReplacement(row: Row = live()) {
+  server.createUpload.mockResolvedValue({
+    ok: true,
+    uploadUrl: "https://storage.example/upload",
+    uploadId: "up-1",
+    replacing: true,
+  });
+  server.markReprocessing.mockResolvedValue({ ok: true, replacing: true });
+  const view = render(widget(row));
+  await pick(videoFile());
+  await click(tw.replaceVideo);
+  await finishChunks();
+  return view;
+}
+
+describe("UploadWidget — замена видео без простоя (#542)", () => {
+  it("второй шаг узнаёт, что это замена — ответ первого шага", async () => {
+    await startReplacement();
+    expect(server.markReprocessing).toHaveBeenCalledWith("up-1", true);
+  });
+
+  it("T-U1: «новая версия на сайте» — только когда сменился ассет; с изменённой длительностью — строка про отметки", async () => {
+    vi.useFakeTimers();
+    try {
+      const view = await startReplacement();
+      // Страница ещё не догнала: строка прежняя. Это НЕ «отменено» и не «готово».
+      expect(screen.getByText(tu.replacementProcessingLine)).toBeTruthy();
+      expect(screen.queryByText(tw.replacementDiscarded)).toBeNull();
+      expect(screen.queryByText(tw.transcodingDone)).toBeNull();
+
+      view.rerender(widget(live({ pendingUploadId: "up-1" })));
+      view.rerender(widget(live({ pendingUploadId: "up-1", pendingAssetId: "b1" })));
+      expect(screen.getByText(tu.replacementProcessingLine)).toBeTruthy();
+
+      // Вебхук переключил строку одной записью.
+      view.rerender(widget(live({ assetId: "b1", durationSeconds: 610 })));
+      expect(screen.getByText(tw.replacementLive)).toBeTruthy();
+      expect(screen.getByRole("note").textContent).toBe(tw.durationChanged("10:00", "10:10"));
+
+      const before = nav.refresh.mock.calls.length;
+      await act(async () => {
+        vi.advanceTimersByTime(120_000);
+      });
+      expect(nav.refresh.mock.calls.length).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("T-U1: та же длительность (в пределах 2 с) — строки про отметки нет", async () => {
+    const view = await startReplacement();
+    view.rerender(widget(live({ assetId: "b1", durationSeconds: 601 })));
+    expect(screen.getByText(tw.replacementLive)).toBeTruthy();
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
+  it("T-U2: Mux не смог обработать новый файл — красная строка, прежнее видео на месте, «Скрыть»", async () => {
+    const view = await startReplacement();
+    view.rerender(widget(live({ pendingUploadId: "up-1", pendingAssetId: "b1" })));
+    view.rerender(widget(live({ pendingAssetId: "b1" })));
+
+    const line = screen.getAllByText(tu.replacementFailedLine)[0];
+    expect(line.className).toContain("text-admin-red");
+    expect(screen.getByText(tu.replacementFailed)).toBeTruthy();
+    expect(screen.getByRole("button", { name: tw.dismissNewVersion })).toBeTruthy();
+    // Проверять в Mux нечего: результат известен.
+    expect(screen.queryByRole("button", { name: tw.checkWithMux })).toBeNull();
+  });
+
+  it("T-U2: ошибка ПРЕДЫДУЩЕЙ новой версии — не про этот файл", async () => {
+    // На строке висела R·F(b0); эта загрузка заняла слот, страница ещё не догнала.
+    const view = await startReplacement(live({ pendingAssetId: "b0" }));
+    view.rerender(widget(live({ pendingAssetId: "b0" })));
+    expect(screen.queryByText(tw.replacementLive)).toBeNull();
+    expect(screen.getByText(tu.replacementProcessingLine)).toBeTruthy();
+  });
+
+  it("T-U3: более новая загрузка заняла слот — «эту загрузку заменила более новая»", async () => {
+    const view = await startReplacement();
+    view.rerender(widget(live({ pendingUploadId: "up-2" })));
+    expect(screen.getByText(tw.replacementSuperseded)).toBeTruthy();
+  });
+
+  it("T-U3: сервер сам ответил «вытеснена»", async () => {
+    server.markReprocessing.mockResolvedValue({ ok: true, replacing: true, superseded: true });
+    const view = render(widget(live()));
+    server.createUpload.mockResolvedValue({
+      ok: true,
+      uploadUrl: "https://storage.example/upload",
+      uploadId: "up-1",
+      replacing: true,
+    });
+    await pick(videoFile());
+    await click(tw.replaceVideo);
+    await finishChunks();
+    view.rerender(widget(live()));
+    expect(screen.getByText(tw.replacementSuperseded)).toBeTruthy();
+  });
+
+  it("T-U4: новую версию отменили (в другой вкладке) — «отменена», без поллинга", async () => {
+    vi.useFakeTimers();
+    try {
+      const view = await startReplacement();
+      view.rerender(widget(live({ pendingUploadId: "up-1", pendingAssetId: "b1" })));
+      view.rerender(widget(live()));
+      expect(screen.getByText(tw.replacementDiscarded)).toBeTruthy();
+      const before = nav.refresh.mock.calls.length;
+      await act(async () => {
+        vi.advanceTimersByTime(120_000);
+      });
+      expect(nav.refresh.mock.calls.length).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("T-U5: повторный заход в R·P и в R·U поллит страницу — раз в 30 секунд, не в 10", async () => {
+    vi.useFakeTimers();
+    try {
+      for (const row of [
+        live({ pendingUploadId: "u", pendingAssetId: "b" }),
+        live({ pendingUploadId: "u" }),
+      ]) {
+        nav.refresh.mockReset();
+        const view = render(widget(row));
+        await act(async () => {
+          vi.advanceTimersByTime(25_000);
+        });
+        expect(nav.refresh).not.toHaveBeenCalled();
+        await act(async () => {
+          vi.advanceTimersByTime(36_000);
+        });
+        expect(nav.refresh).toHaveBeenCalledTimes(2);
+        view.unmount();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("T-U5: эпизод на сайте без новой версии страницу не поллит", async () => {
+    vi.useFakeTimers();
+    try {
+      render(widget(live()));
+      await act(async () => {
+        vi.advanceTimersByTime(120_000);
+      });
+      expect(nav.refresh).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("T-U6: пока новая версия обрабатывается, второй файл не выбрать — и сказано почему", () => {
+    render(widget(live({ pendingUploadId: "u", pendingAssetId: "b" })));
+    const input = document.querySelector("input[type=file]") as HTMLInputElement;
+    expect(input.disabled).toBe(true);
+    expect(screen.queryByText(tw.browse)).toBeNull();
+    expect(screen.getAllByText(tw.replacementInProgress).length).toBeGreaterThan(0);
+    expect(screen.getByText(tu.replacementProcessing)).toBeTruthy();
+    expect(screen.getByText(tu.replacementProcessingLine)).toBeTruthy();
+  });
+
+  it("T-U6: сервер отказал — новая версия уже обрабатывается (другая вкладка): своя фраза и обновление страницы", async () => {
+    server.createUpload.mockResolvedValue({ ok: false, code: "replacement_in_progress" });
+    render(widget(live()));
+    await pick(videoFile());
+    await click(tw.replaceVideo);
+    expect(screen.getByRole("alert").textContent).toContain(tw.replacementInProgress);
+    expect(nav.refresh).toHaveBeenCalled();
+    expect(chunk.options).toHaveLength(0);
+  });
+
+  it("не удалось записать начало замены — своя фраза, файл не отправлялся", async () => {
+    server.createUpload.mockResolvedValue({ ok: false, code: "start_failed" });
+    render(widget(live()));
+    await pick(videoFile());
+    await click(tw.replaceVideo);
+    expect(screen.getByRole("alert").textContent).toContain(tw.startFailed);
+    expect(chunk.options).toHaveLength(0);
+  });
+
+  it("T-U7: на потолке поллинга один раз спрашивает Mux; «ещё обрабатывается» — говорит, что Mux не подтвердил", async () => {
+    vi.useFakeTimers();
+    server.reconcile.mockResolvedValue({ ok: true, outcome: "processing" });
+    try {
+      render(widget(live({ pendingUploadId: "u", pendingAssetId: "b" })));
+      expect(screen.queryByText(tw.notConfirmed)).toBeNull();
+      await act(async () => {
+        vi.advanceTimersByTime(61 * 60_000);
+      });
+      expect(server.reconcile).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(tw.notConfirmed)).toBeTruthy();
+      // Обе кнопки на месте.
+      expect(screen.getByRole("button", { name: tw.checkWithMux })).toBeTruthy();
+      expect(screen.getByRole("button", { name: tw.discardNewVersion })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("T-U7: Mux не ответил на потолке — тоже «не подтвердил»", async () => {
+    vi.useFakeTimers();
+    server.reconcile.mockResolvedValue({ ok: false, code: "mux_unavailable" });
+    try {
+      render(widget(live({ pendingUploadId: "u" })));
+      await act(async () => {
+        vi.advanceTimersByTime(61 * 60_000);
+      });
+      expect(screen.getByText(tw.notConfirmed)).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("сервер не смог спросить Mux при отметке — «не подтвердил» сразу", async () => {
+    server.markReprocessing.mockResolvedValue({ ok: true, replacing: false, unconfirmed: true });
+    const view = await startUpload();
+    await finishChunks();
+    view.rerender(widget({ episodeStatus: "processing", assetId: null }));
+    expect(screen.getByText(tw.notConfirmed)).toBeTruthy();
+  });
+});
+
+describe("UploadWidget — «Проверить в Mux» и отмена новой версии", () => {
+  it("«Проверить в Mux» спрашивает сервер и говорит, что ответил Mux", async () => {
+    render(widget(live({ pendingUploadId: "u", pendingAssetId: "b" })));
+
+    server.reconcile.mockResolvedValueOnce({ ok: true, outcome: "processing" });
+    await click(tw.checkWithMux);
+    expect(server.reconcile).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(tw.checkStillProcessing)).toBeTruthy();
+
+    server.reconcile.mockResolvedValueOnce({ ok: true, outcome: "promoted" });
+    await click(tw.checkWithMux);
+    expect(screen.getByText(tw.replacementLive)).toBeTruthy();
+
+    server.reconcile.mockResolvedValueOnce({ ok: false, code: "mux_unavailable" });
+    await click(tw.checkWithMux);
+    expect(screen.getByText(tw.checkUnavailable).className).toContain("text-admin-red");
+
+    server.reconcile.mockRejectedValueOnce(new Error("Minified React error #441"));
+    await click(tw.checkWithMux);
+    expect(screen.getByText(tw.checkUnavailable)).toBeTruthy();
+  });
+
+  it("в R·U «Проверить в Mux» есть, отмены нет — отменять пока нечего", async () => {
+    render(widget(live({ pendingUploadId: "u" })));
+    expect(screen.getByText(tu.replacementUploading)).toBeTruthy();
+    server.reconcile.mockResolvedValueOnce({ ok: true, outcome: "uploading" });
+    await click(tw.checkWithMux);
+    expect(screen.getByText(tw.checkStillUploading)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: tw.discardNewVersion })).toBeNull();
+  });
+
+  async function confirmDiscard(label: string) {
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: label }));
+    });
+    const dialog = await screen.findByRole("alertdialog");
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: label }));
+    });
+    return dialog;
+  }
+
+  it("«Отменить новую версию» — только после подтверждения, и только показанной версии", async () => {
+    render(widget(live({ pendingUploadId: "u", pendingAssetId: "b1" })));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: tw.discardNewVersion }));
+    });
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain(tw.discardConfirm);
+    expect(server.discard).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: tw.discardNewVersion }));
+    });
+    await waitFor(() => expect(server.discard).toHaveBeenCalledWith("b1"));
+    expect(await screen.findByText(tw.replacementDiscarded)).toBeTruthy();
+  });
+
+  it("«Скрыть» у упавшей новой версии — своё подтверждение", async () => {
+    render(widget(live({ pendingAssetId: "b1" })));
+    const dialog = await confirmDiscard(tw.dismissNewVersion);
+    expect(dialog.textContent).toContain(tw.dismissConfirm);
+    await waitFor(() => expect(server.discard).toHaveBeenCalledWith("b1"));
+  });
+
+  it("отмена опоздала: версия уже на сайте — так и сказано; устаревшая страница — тоже", async () => {
+    server.discard.mockResolvedValueOnce({ ok: true, outcome: "promoted" });
+    const view = render(widget(live({ pendingUploadId: "u", pendingAssetId: "b1" })));
+    await confirmDiscard(tw.discardNewVersion);
+    expect(await screen.findByText(tw.replacementLive)).toBeTruthy();
+    view.unmount();
+
+    server.discard.mockResolvedValueOnce({ ok: false, code: "stale" });
+    render(widget(live({ pendingUploadId: "u", pendingAssetId: "b1" })));
+    await confirmDiscard(tw.discardNewVersion);
+    expect((await screen.findByText(tw.discardStale)).className).toContain("text-admin-red");
+  });
+
+  it("отмена бросила исключение — своя фраза, не текст React", async () => {
+    server.discard.mockRejectedValueOnce(new Error("Minified React error #441"));
+    render(widget(live({ pendingUploadId: "u", pendingAssetId: "b1" })));
+    await confirmDiscard(tw.discardNewVersion);
+    expect(await screen.findByText(tw.discardFailed)).toBeTruthy();
   });
 });

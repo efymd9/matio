@@ -413,7 +413,9 @@ import { deleteJobApplication } from "@/app/admin/careers/actions";
 import { deleteIdeaSubmission } from "@/app/admin/ideas/actions";
 import {
   createMuxUpload,
+  discardPendingVersion,
   markEpisodeReprocessing,
+  reconcilePendingVersion,
   updateCastCharacter,
   updateEpisodeAccess,
 } from "@/app/admin/actions";
@@ -4381,7 +4383,22 @@ describe("log audit · admin panel write failures (#512)", () => {
         status: 404,
       }),
     );
-    update.mockImplementation(failingWrite("episodes"));
+    // An episode with no video yet: the legacy mark, whose write fails.
+    const chain = {
+      from: () => chain,
+      where: () => chain,
+      limit: async () => [{ id: EPISODE_ID, status: "processing", muxPlaybackId: null, muxPendingUploadId: null }],
+    };
+    select.mockImplementation(() => chain);
+    update.mockImplementation(() => ({
+      set: () => ({
+        where: () => ({
+          returning: async () => {
+            throw driverError("episodes");
+          },
+        }),
+      }),
+    }));
     const logged = captureConsole();
 
     const result = await markEpisodeReprocessing(EPISODE_ID, "upload_dummy");
@@ -4551,6 +4568,130 @@ describe("log audit · /api/webhooks/mux (replacing a live episode's video, #542
       `mux: replacement asset errored {"episodeId":"${EPISODE_ID}","assetId":"b1"}`,
     ]);
     expect(clean(refused(), notPlayable())).toEqual([]);
+  });
+});
+
+describe("log audit · admin video replacement actions (#542)", () => {
+  // The admin's side of replacing a live episode's video: starting the
+  // replacement, finishing the upload, discarding it, asking Mux about it.
+  // What may come out: the episode id, asset ids, the error's class and
+  // Mux's HTTP status. Seeded: the driver's text (a quoted statement) and
+  // the vendor's (an echoed request).
+  const EPISODE_ID = "11111111-2222-4333-8444-000000000006";
+  const MARKERS = [MARKER_EMAIL, MARKER_NAME, MARKER_STORY];
+  const clean = (...outputs: string[]) =>
+    MARKERS.filter((m) => outputs.some((o) => o.includes(m)));
+  const vendorError = (status: number) =>
+    Object.assign(new Error(`${status} for ${MARKER_EMAIL}: ${MARKER_STORY}`), {
+      name: "InternalServerError",
+      status,
+      error: { messages: [MARKER_NAME] },
+    });
+  const driverError = () =>
+    Object.assign(new Error(`Failed query: update "episodes" set "x" = '${MARKER_STORY}' -- ${MARKER_EMAIL}`), {
+      name: "DrizzleQueryError",
+    });
+
+  /** The episode row every read returns: playable on a0, `over` applied. */
+  function row(over: Record<string, unknown> = {}) {
+    const value = {
+      id: EPISODE_ID,
+      status: "ready",
+      muxAssetId: "a0",
+      muxPlaybackId: "pb-a0",
+      muxPlaybackPolicy: "signed",
+      durationSeconds: 600,
+      muxResolutionTier: "1080p",
+      muxPendingUploadId: null,
+      muxPendingAssetId: null,
+      releasedAt: null,
+      ...over,
+    };
+    const chain = { from: () => chain, where: () => chain, limit: async () => [value] };
+    select.mockImplementation(() => chain);
+  }
+  function writes(answer: () => Promise<unknown[]>) {
+    update.mockImplementation(() => ({
+      set: () => ({ where: () => ({ returning: answer }) }),
+    }));
+  }
+
+  beforeEach(() => {
+    muxAudit.create.mockReset().mockResolvedValue({ id: "upload_dummy", url: "https://storage.example/u" });
+    muxAudit.retrieve.mockReset();
+    muxAudit.assetRetrieve.mockReset();
+  });
+
+  it("a replacement that could not be recorded: id + class, no URL handed out", async () => {
+    row();
+    writes(async () => {
+      throw driverError();
+    });
+    const logged = captureConsole();
+
+    const result = await createMuxUpload(EPISODE_ID);
+
+    expect(result).toEqual({ ok: false, code: "start_failed" });
+    expect(logged()).toBe(
+      `createMuxUpload: replacement not recorded {"episodeId":"${EPISODE_ID}","error":"DrizzleQueryError"}`,
+    );
+    expect(clean(logged(), render(result))).toEqual([]);
+  });
+
+  it("finishing an upload whose asset GET fails: id + class + status", async () => {
+    row({ status: "processing", muxAssetId: null, muxPlaybackId: null });
+    muxAudit.retrieve.mockResolvedValue({
+      id: "upload_dummy",
+      asset_id: "b1",
+      new_asset_settings: { passthrough: EPISODE_ID },
+    });
+    muxAudit.assetRetrieve.mockRejectedValue(vendorError(500));
+    writes(async () => [{ id: EPISODE_ID }]);
+    const logged = captureConsole();
+
+    const result = await markEpisodeReprocessing(EPISODE_ID, "upload_dummy");
+
+    expect(result).toEqual({ ok: true, replacing: false, unconfirmed: true });
+    expect(logged()).toBe(
+      `markEpisodeReprocessing: asset lookup failed {"episodeId":"${EPISODE_ID}","error":"InternalServerError","status":500}`,
+    );
+    expect(clean(logged())).toEqual([]);
+  });
+
+  it("a discard is logged by ids; a failed one by id + class", async () => {
+    row({ muxPendingUploadId: "u1", muxPendingAssetId: "b1" });
+    writes(async () => [{ id: EPISODE_ID }]);
+    const done = captureConsole();
+    await discardPendingVersion(EPISODE_ID, "b1");
+    expect(done()).toBe(
+      `mux: replacement discarded {"episodeId":"${EPISODE_ID}","assetId":"b1"}`,
+    );
+    vi.restoreAllMocks();
+
+    writes(async () => {
+      throw driverError();
+    });
+    const failed = captureConsole();
+    const result = await discardPendingVersion(EPISODE_ID, "b1");
+    expect(result).toEqual({ ok: false, code: "failed" });
+    expect(failed()).toBe(
+      `discardPendingVersion failed {"episodeId":"${EPISODE_ID}","error":"DrizzleQueryError"}`,
+    );
+    expect(clean(done(), failed())).toEqual([]);
+  });
+
+  it("«Проверить в Mux» whose upload GET fails: id + class + status", async () => {
+    row({ muxPendingUploadId: "u1" });
+    muxAudit.retrieve.mockRejectedValue(vendorError(503));
+    const logged = captureConsole();
+
+    const result = await reconcilePendingVersion(EPISODE_ID);
+
+    expect(result).toEqual({ ok: false, code: "mux_unavailable" });
+    expect(logged()).toBe(
+      `reconcilePendingVersion: upload lookup failed {"episodeId":"${EPISODE_ID}","error":"InternalServerError","status":503}`,
+    );
+    expect(clean(logged(), render(result))).toEqual([]);
   });
 });
 

@@ -63,7 +63,9 @@ vi.mock("@/app/admin/actions", () => {
     [
       "createMuxUpload",
       "deleteEpisode",
+      "discardPendingVersion",
       "markEpisodeReprocessing",
+      "reconcilePendingVersion",
       "updateEpisode",
       "upsertEpisodeChoices",
     ].map((name) => [name, action(name)]),
@@ -108,6 +110,9 @@ const EPISODE: Row = {
   muxAssetId: "asset-2",
   muxPlaybackId: "pb-2",
   muxPlaybackPolicy: "signed",
+  muxPendingUploadId: null,
+  muxPendingAssetId: null,
+  muxResolutionTier: "2160p",
   status: "ready",
   access: "member",
   introStartSeconds: 5,
@@ -361,7 +366,7 @@ describe("/admin/shows/[id]/seasons/[seasonId]/episodes/[episodeId]", () => {
       expect(widget.props.liveOnSite).toBe(true);
     });
 
-    it("binds both upload actions to this episode", async () => {
+    it("binds all four video actions to this episode", async () => {
       const widget = ofType(await page(), UploadWidget)[0];
       expect(widget.props.createUpload).toEqual({
         action: "createMuxUpload",
@@ -371,6 +376,69 @@ describe("/admin/shows/[id]/seasons/[seasonId]/episodes/[episodeId]", () => {
         action: "markEpisodeReprocessing",
         boundArgs: [EP2],
       });
+      expect(widget.props.discardAction).toEqual({
+        action: "discardPendingVersion",
+        boundArgs: [EP2],
+      });
+      expect(widget.props.reconcileAction).toEqual({
+        action: "reconcilePendingVersion",
+        boundArgs: [EP2],
+      });
+    });
+
+    it("tells the uploader the replacement in flight and the live length (#542)", async () => {
+      queue({
+        episode: { ...EPISODE, muxPendingUploadId: "up-9", muxPendingAssetId: "b9" },
+      });
+      const widget = ofType(await page(), UploadWidget)[0];
+      expect(widget.props).toMatchObject({
+        pendingUploadId: "up-9",
+        pendingAssetId: "b9",
+        durationSeconds: 125,
+      });
+    });
+
+    it("says the quality the site serves the video at — 4K for a 2160p asset", async () => {
+      const text = said(await page());
+      expect(text).toContain(ru.adminUi.qualityLabel);
+      expect(text).toContain("4K");
+      expect(text).not.toContain(ru.adminUi.qualityUnknownHint);
+    });
+
+    it("an asset readied before the quality was recorded: «нет данных», with why", async () => {
+      queue({ episode: { ...EPISODE, muxResolutionTier: null } });
+      const text = said(await page());
+      expect(text).toContain(ru.adminUi.qualityUnknown);
+      expect(text).toContain(ru.adminUi.qualityUnknownHint);
+    });
+
+    it("no quality line for a video the site does not serve", async () => {
+      queue({
+        episode: { ...EPISODE, status: "processing", muxPlaybackId: null, muxResolutionTier: null },
+      });
+      expect(said(await page())).not.toContain(ru.adminUi.qualityLabel);
+    });
+
+    it.each([
+      ["started", { muxPendingUploadId: "u" }, ru.adminUi.replacementUploading],
+      ["processing", { muxPendingUploadId: "u", muxPendingAssetId: "b" }, ru.adminUi.replacementProcessing],
+      ["failed", { muxPendingAssetId: "b" }, ru.adminUi.replacementFailed],
+    ])("marks a new version %s in the header — next to the live video's «Готово»", async (_l, pending, label) => {
+      queue({ episode: { ...EPISODE, ...pending } });
+      const text = said(await page());
+      expect(text).toContain(label);
+      expect(text).toContain(ru.adminUi.ready);
+    });
+
+    it("says nothing of a new version when none is in flight", async () => {
+      const text = said(await page());
+      for (const label of [
+        ru.adminUi.replacementUploading,
+        ru.adminUi.replacementProcessing,
+        ru.adminUi.replacementFailed,
+      ]) {
+        expect(text).not.toContain(label);
+      }
     });
 
     it("does not call a draft show's episode live", async () => {

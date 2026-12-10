@@ -5,10 +5,18 @@ import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 import type {
   CreateMuxUploadResult,
+  DiscardPendingVersionResult,
   MarkReprocessingResult,
+  ReconcilePendingVersionResult,
 } from "@/app/admin/actions";
-import { Spinner, adminButton } from "@/components/admin/ui";
-import { looksLikeVideoFile } from "@/lib/admin-episodes";
+import { ConfirmDeleteButton } from "@/components/admin/confirm-delete-button";
+import {
+  EpisodeReplacementBadgeView,
+  Spinner,
+  adminButton,
+} from "@/components/admin/ui";
+import { looksLikeVideoFile, replacementState } from "@/lib/admin-episodes";
+import { formatClock } from "@/lib/admin-format";
 import { useAdminT } from "@/lib/i18n/admin-client";
 
 type Status = "idle" | "preparing" | "uploading" | "uploaded" | "error";
@@ -26,8 +34,45 @@ type Failure = {
   detail: string | null;
 };
 
+// The legacy path (nothing playable): the episode is off the site until
+// Mux is done, so the page is re-read often. A replacement (#542): viewers
+// keep the old video meanwhile, so a calmer pace — a re-upload wave can
+// leave dozens of tabs polling.
 const POLL_EVERY_MS = 10_000;
-const POLL_CEILING_MS = 15 * 60_000;
+const POLL_REPLACING_MS = 30_000;
+// A 4K master can take tens of minutes. At the ceiling the widget asks Mux
+// once (reconcile) instead of polling on: a lost webhook ends here.
+const POLL_CEILING_MS = 60 * 60_000;
+// Same threshold as lib/episode-asset.ts:DURATION_CHANGE_SECONDS (a
+// server-only module): a longer change reads as a different cut.
+const DURATION_CHANGE_SECONDS = 2;
+
+/** This tab's upload: what the two server steps said about it. */
+type Run = {
+  uploadId: string;
+  replacing: boolean;
+  superseded: boolean;
+  /** The row has shown this upload as its pending one at least once —
+   *  until then an empty slot is the page not having caught up, not a
+   *  discard. */
+  seenPending: boolean;
+  /** The row before the upload: its live asset and length, and a failed
+   *  new version already on it (not this upload's). */
+  assetAtStart: string | null;
+  durationAtStart: number | null;
+  pendingAssetAtStart: string | null;
+};
+
+type Notice = { text: string; tone: "ok" | "error" };
+
+type Outcome =
+  | "processing"
+  | "ready"
+  | "errored"
+  | "live"
+  | "failed"
+  | "superseded"
+  | "discarded";
 
 function formatSize(bytes: number): string {
   if (bytes >= 1_073_741_824) return `${(bytes / 1_073_741_824).toFixed(2)} GB`;
@@ -45,19 +90,29 @@ function technicalDetail(err: unknown): string | null {
 
 // Drag-and-drop video uploader. The Mux wiring: `createUpload` mints the
 // direct-upload URL, upchunk streams the file in chunks straight to Mux, and
-// `markReprocessing` flips the episode row to `processing` only on the
-// upload `success` event (so a cancelled upload never strands the episode —
-// see app/admin/actions.ts). Everything here is the surface around that.
+// `markReprocessing` tells the server the bytes are there, on the upload
+// `success` event (so a cancelled upload never strands the episode — see
+// app/admin/actions.ts). Over a video that is already playable (#542) the
+// upload is a REPLACEMENT: the live video stays on the site, the row's
+// pending columns say where the new one stands, and the episode switches
+// by itself once Mux is done; «Проверить в Mux» and «Отменить новую версию»
+// are the ways out of a stuck one. Everything here is the surface around
+// that.
 //
-// Both actions arrive as props, bound to their episode by the page: the
+// Every action arrives as a prop, bound to its episode by the page: the
 // widget imports no server module, so it renders in a story or a test
 // without one.
 export function UploadWidget({
   episodeStatus,
   assetId,
   liveOnSite,
+  pendingUploadId,
+  pendingAssetId,
+  durationSeconds,
   createUpload: mintUpload,
   markReprocessing,
+  discardAction,
+  reconcileAction,
 }: {
   // The episode row's live status and Mux asset id, re-read on every
   // router.refresh(). This is how the widget knows transcoding finished:
@@ -71,10 +126,23 @@ export function UploadWidget({
   episodeStatus: "processing" | "ready" | "errored";
   assetId: string | null;
   /** The episode is on the public site right now (published show, ready
-   *  video) — replacing its video takes it off until processing ends. */
+   *  video). */
   liveOnSite: boolean;
+  /** The replacement of a ready video in flight (#542): the upload it was
+   *  started with, and the asset Mux made of it. */
+  pendingUploadId: string | null;
+  pendingAssetId: string | null;
+  /** The live video's length — a replacement that changes it says so. */
+  durationSeconds: number | null;
   createUpload: () => Promise<CreateMuxUploadResult>;
-  markReprocessing: (uploadId: string) => Promise<MarkReprocessingResult>;
+  markReprocessing: (
+    uploadId: string,
+    replacing: boolean,
+  ) => Promise<MarkReprocessingResult>;
+  /** «Отменить новую версию» / «Скрыть» — of the pending asset shown here. */
+  discardAction: (shownPendingAssetId: string) => Promise<DiscardPendingVersionResult>;
+  /** «Проверить в Mux». */
+  reconcileAction: () => Promise<ReconcilePendingVersionResult>;
 }) {
   const t = useAdminT();
   const router = useRouter();
@@ -87,34 +155,87 @@ export function UploadWidget({
   // Attempts left while upchunk is retrying a chunk; null when not retrying.
   const [retrying, setRetrying] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState(false);
-  // The row's asset id at the moment THIS upload started. Until the row
-  // shows something newer, its `ready` / `errored` describes the PREVIOUS
-  // video — the one being replaced — not the file just sent.
-  const [assetAtStart, setAssetAtStart] = useState<string | null>(null);
+  const [run, setRun] = useState<Run | null>(null);
+  // Mux has not confirmed the result: the mark could not ask it, or the
+  // poll ceiling's check still found it pending.
+  const [notConfirmed, setNotConfirmed] = useState(false);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [checking, setChecking] = useState(false);
   const uploadRef = useRef<{ abort: () => void } | null>(null);
   // Kept so a failed last step can be repeated without re-uploading.
   const uploadIdRef = useRef<string | null>(null);
+  const replacingRef = useRef(false);
+  // The bound action is a new function on every refresh of the page; the
+  // poll must not restart (and lose its ceiling) because of that.
+  const reconcileRef = useRef(reconcileAction);
+  useEffect(() => {
+    reconcileRef.current = reconcileAction;
+  });
 
   const isWorking = status === "preparing" || status === "uploading";
   const hasVideo = episodeStatus === "ready";
+  // The one rule (lib/admin-episodes.ts). A `ready` row always has its
+  // playback id — the invariant every write keeps — so the status stands
+  // in for it here.
+  const replacement = replacementState({
+    status: episodeStatus,
+    muxPlaybackId: hasVideo ? "" : null,
+    muxPendingUploadId: pendingUploadId,
+    muxPendingAssetId: pendingAssetId,
+  });
 
-  // After our own upload: where the NEW video stands. A row still carrying
-  // the old asset id with a non-processing status has not caught up yet —
-  // the action's refresh lands a beat after its promise resolves — and
-  // reading it literally announced «Готово» seconds after a replacement,
-  // or "Mux could not process" over a re-upload of an errored episode.
-  const rowIsFresh = episodeStatus === "processing" || assetId !== assetAtStart;
-  const outcome = rowIsFresh ? episodeStatus : "processing";
+  // Render-phase adjustment, not an effect: the first render that shows
+  // this tab's upload as the row's pending one.
+  if (run && !run.seenPending && pendingUploadId === run.uploadId) {
+    setRun({ ...run, seenPending: true });
+  }
+
+  // After our own upload: where the NEW video stands.
+  let outcome: Outcome = "processing";
+  if (run?.replacing) {
+    // A replacement: the live video never left; only the pending columns
+    // and, at the end, the asset id move.
+    if (assetId !== run.assetAtStart && episodeStatus === "ready") {
+      outcome = "live";
+    } else if (replacement === "failed" && pendingAssetId !== run.pendingAssetAtStart) {
+      outcome = "failed";
+    } else if (
+      (pendingUploadId !== null && pendingUploadId !== run.uploadId) ||
+      run.superseded
+    ) {
+      outcome = "superseded";
+    } else if (
+      run.seenPending &&
+      pendingUploadId === null &&
+      pendingAssetId === null &&
+      assetId === run.assetAtStart
+    ) {
+      outcome = "discarded";
+    }
+  } else if (run) {
+    // The legacy path. A row still carrying the old asset id with a
+    // non-processing status has not caught up yet — the action's refresh
+    // lands a beat after its promise resolves — and reading it literally
+    // announced «Готово» seconds after an upload, or "Mux could not
+    // process" over a re-upload of an errored episode.
+    const rowIsFresh = episodeStatus === "processing" || assetId !== run.assetAtStart;
+    outcome = rowIsFresh ? episodeStatus : "processing";
+  }
 
   // Is there a transcode to wait for? Either ours, just uploaded, or one
-  // found on arrival: the page was opened (or reloaded) mid-transcode.
+  // found on arrival: the page was opened (or reloaded) mid-transcode, or
+  // mid-replacement.
   const waitingOnMux =
     status === "uploaded"
       ? outcome === "processing"
       : status === "idle" &&
         !file &&
-        episodeStatus === "processing" &&
-        assetId !== null;
+        ((episodeStatus === "processing" && assetId !== null) ||
+          replacement === "uploading" ||
+          replacement === "processing");
+  const pollEvery = (status === "uploaded" ? run?.replacing : replacement !== "none")
+    ? POLL_REPLACING_MS
+    : POLL_EVERY_MS;
 
   // An upload in flight lives only in this tab's memory: a reload or a closed
   // tab loses all progress and has to start from zero.
@@ -133,18 +254,28 @@ export function UploadWidget({
   // `processing` — ready OR errored — with a ceiling so a lost webhook can't
   // leave an interval running forever. The same poll runs on a revisit, so
   // the banner's "the page will update itself" is true there too (#512).
+  // At the ceiling (#542) the widget asks Mux once instead — the way out of
+  // a lost webhook — and says so when the answer is still "not yet".
   useEffect(() => {
     if (!waitingOnMux) return;
     const startedAt = Date.now();
     const tick = setInterval(() => {
       if (Date.now() - startedAt > POLL_CEILING_MS) {
         clearInterval(tick);
+        void reconcileRef.current().then(
+          (r) => {
+            if (!r.ok || r.outcome === "processing" || r.outcome === "uploading") {
+              setNotConfirmed(true);
+            }
+          },
+          () => setNotConfirmed(true),
+        );
         return;
       }
       router.refresh();
-    }, POLL_EVERY_MS);
+    }, pollEvery);
     return () => clearInterval(tick);
-  }, [waitingOnMux, router]);
+  }, [waitingOnMux, pollEvery, router]);
 
   // Leaving the page mid-upload must not leave an orphan instance behind: it
   // holds window online/offline listeners and would resume on its own.
@@ -186,17 +317,24 @@ export function UploadWidget({
   async function finishUpload(uploadId: string) {
     setStatus("uploading");
     setFailure(null);
-    let marked = false;
+    let marked: MarkReprocessingResult = { ok: false };
     let detail: string | null = null;
     try {
-      marked = (await markReprocessing(uploadId)).ok;
+      marked = await markReprocessing(uploadId, replacingRef.current);
     } catch (err) {
       detail = technicalDetail(err);
     }
-    if (!marked) {
+    if (!marked.ok) {
       fail("mark", t.uploadWidget.uploadFinishedButMarkFailed, detail);
       return;
     }
+    const answer = marked;
+    setRun((r) =>
+      r && r.uploadId === uploadId
+        ? { ...r, replacing: answer.replacing, superseded: answer.superseded === true }
+        : r,
+    );
+    if (answer.unconfirmed) setNotConfirmed(true);
     setStatus("uploaded");
     // Polling (effect above) takes over from here until the webhook moves
     // the row out of `processing`.
@@ -207,7 +345,9 @@ export function UploadWidget({
     setStatus("preparing");
     setFailure(null);
     setProgress(0);
-    setAssetAtStart(assetId);
+    setNotice(null);
+    setNotConfirmed(false);
+    setRun(null);
 
     // The copy is always ours. A thrown action's message is masked in
     // production ("Minified React error #441…") and English in development;
@@ -220,11 +360,33 @@ export function UploadWidget({
       return;
     }
     if (!minted.ok) {
-      fail("start", t.uploadWidget.muxUnavailable, null);
+      if (minted.code === "replacement_in_progress") {
+        // Another tab's new version reached processing: show it.
+        router.refresh();
+        fail("start", t.uploadWidget.replacementInProgress, null);
+      } else {
+        fail(
+          "start",
+          minted.code === "start_failed"
+            ? t.uploadWidget.startFailed
+            : t.uploadWidget.muxUnavailable,
+          null,
+        );
+      }
       return;
     }
     const { uploadUrl, uploadId } = minted;
     uploadIdRef.current = uploadId;
+    replacingRef.current = minted.replacing === true;
+    setRun({
+      uploadId,
+      replacing: minted.replacing === true,
+      superseded: false,
+      seenPending: false,
+      assetAtStart: assetId,
+      durationAtStart: durationSeconds,
+      pendingAssetAtStart: pendingAssetId,
+    });
 
     setStatus("uploading");
     setRetrying(null);
@@ -280,6 +442,59 @@ export function UploadWidget({
     });
   }
 
+  // «Проверить в Mux»: the same writes the webhook would make, now.
+  async function check() {
+    setChecking(true);
+    setNotice(null);
+    let r: ReconcilePendingVersionResult;
+    try {
+      r = await reconcileAction();
+    } catch {
+      r = { ok: false, code: "failed" };
+    }
+    setChecking(false);
+    if (!r.ok) {
+      setNotice({ text: t.uploadWidget.checkUnavailable, tone: "error" });
+    } else if (r.outcome === "promoted") {
+      setNotConfirmed(false);
+      setNotice({ text: t.uploadWidget.replacementLive, tone: "ok" });
+    } else if (r.outcome === "processing") {
+      setNotice({ text: t.uploadWidget.checkStillProcessing, tone: "ok" });
+    } else if (r.outcome === "uploading") {
+      setNotice({ text: t.uploadWidget.checkStillUploading, tone: "ok" });
+    } else {
+      // failed / cleared / nothing: the refreshed page shows the state.
+      setNotConfirmed(false);
+    }
+  }
+
+  // «Отменить новую версию» / «Скрыть»: the form's action, behind the
+  // confirmation dialog. Only the pending asset shown on this page.
+  async function discard() {
+    if (!pendingAssetId) return;
+    let r: DiscardPendingVersionResult;
+    try {
+      r = await discardAction(pendingAssetId);
+    } catch {
+      r = { ok: false, code: "failed" };
+    }
+    if (r.ok) {
+      setNotConfirmed(false);
+      setNotice({
+        text:
+          r.outcome === "promoted"
+            ? t.uploadWidget.replacementLive
+            : t.uploadWidget.replacementDiscarded,
+        tone: "ok",
+      });
+    } else {
+      setNotice({
+        text: r.code === "stale" ? t.uploadWidget.discardStale : t.uploadWidget.discardFailed,
+        tone: "error",
+      });
+    }
+  }
+
   function tryAgain() {
     if (failure?.step === "mark" && uploadIdRef.current) {
       void finishUpload(uploadIdRef.current);
@@ -300,6 +515,28 @@ export function UploadWidget({
     if (inputRef.current) inputRef.current.value = "";
   }
 
+  const outcomeLines: Record<Outcome, string> = {
+    ready: t.uploadWidget.transcodingDone,
+    errored: t.uploadWidget.erroredBanner,
+    processing: run?.replacing
+      ? t.adminUi.replacementProcessingLine
+      : t.uploadWidget.transcodingWait,
+    live: t.uploadWidget.replacementLive,
+    failed: t.adminUi.replacementFailedLine,
+    superseded: t.uploadWidget.replacementSuperseded,
+    discarded: t.uploadWidget.replacementDiscarded,
+  };
+  // A replacement of another length is worth a look at the intro marks and
+  // the fork window (they were set against the old cut).
+  const from = run?.durationAtStart ?? null;
+  const durationLine =
+    outcome === "live" &&
+    from !== null &&
+    durationSeconds !== null &&
+    Math.abs(durationSeconds - from) > DURATION_CHANGE_SECONDS
+      ? t.uploadWidget.durationChanged(formatClock(from)!, formatClock(durationSeconds)!)
+      : null;
+
   const canRetry =
     status === "error" && file !== null && failure !== null && failure.step !== "file";
 
@@ -314,7 +551,7 @@ export function UploadWidget({
         // taken it by its extension.
         accept="video/*,.mkv,.mxf,.mts,.m2ts"
         className="peer sr-only"
-        disabled={isWorking}
+        disabled={isWorking || replacement === "processing"}
         onChange={(e) => pickFile(e.target.files?.[0] ?? null)}
       />
 
@@ -347,10 +584,115 @@ export function UploadWidget({
         </div>
       )}
 
+      {/* A new version of a ready video in flight (#542): the live one is
+          untouched in every state shown here. The lines below the badge
+          belong to a revisit — right after this tab's own upload the card
+          says the same thing. */}
+      {replacement !== "none" && !isWorking ? (
+        <div
+          className={`space-y-2 rounded-lg border px-3.5 py-2.5 ${
+            replacement === "failed"
+              ? "border-admin-red/30 bg-admin-red/[0.06]"
+              : replacement === "processing"
+                ? "border-admin-amber/30 bg-admin-amber/[0.06]"
+                : "border-white/10 bg-white/[0.03]"
+          }`}
+        >
+          <EpisodeReplacementBadgeView
+            state={replacement}
+            labels={{
+              uploading: t.adminUi.replacementUploading,
+              processing: t.adminUi.replacementProcessing,
+              failed: t.adminUi.replacementFailed,
+            }}
+          />
+          {status !== "uploaded" && replacement === "processing" ? (
+            <p className="text-sm leading-relaxed text-cream/85">
+              {t.adminUi.replacementProcessingLine}
+            </p>
+          ) : null}
+          {status !== "uploaded" && replacement === "failed" ? (
+            <p className="text-sm leading-relaxed text-admin-red">
+              {t.adminUi.replacementFailedLine}
+            </p>
+          ) : null}
+          {notConfirmed && replacement !== "failed" ? (
+            <p role="status" className="text-sm leading-relaxed text-admin-amber">
+              {t.uploadWidget.notConfirmed}
+            </p>
+          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            {replacement !== "failed" ? (
+              <button
+                type="button"
+                onClick={check}
+                disabled={checking}
+                aria-busy={checking}
+                className={adminButton({ variant: "ghost", size: "sm" })}
+              >
+                {checking ? <Spinner className="size-3.5" /> : null}
+                {checking ? t.uploadWidget.checking : t.uploadWidget.checkWithMux}
+              </button>
+            ) : null}
+            {pendingAssetId !== null ? (
+              <form action={discard}>
+                <ConfirmDeleteButton
+                  title={
+                    replacement === "failed"
+                      ? t.uploadWidget.dismissTitle
+                      : t.uploadWidget.discardTitle
+                  }
+                  message={
+                    replacement === "failed"
+                      ? t.uploadWidget.dismissConfirm
+                      : t.uploadWidget.discardConfirm
+                  }
+                  confirmLabel={
+                    replacement === "failed"
+                      ? t.uploadWidget.dismissNewVersion
+                      : t.uploadWidget.discardNewVersion
+                  }
+                  pendingLabel={t.uploadWidget.discarding}
+                >
+                  {replacement === "failed"
+                    ? t.uploadWidget.dismissNewVersion
+                    : t.uploadWidget.discardNewVersion}
+                </ConfirmDeleteButton>
+              </form>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+      {notice ? (
+        <p
+          role="status"
+          className={`text-sm leading-relaxed ${
+            notice.tone === "error" ? "text-admin-red" : "text-cream/85"
+          }`}
+        >
+          {notice.text}
+        </p>
+      ) : null}
+      {/* The legacy path's unconfirmed mark: Mux could not be asked. */}
+      {notConfirmed && replacement === "none" && waitingOnMux ? (
+        <p role="status" className="text-sm leading-relaxed text-admin-amber">
+          {t.uploadWidget.notConfirmed}
+        </p>
+      ) : null}
+
       {/* Drop zone — also the file picker via the wrapping label. While a
           file is selected or uploading we swap it for the detail card so
           the drop target doesn't fight the progress UI. */}
-      {!file ? (
+      {!file && replacement === "processing" ? (
+        <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-white/10 bg-black/20 px-6 py-10 text-center">
+          <span className="flex size-11 items-center justify-center rounded-full bg-white/[0.06]">
+            <UploadGlyph />
+          </span>
+          <span className="max-w-sm text-sm text-cream/70">
+            {t.uploadWidget.replacementInProgress}
+          </span>
+        </div>
+      ) : !file ? (
         <label
           htmlFor={inputId}
           onDragOver={(e) => {
@@ -424,7 +766,8 @@ export function UploadWidget({
               <p
                 role="status"
                 className={`mt-1.5 text-xs leading-relaxed ${
-                  status === "uploaded" && outcome === "errored"
+                  status === "uploaded" &&
+                  (outcome === "errored" || outcome === "failed")
                     ? "text-admin-red"
                     : "text-cream/70"
                 }`}
@@ -435,12 +778,13 @@ export function UploadWidget({
                     ? retrying !== null
                       ? t.uploadWidget.retryingChunk(retrying)
                       : t.uploadWidget.uploadingProgress(progress.toFixed(0))
-                    : outcome === "ready"
-                      ? t.uploadWidget.transcodingDone
-                      : outcome === "errored"
-                        ? t.uploadWidget.erroredBanner
-                        : t.uploadWidget.transcodingWait}
+                    : outcomeLines[outcome]}
               </p>
+              {status === "uploaded" && durationLine ? (
+                <p role="note" className="mt-1 text-xs leading-relaxed text-admin-amber">
+                  {durationLine}
+                </p>
+              ) : null}
             </div>
           )}
 

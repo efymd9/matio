@@ -8,9 +8,11 @@ import {
   Badge,
   DangerPanelView,
   EmptyState,
+  EpisodeReplacementBadgeView,
   EpisodeStatusBadgeView,
   Field,
   Panel,
+  QualityBadgeView,
   Spinner,
   adminButton,
   type BadgeTone,
@@ -114,6 +116,49 @@ export const Badges: Story = {
       // The admin's floor: no text under 11px.
       await expect(parseFloat(getComputedStyle(badge).fontSize)).toBeGreaterThanOrEqual(11);
     }
+  },
+};
+
+const REPLACEMENT_LABELS = {
+  uploading: ru.adminUi.replacementUploading,
+  processing: ru.adminUi.replacementProcessing,
+  failed: ru.adminUi.replacementFailed,
+};
+const QUALITY_LABELS = { unknown: ru.adminUi.qualityUnknown };
+
+/** Replacing a live episode's video (#542): the pending new version in
+ *  each of its states, and the quality the site serves now. */
+export const ReplacementAndQuality: Story = {
+  render: () => (
+    <div className="space-y-4">
+      <div data-testid="replacement" className="flex flex-wrap gap-2">
+        {(["none", "uploading", "processing", "failed"] as const).map((state) => (
+          <EpisodeReplacementBadgeView key={state} state={state} labels={REPLACEMENT_LABELS} />
+        ))}
+      </div>
+      <div data-testid="quality" className="flex flex-wrap gap-2">
+        {["2160p", "1440p", "1080p", "720p", null, "audio-only"].map((tier) => (
+          <QualityBadgeView key={String(tier)} tier={tier} labels={QUALITY_LABELS} />
+        ))}
+      </div>
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    // "none" draws nothing: three badges for four states.
+    await expect(canvas.getByTestId("replacement").children).toHaveLength(3);
+    for (const label of Object.values(REPLACEMENT_LABELS)) {
+      const badge = canvas.getByText(label);
+      await expect(badge).toBeVisible();
+      await expect(parseFloat(getComputedStyle(badge).fontSize)).toBeGreaterThanOrEqual(11);
+    }
+    const quality = within(canvas.getByTestId("quality"));
+    await expect(quality.getByText("4K")).toBeVisible();
+    for (const tier of ["1440p", "1080p", "720p"]) {
+      await expect(quality.getByText(tier)).toBeVisible();
+    }
+    // NULL and a tier Mux may add later both read "not recorded".
+    await expect(quality.getAllByText(ru.adminUi.qualityUnknown)).toHaveLength(2);
   },
 };
 

@@ -9,9 +9,11 @@ import {
   Badge,
   DangerPanelView,
   EmptyState,
+  EpisodeReplacementBadgeView,
   EpisodeStatusBadgeView,
   Field,
   Panel,
+  QualityBadgeView,
   Spinner,
   adminButton,
   episodeVideoState,
@@ -272,6 +274,59 @@ describe("EpisodeStatusBadgeView", () => {
       return shape;
     });
     expect(new Set(shapes).size).toBe(4);
+  });
+});
+
+describe("EpisodeReplacementBadgeView (#542)", () => {
+  const LABELS = {
+    uploading: "Загрузка новой версии начата",
+    processing: "Новая версия обрабатывается",
+    failed: "Новая версия: ошибка",
+  };
+
+  it.each([
+    ["uploading", LABELS.uploading, "text-cream/70"],
+    ["processing", LABELS.processing, "text-admin-amber"],
+    ["failed", LABELS.failed, "text-admin-red"],
+  ] as const)("%s says so in its own colour, with its own shape", (state, label, colour) => {
+    const { container } = render(<EpisodeReplacementBadgeView state={state} labels={LABELS} />);
+    const badge = container.firstElementChild!;
+    expect(badge).toHaveTextContent(label);
+    expect(badge.className).toContain(colour);
+    expect(badge.firstElementChild).not.toBeNull();
+  });
+
+  it("draws nothing when no replacement is in flight", () => {
+    const { container } = render(<EpisodeReplacementBadgeView state="none" labels={LABELS} />);
+    expect(container.firstElementChild).toBeNull();
+  });
+});
+
+describe("QualityBadgeView (#542)", () => {
+  const LABELS = { unknown: "нет данных" };
+  const badge = (tier: string | null) => {
+    const { container } = render(<QualityBadgeView tier={tier} labels={LABELS} />);
+    const el = container.firstElementChild!;
+    const out = { text: el.textContent, gold: el.className.includes("text-gold") };
+    cleanup();
+    return out;
+  };
+
+  it("2160p reads 4K, in gold", () => {
+    expect(badge("2160p")).toEqual({ text: "4K", gold: true });
+  });
+
+  it("the other tiers read as themselves, neutral", () => {
+    expect(["1440p", "1080p", "720p"].map(badge)).toEqual([
+      { text: "1440p", gold: false },
+      { text: "1080p", gold: false },
+      { text: "720p", gold: false },
+    ]);
+  });
+
+  it("no tier recorded — or one Mux adds later — reads «нет данных»", () => {
+    expect(badge(null)).toEqual({ text: "нет данных", gold: false });
+    expect(badge("audio-only")).toEqual({ text: "нет данных", gold: false });
   });
 });
 

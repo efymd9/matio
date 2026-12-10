@@ -13,14 +13,20 @@ import {
   AdminPageHeader,
   Badge,
   EmptyState,
+  EpisodeReplacementBadgeView,
   Field,
   Panel,
+  QualityBadgeView,
   adminButton,
   episodeVideoState,
 } from "@/components/admin/ui";
 import { EpisodeStatusBadge } from "@/components/admin/ui-server";
 import { Input } from "@/components/ui/input";
-import { ADMIN_NUMBER_MAX, nextEpisodeNumber } from "@/lib/admin-episodes";
+import {
+  ADMIN_NUMBER_MAX,
+  nextEpisodeNumber,
+  replacementState,
+} from "@/lib/admin-episodes";
 import { formatClock } from "@/lib/admin-format";
 import { branchesLeftBehind, countEpisodes } from "@/lib/admin-shows";
 import { BRANCH_NUMBER_FLOOR } from "@/lib/branching";
@@ -77,6 +83,10 @@ export default async function SeasonPage({
       muxAssetId: episodes.muxAssetId,
       muxPlaybackId: episodes.muxPlaybackId,
       muxPlaybackPolicy: episodes.muxPlaybackPolicy,
+      // The replacement in flight and the live quality (#542).
+      muxPendingUploadId: episodes.muxPendingUploadId,
+      muxPendingAssetId: episodes.muxPendingAssetId,
+      muxResolutionTier: episodes.muxResolutionTier,
       branchOfEpisodeId: episodes.branchOfEpisodeId,
     })
     .from(episodes)
@@ -104,6 +114,12 @@ export default async function SeasonPage({
   // Branch badge (#143): "branch of E3" when the parent sits in this season,
   // a bare "branch" otherwise (cross-season parents are legal, just rare).
   const numberById = new Map(seasonEpisodes.map((e) => [e.id, e.number]));
+  const replacementLabels = {
+    uploading: t.adminUi.replacementUploading,
+    processing: t.adminUi.replacementProcessing,
+    failed: t.adminUi.replacementFailed,
+  };
+  const qualityLabels = { unknown: t.adminUi.qualityUnknown };
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -195,6 +211,20 @@ export default async function SeasonPage({
                             episode.status,
                             !!episode.muxAssetId,
                           )}
+                        />
+                        {/* The quality the site serves (#542), and a new
+                            version in flight — the live one is untouched. */}
+                        {episode.status === "ready" && episode.muxPlaybackId ? (
+                          <span title={t.adminUi.qualityLabel}>
+                            <QualityBadgeView
+                              tier={episode.muxResolutionTier}
+                              labels={qualityLabels}
+                            />
+                          </span>
+                        ) : null}
+                        <EpisodeReplacementBadgeView
+                          state={replacementState(episode)}
+                          labels={replacementLabels}
                         />
                         {episode.branchOfEpisodeId ? (
                           <Badge tone="gold">
