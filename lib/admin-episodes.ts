@@ -109,6 +109,28 @@ export function episodeOnSite(
 
 // ─── Skip-intro markers ─────────────────────────────────────────────────
 
+/** The marks a viewer is given: none when the end mark does not fit the
+ *  video — after a replacement with a shorter cut (#542), "Skip intro"
+ *  would seek to (or past) the end. The stored marks are left alone: a
+ *  re-encode a second shorter must not erase the admin's data; filtering
+ *  at read time protects the site and the app alike. `>=` and the one
+ *  second of slack mirror parseIntroMarkers (the length is rounded). */
+export function introMarksWithin(
+  start: number | null,
+  end: number | null,
+  durationSeconds: number | null,
+): { start: number | null; end: number | null } {
+  if (
+    end !== null &&
+    durationSeconds !== null &&
+    durationSeconds > 0 &&
+    end >= durationSeconds - 1
+  ) {
+    return { start: null, end: null };
+  }
+  return { start, end };
+}
+
 /** Ceiling for a marker when the episode's length is not known yet (no
  *  video, or still processing): a day, far inside int4. */
 export const INTRO_MAX_SECONDS = 86_400;
@@ -194,4 +216,47 @@ export function looksLikeVideoFile(file: { name: string; type: string }): boolea
   const dot = file.name.lastIndexOf(".");
   if (dot < 0) return false;
   return VIDEO_EXTENSIONS.has(file.name.slice(dot + 1).toLowerCase());
+}
+
+// ─── Replacing a playable episode's video (#542) ────────────────────────
+
+/** Where a replacement of the live video stands — lib/episode-asset.ts
+ *  holds the transitions; this is what the admin is shown. Only a playable
+ *  row (ready, with a playback id) can carry one:
+ *    uploading  — the upload was started, Mux has made no asset yet (R·U)
+ *    processing — Mux is transcoding the new version (R·P)
+ *    failed     — the new version errored; the old one is still live (R·F) */
+export type ReplacementState = "none" | "uploading" | "processing" | "failed";
+
+export function replacementState(row: {
+  status: "processing" | "ready" | "errored";
+  muxPlaybackId: string | null;
+  muxPendingUploadId: string | null;
+  muxPendingAssetId: string | null;
+}): ReplacementState {
+  if (row.status !== "ready" || row.muxPlaybackId === null) return "none";
+  const upload = row.muxPendingUploadId !== null;
+  const asset = row.muxPendingAssetId !== null;
+  if (upload && asset) return "processing";
+  if (upload) return "uploading";
+  if (asset) return "failed";
+  return "none";
+}
+
+/** The label of the live video's quality: Mux's `resolution_tier`, with
+ *  2160p shown as 4K. Anything else — NULL (readied before the column
+ *  existed), 'audio-only', a value Mux adds later — reads "not recorded". */
+export type ResolutionLabelKey = "4k" | "1440p" | "1080p" | "720p" | "unknown";
+
+export function resolutionLabelKey(tier: string | null): ResolutionLabelKey {
+  switch (tier) {
+    case "2160p":
+      return "4k";
+    case "1440p":
+    case "1080p":
+    case "720p":
+      return tier;
+    default:
+      return "unknown";
+  }
 }

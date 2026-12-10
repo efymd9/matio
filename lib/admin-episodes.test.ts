@@ -5,9 +5,12 @@ import {
   INTRO_MAX_SECONDS,
   episodeNeighbours,
   episodeOnSite,
+  introMarksWithin,
   isRowNumber,
   looksLikeVideoFile,
   nextEpisodeNumber,
+  replacementState,
+  resolutionLabelKey,
   parseIntroMarkers,
 } from "./admin-episodes";
 
@@ -279,5 +282,58 @@ describe("looksLikeVideoFile — what the uploader takes", () => {
     ["an unknown extension", { name: "episode.zip", type: "application/zip" }],
   ])("refuses %s", (_label, file) => {
     expect(looksLikeVideoFile(file)).toBe(false);
+  });
+});
+
+describe("introMarksWithin — the marks a viewer is given", () => {
+  it("passes marks that fit the video through", () => {
+    expect(introMarksWithin(5, 90, 600)).toEqual({ start: 5, end: 90 });
+    expect(introMarksWithin(null, null, 600)).toEqual({ start: null, end: null });
+  });
+
+  it("hides both when the end does not fit a shorter replacement", () => {
+    expect(introMarksWithin(5, 90, 60)).toEqual({ start: null, end: null });
+    // Within the last second counts as not fitting — the length is rounded.
+    expect(introMarksWithin(5, 59, 60)).toEqual({ start: null, end: null });
+    expect(introMarksWithin(5, 58, 60)).toEqual({ start: 5, end: 58 });
+  });
+
+  it("keeps the marks when the length is not known", () => {
+    expect(introMarksWithin(5, 90, null)).toEqual({ start: 5, end: 90 });
+    expect(introMarksWithin(5, 90, 0)).toEqual({ start: 5, end: 90 });
+  });
+});
+
+describe("replacementState — what the admin is shown about a new version", () => {
+  const live = { status: "ready" as const, muxPlaybackId: "pb" };
+  it("reads the four states of a playable row", () => {
+    expect(replacementState({ ...live, muxPendingUploadId: null, muxPendingAssetId: null })).toBe("none");
+    expect(replacementState({ ...live, muxPendingUploadId: "u", muxPendingAssetId: null })).toBe("uploading");
+    expect(replacementState({ ...live, muxPendingUploadId: "u", muxPendingAssetId: "b" })).toBe("processing");
+    expect(replacementState({ ...live, muxPendingUploadId: null, muxPendingAssetId: "b" })).toBe("failed");
+  });
+
+  it("a row that is not playable carries no replacement", () => {
+    expect(
+      replacementState({ status: "processing", muxPlaybackId: null, muxPendingUploadId: "u", muxPendingAssetId: "b" }),
+    ).toBe("none");
+    expect(
+      replacementState({ status: "ready", muxPlaybackId: null, muxPendingUploadId: "u", muxPendingAssetId: null }),
+    ).toBe("none");
+  });
+});
+
+describe("resolutionLabelKey — the live quality", () => {
+  it("shows 2160p as 4K and the other tiers as they are", () => {
+    expect(resolutionLabelKey("2160p")).toBe("4k");
+    expect(resolutionLabelKey("1440p")).toBe("1440p");
+    expect(resolutionLabelKey("1080p")).toBe("1080p");
+    expect(resolutionLabelKey("720p")).toBe("720p");
+  });
+
+  it("anything else is not recorded", () => {
+    expect(resolutionLabelKey(null)).toBe("unknown");
+    expect(resolutionLabelKey("audio-only")).toBe("unknown");
+    expect(resolutionLabelKey("4320p")).toBe("unknown");
   });
 });
