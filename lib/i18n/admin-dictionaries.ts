@@ -1229,11 +1229,42 @@ export const ru = {
       "Не удалось начать загрузку: видеохостинг Mux не принял запрос. Попробуйте ещё раз через минуту.",
     markFailedHint:
       "Файл уже в Mux целиком. Нажмите «Попробовать снова» — повторим только последний шаг, загружать заново не нужно.",
+    // Замена видео без простоя (#542): прежнее видео играет, пока новое
+    // обрабатывается, и эпизод переключается сам.
     replaceLiveWarning:
-      "Эпизод сейчас опубликован. Как только новый файл загрузится, прежнее видео отключится, и эпизод пропадёт с сайта до конца обработки — обычно на несколько минут. Вернуть прежнее видео из админки нельзя.",
+      "Текущее видео остаётся на сайте, пока новое обрабатывается; эпизод переключится сам.",
     replaceReadyWarning:
-      "У эпизода уже есть готовое видео. Как только новый файл загрузится, прежнее отключится, и до конца обработки у эпизода не будет видео. Вернуть прежнее видео из админки нельзя.",
+      "Текущее видео остаётся у эпизода, пока новое обрабатывается; эпизод переключится сам.",
     replaceVideo: "Заменить видео",
+    replacementInProgress:
+      "Новая версия ещё обрабатывается. Дождитесь её или отмените.",
+    startFailed: "Не удалось начать загрузку. Попробуйте ещё раз.",
+    replacementLive: "Новая версия на сайте.",
+    replacementSuperseded: "Эту загрузку заменила более новая.",
+    replacementDiscarded: "Новая версия отменена.",
+    notConfirmed:
+      "Mux не подтвердил готовность — проверьте позже или отмените.",
+    durationChanged: (from: string, to: string) =>
+      `Длительность изменилась: ${from} → ${to} — проверьте отметки интро и развилку.`,
+    // «Проверить в Mux» и отмена новой версии.
+    checkWithMux: "Проверить в Mux",
+    checking: "Проверяем…",
+    checkStillProcessing: "Mux ещё обрабатывает новую версию.",
+    checkStillUploading: "Mux ещё ждёт файл новой версии.",
+    checkUnavailable:
+      "Не удалось связаться с Mux. Попробуйте ещё раз через минуту.",
+    discardNewVersion: "Отменить новую версию",
+    discardTitle: "Отменить новую версию?",
+    discardConfirm:
+      "Обрабатываемая новая версия будет отброшена, на сайте останется текущее видео. Файл в Mux не удаляется.",
+    dismissNewVersion: "Скрыть",
+    dismissTitle: "Скрыть сообщение об ошибке?",
+    dismissConfirm:
+      "Сообщение об ошибке новой версии исчезнет; на сайте остаётся текущее видео. Файл в Mux не удаляется.",
+    discarding: "Отменяем…",
+    discardStale:
+      "Состояние эпизода изменилось — страница обновлена, проверьте ещё раз.",
+    discardFailed: "Не удалось отменить новую версию. Попробуйте ещё раз.",
   },
   adminUi: {
     dangerZone: "Опасная зона",
@@ -1243,6 +1274,19 @@ export const ru = {
     processing: "Обработка",
     breadcrumbs: "Путь к странице",
     loading: "Загрузка…",
+    // Качество видео на сайте — resolution_tier из Mux (#542).
+    qualityLabel: "Качество на сайте",
+    qualityUnknown: "нет данных",
+    qualityUnknownHint:
+      "видео, загруженные до поддержки 4K, — не выше 1080p",
+    // Замена видео у эпизода на сайте (#542).
+    replacementUploading: "Загрузка новой версии начата",
+    replacementProcessing: "Новая версия обрабатывается",
+    replacementProcessingLine:
+      "Зрители смотрят текущую версию; эпизод переключится сам, когда новая будет готова.",
+    replacementFailed: "Новая версия: ошибка",
+    replacementFailedLine:
+      "Mux не смог обработать новый файл. На сайте осталась прежняя версия.",
   },
   // Поиск по строкам списка (RowFilter): счётчик один на все списки.
   rowFilter: {
@@ -2609,10 +2653,37 @@ export const en: AdminDict = {
     markFailedHint:
       "The whole file is already in Mux. Press “Try again” — only the last step is repeated, there is no need to upload again.",
     replaceLiveWarning:
-      "This episode is live. As soon as the new file is uploaded the current video is detached, and the episode leaves the site until processing ends — usually a few minutes. The previous video cannot be restored from the admin panel.",
+      "The current video stays live while the new one processes; the episode switches on its own.",
     replaceReadyWarning:
-      "This episode already has a ready video. As soon as the new file is uploaded the current one is detached, and the episode has no video until processing ends. The previous video cannot be restored from the admin panel.",
+      "The current video stays with the episode while the new one processes; the episode switches on its own.",
     replaceVideo: "Replace video",
+    replacementInProgress:
+      "A new version is still processing. Wait for it or discard it.",
+    startFailed: "Could not start the upload. Try again.",
+    replacementLive: "The new version is live.",
+    replacementSuperseded: "A newer upload replaced this one.",
+    replacementDiscarded: "The new version was discarded.",
+    notConfirmed:
+      "Mux has not confirmed the result — check again later or discard.",
+    durationChanged: (from: string, to: string) =>
+      `Duration changed: ${from} → ${to} — check the intro marks and the fork.`,
+    checkWithMux: "Check with Mux",
+    checking: "Checking…",
+    checkStillProcessing: "Mux is still processing the new version.",
+    checkStillUploading: "Mux is still waiting for the new version's file.",
+    checkUnavailable: "Could not reach Mux. Try again in a minute.",
+    discardNewVersion: "Discard new version",
+    discardTitle: "Discard the new version?",
+    discardConfirm:
+      "The new version being processed is dropped; the current video stays live. The file in Mux is not deleted.",
+    dismissNewVersion: "Dismiss",
+    dismissTitle: "Dismiss the error?",
+    dismissConfirm:
+      "The new version's error message goes away; the current video stays live. The file in Mux is not deleted.",
+    discarding: "Discarding…",
+    discardStale:
+      "The episode changed meanwhile — the page has been refreshed, check again.",
+    discardFailed: "Could not discard the new version. Try again.",
   },
   adminUi: {
     dangerZone: "Danger zone",
@@ -2622,6 +2693,16 @@ export const en: AdminDict = {
     processing: "Processing",
     breadcrumbs: "Breadcrumb",
     loading: "Loading…",
+    qualityLabel: "Live quality",
+    qualityUnknown: "not recorded",
+    qualityUnknownHint: "videos uploaded before 4K support are at most 1080p",
+    replacementUploading: "New version upload started",
+    replacementProcessing: "New version processing",
+    replacementProcessingLine:
+      "Viewers keep the current version; the episode switches on its own once the new one is ready.",
+    replacementFailed: "New version failed",
+    replacementFailedLine:
+      "Mux could not process the new file. The previous version is still live.",
   },
   rowFilter: {
     count: (shown: number, total: number) => `${shown} of ${total} match`,

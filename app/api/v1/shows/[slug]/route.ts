@@ -10,6 +10,7 @@ import {
   linearShowsOnly,
 } from "@/lib/api/v1";
 import { muxThumbnailUrl } from "@/lib/mux-token";
+import { introMarksWithin } from "@/lib/admin-episodes";
 
 // GET /api/v1/shows/:slug — one published show plus its ready episodes.
 //
@@ -86,6 +87,10 @@ export async function GET(
           ttlSeconds: THUMBNAIL_TTL_SECONDS,
         })
       : null;
+    // Marks that no longer fit the episode's length (a shorter re-cut,
+    // #542) are hidden — «Skip intro» would seek past the end. Read-time
+    // only; the stored marks are left alone.
+    const intro = introMarksWithin(r.introStartSeconds, r.introEndSeconds, r.durationSeconds);
     return {
       id: r.id,
       seasonNumber: r.seasonNumber,
@@ -96,8 +101,8 @@ export async function GET(
       access: r.access,
       releasedAt: r.releasedAt ? r.releasedAt.toISOString() : null,
       thumbnailUrl,
-      introStartSeconds: r.introStartSeconds,
-      introEndSeconds: r.introEndSeconds,
+      introStartSeconds: intro.start,
+      introEndSeconds: intro.end,
     };
   });
 

@@ -53,6 +53,7 @@ import {
   saveWatchSegments,
 } from "@/app/watch/actions";
 import { WATCH_SEGMENT_BUCKET_SECONDS } from "@/lib/watch-segments";
+import { clampResumeToDuration } from "@/lib/resume-position";
 
 const Paywall = dynamic(() => import("./paywall").then((m) => m.Paywall), {
   ssr: false,
@@ -194,7 +195,19 @@ type TokenPrefetch = {
   token: string;
   expiresAt: number;
   mode: "free" | "member" | null;
+  // The id the token was signed for, from the response (#542) — absent from
+  // an older deploy's body, when the episode prop's id applies.
+  playbackId?: string;
 };
+
+// The playback id a token response pairs its token with (#542). The episode's
+// video can be replaced while the page is open: the token route then signs
+// for the NEW asset and names it in the body, and the token plays only with
+// that id — so the pair always comes from the response. A body without the
+// field (a deploy from before it) keeps the id the page delivered.
+function responsePlaybackId(value: unknown, fallback: string): string {
+  return typeof value === "string" && value.length > 0 ? value : fallback;
+}
 
 type EndState = "paywall" | "signupWall" | "rateLimited" | "unavailable";
 
@@ -836,6 +849,7 @@ function EpisodePlayback({
             token: unknown;
             expiresIn: unknown;
             mode?: unknown;
+            playbackId?: unknown;
           };
           if (cancelled) return;
           if (
@@ -847,7 +861,7 @@ function EpisodePlayback({
           }
           setPlayback({
             episodeId,
-            playbackId,
+            playbackId: responsePlaybackId(data.playbackId, playbackId),
             token: data.token,
             expiresAt: Date.now() + data.expiresIn * 1000,
           });
@@ -974,6 +988,7 @@ function EpisodePlayback({
             const data = (await r.json()) as {
               token: unknown;
               expiresIn: unknown;
+              playbackId?: unknown;
             };
             if (cancelled) return;
             if (
@@ -997,9 +1012,13 @@ function EpisodePlayback({
                 wasPlayingRef.current = !el.paused;
                 mutedAtRefreshRef.current = el.muted;
               }
+              // A replaced video (#542) arrives here as a new id with its
+              // token: both go in together, on the remount this refresh
+              // already does — the restore below clamps the playhead to the
+              // new cut's length.
               setPlayback({
                 episodeId,
-                playbackId,
+                playbackId: responsePlaybackId(data.playbackId, playbackId),
                 token: data.token,
                 expiresAt: Date.now() + data.expiresIn * 1000,
               });
@@ -1146,8 +1165,11 @@ function EpisodePlayback({
     const el = videoRef.current;
     if (!el) return;
     const handler = () => {
-      if ((el.currentTime ?? 0) < resumeSeconds) {
-        el.currentTime = resumeSeconds;
+      // A saved position past the end of the video now loaded (a shorter
+      // re-cut, #542) would end the episode on arrival — clamped.
+      const target = clampResumeToDuration(resumeSeconds, el.duration);
+      if ((el.currentTime ?? 0) < target) {
+        el.currentTime = target;
       }
     };
     el.addEventListener("loadedmetadata", handler, { once: true });
@@ -1322,6 +1344,7 @@ function EpisodePlayback({
               token: unknown;
               expiresIn: unknown;
               mode?: unknown;
+              playbackId?: unknown;
             };
             if (
               typeof data.token !== "string" ||
@@ -1337,6 +1360,10 @@ function EpisodePlayback({
                 data.mode === "free" || data.mode === "member"
                   ? data.mode
                   : null,
+              playbackId: responsePlaybackId(
+                data.playbackId,
+                target.playbackId,
+              ),
             };
             setPrefetches((p) => ({ ...p, [targetId]: prefetched }));
           })
@@ -1720,7 +1747,11 @@ function EpisodePlayback({
               v.muted = mutedAtRefreshRef.current;
               mutedAtRefreshRef.current = null;
             }
-            if (resumeAt > (v.currentTime ?? 0)) v.currentTime = resumeAt;
+            // The refresh may have brought a shorter cut (#542): a playhead
+            // past its end would fire `ended` — an advance and a `completed`
+            // save nobody earned — so it is clamped to the new length.
+            const restoreTo = clampResumeToDuration(resumeAt, v.duration);
+            if (restoreTo > (v.currentTime ?? 0)) v.currentTime = restoreTo;
             if (wasPlayingRef.current) {
               // The remounted element has no gesture blessing — if the
               // unmuted restore is denied, continue muted rather than
@@ -1903,7 +1934,7 @@ function EpisodePlayback({
               if (prefetched && prefetched.expiresAt > Date.now() + 5_000) {
                 setPlayback({
                   episodeId: target.id,
-                  playbackId: target.playbackId,
+                  playbackId: prefetched.playbackId ?? target.playbackId,
                   token: prefetched.token,
                   expiresAt: prefetched.expiresAt,
                 });
@@ -2324,7 +2355,7 @@ function EpisodePlayback({
             muted
             playsInline
             preload={willPlay ? "auto" : "metadata"}
-            playbackId={e.playbackId}
+            playbackId={prefetched.playbackId ?? e.playbackId}
             tokens={{ playback: prefetched.token }}
             streamType="on-demand"
             disableTracking

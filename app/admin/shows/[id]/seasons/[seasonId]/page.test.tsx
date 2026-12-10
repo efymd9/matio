@@ -96,6 +96,9 @@ function episode(overrides: Record<string, unknown>) {
     muxAssetId: null,
     muxPlaybackId: null,
     muxPlaybackPolicy: null,
+    muxPendingUploadId: null,
+    muxPendingAssetId: null,
+    muxResolutionTier: null,
     branchOfEpisodeId: null,
     ...overrides,
   };
@@ -245,6 +248,41 @@ describe("/admin/shows/[id]/seasons/[seasonId]", () => {
       expect(said(second)).not.toContain(ru.adminUi.noVideo);
       expect(said(third)).toContain(ru.adminUi.noVideo);
       expect(said(third)).not.toContain(ru.adminUi.processing);
+    });
+
+    it("shows the quality the site serves a ready video at — and none for a video not served (#542)", async () => {
+      h.results = [
+        [SHOW],
+        [SEASON],
+        [
+          { ...EPISODES[0], muxResolutionTier: "2160p" },
+          { ...EPISODES[0], id: "ep-1b", number: 4, muxResolutionTier: null },
+          EPISODES[1],
+        ],
+      ];
+      const [fourK, unknown, transcoding] = rows(await page());
+      expect(said(fourK)).toContain("4K");
+      expect(said(unknown)).toContain(ru.adminUi.qualityUnknown);
+      expect(said(transcoding)).not.toContain(ru.adminUi.qualityUnknown);
+      expect(said(transcoding)).not.toContain("4K");
+    });
+
+    it("marks a new version in flight on a live episode's row — next to its «Готово» (#542)", async () => {
+      h.results = [
+        [SHOW],
+        [SEASON],
+        [
+          { ...EPISODES[0], muxPendingUploadId: "u", muxPendingAssetId: "b" },
+          { ...EPISODES[0], id: "ep-1b", number: 4, muxPendingAssetId: "b" },
+          { ...EPISODES[0], id: "ep-1c", number: 5 },
+        ],
+      ];
+      const [processing, failed, plain] = rows(await page());
+      expect(said(processing)).toContain(ru.adminUi.replacementProcessing);
+      expect(said(processing)).toContain(ru.adminUi.ready);
+      expect(said(failed)).toContain(ru.adminUi.replacementFailed);
+      expect(said(plain)).not.toContain(ru.adminUi.replacementProcessing);
+      expect(said(plain)).not.toContain(ru.adminUi.replacementFailed);
     });
 
     it("shows no length for an episode whose video is not ready", async () => {

@@ -13,47 +13,39 @@ vi.mock("server-only", () => ({}));
 const h = vi.hoisted(() => ({
   episode: undefined as { id: string; muxAssetId: string | null } | undefined,
   reads: 0,
-  writes: [] as Array<{ values: unknown }>,
+  writes: [] as Array<{ sql: string; params: unknown[] }>,
 }));
 
-vi.mock("@/db", () => ({
-  db: {
-    select: () => {
-      h.reads += 1;
-      const chain = {
-        from: () => chain,
-        innerJoin: () => chain,
-        where: () => chain,
-        limit: async () => (h.episode ? [h.episode] : []),
-      };
-      return chain;
+// The real Drizzle builders over a fake postgres client: a read answers the
+// episode (processing, no video yet), a write is recorded and matches.
+vi.mock("@/db", async () => {
+  const { drizzle } = await import("drizzle-orm/postgres-js");
+  const schema = await import("@/db/schema");
+  const client = {
+    options: { parsers: {}, serializers: {} },
+    unsafe(sql: string, params: unknown[]) {
+      let rows: unknown[][] = [];
+      if (sql.startsWith("select")) {
+        h.reads += 1;
+        // id, status, mux_asset_id, playback id, policy, duration, tier,
+        // pending upload, pending asset, released_at — loadEpisodeAsset's order.
+        if (h.episode) {
+          rows = [[h.episode.id, "processing", h.episode.muxAssetId, null, null, null, null, null, null, null]];
+        }
+      } else {
+        h.writes.push({ sql, params });
+        rows = [[h.episode?.id]];
+      }
+      const result = Promise.resolve(rows);
+      return Object.assign(result, { values: () => result });
     },
-    update: () => ({
-      set: (values: unknown) => ({
-        where: async () => {
-          h.writes.push({ values });
-        },
-      }),
-    }),
-  },
-}));
-vi.mock("@/db/schema", () => ({
-  episodes: {
-    id: "episodes.id",
-    muxAssetId: "episodes.mux_asset_id",
-    seasonId: "episodes.season_id",
-    releasedAt: "episodes.released_at",
-    branchOfEpisodeId: "episodes.branch_of_episode_id",
-  },
-  seasons: { id: "seasons.id", showId: "seasons.show_id" },
-  shows: { id: "shows.id", status: "shows.status", deletedAt: "shows.deleted_at" },
-}));
-vi.mock("drizzle-orm", () => ({
-  and: (...clauses: unknown[]) => clauses,
-  eq: (column: unknown, value: unknown) => ({ eq: [column, value] }),
-  inArray: (column: unknown, values: unknown) => ({ inArray: [column, values] }),
-  isNull: (column: unknown) => ({ isNull: column }),
-}));
+    // db.transaction (the first-video ready and its release stamp, #542).
+    begin(fn: (tx: unknown) => Promise<unknown>) {
+      return fn(this);
+    },
+  };
+  return { db: drizzle(client as never, { schema }) };
+});
 
 import { POST } from "./route";
 
@@ -115,13 +107,10 @@ describe("POST /api/webhooks/mux — signature verification (real SDK)", () => {
     const res = await POST(request(body, sign(body)));
 
     expect(res.status).toBe(200);
-    expect(h.writes[0]?.values).toMatchObject({
-      muxAssetId: "asset-1",
-      muxPlaybackId: "pb-1",
-      muxPlaybackPolicy: "signed",
-      durationSeconds: 2,
-      status: "ready",
-    });
+    const write = h.writes[0];
+    expect(write?.sql).toMatch(/^update "episodes" set /);
+    // duration, asset, playback id, policy, tier, status — then the WHERE.
+    expect(write?.params.slice(0, 6)).toEqual([2, "asset-1", "pb-1", "signed", null, "ready"]);
   });
 
   it("rejects a body that was changed after signing", async () => {

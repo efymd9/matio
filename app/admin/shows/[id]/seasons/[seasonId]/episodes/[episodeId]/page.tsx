@@ -13,8 +13,10 @@ import { UploadWidget } from "@/components/admin/upload-widget";
 import {
   AdminPageHeader,
   Badge,
+  EpisodeReplacementBadgeView,
   Field,
   Panel,
+  QualityBadgeView,
   adminButton,
   episodeVideoState,
 } from "@/components/admin/ui";
@@ -29,6 +31,8 @@ import {
   ADMIN_NUMBER_MAX,
   episodeNeighbours,
   episodeOnSite,
+  replacementState,
+  resolutionLabelKey,
 } from "@/lib/admin-episodes";
 import { formatClock } from "@/lib/admin-format";
 import { isChoiceTarget } from "@/lib/branching-db";
@@ -37,7 +41,9 @@ import { muxThumbnailUrl } from "@/lib/mux-token";
 import {
   createMuxUpload,
   deleteEpisode,
+  discardPendingVersion,
   markEpisodeReprocessing,
+  reconcilePendingVersion,
   updateEpisode,
   upsertEpisodeChoices,
 } from "@/app/admin/actions";
@@ -84,6 +90,10 @@ export default async function EditEpisodePage({
       muxAssetId: episodes.muxAssetId,
       muxPlaybackId: episodes.muxPlaybackId,
       muxPlaybackPolicy: episodes.muxPlaybackPolicy,
+      // The replacement in flight and the live quality (#542).
+      muxPendingUploadId: episodes.muxPendingUploadId,
+      muxPendingAssetId: episodes.muxPendingAssetId,
+      muxResolutionTier: episodes.muxResolutionTier,
       status: episodes.status,
       access: episodes.access,
       introStartSeconds: episodes.introStartSeconds,
@@ -147,6 +157,12 @@ export default async function EditEpisodePage({
   );
   const onSite = episodeOnSite(show, episode);
   const videoState = episodeVideoState(episode.status, !!episode.muxAssetId);
+  const replacement = replacementState(episode);
+  const replacementLabels = {
+    uploading: t.adminUi.replacementUploading,
+    processing: t.adminUi.replacementProcessing,
+    failed: t.adminUi.replacementFailed,
+  };
   const duration = formatClock(episode.durationSeconds);
 
   let previewThumb: string | null = null;
@@ -176,6 +192,10 @@ export default async function EditEpisodePage({
         pills={
           <>
             <EpisodeStatusBadge state={videoState} />
+            <EpisodeReplacementBadgeView
+              state={replacement}
+              labels={replacementLabels}
+            />
             {episode.branchOfEpisodeId ? (
               <Badge tone="gold">
                 {parent
@@ -287,6 +307,24 @@ export default async function EditEpisodePage({
                     {duration ?? "—"}
                   </span>
                 </MetaRow>
+                {/* Only for a video the site serves: the quality Mux
+                    stored it at (#542). */}
+                {episode.status === "ready" && episode.muxPlaybackId ? (
+                  <MetaRow label={t.adminUi.qualityLabel}>
+                    <span className="flex flex-wrap items-center gap-2">
+                      <QualityBadgeView
+                        tier={episode.muxResolutionTier}
+                        labels={{ unknown: t.adminUi.qualityUnknown }}
+                      />
+                      {resolutionLabelKey(episode.muxResolutionTier) ===
+                      "unknown" ? (
+                        <span className="text-xs text-cream/60">
+                          {t.adminUi.qualityUnknownHint}
+                        </span>
+                      ) : null}
+                    </span>
+                  </MetaRow>
+                ) : null}
               </dl>
               {/* The two Mux ids are for whoever debugs a video, not for
                   the person publishing it — one click away, out of the way. */}
@@ -317,8 +355,13 @@ export default async function EditEpisodePage({
               episodeStatus={episode.status}
               assetId={episode.muxAssetId}
               liveOnSite={onSite.open}
+              pendingUploadId={episode.muxPendingUploadId}
+              pendingAssetId={episode.muxPendingAssetId}
+              durationSeconds={episode.durationSeconds}
               createUpload={createMuxUpload.bind(null, episode.id)}
               markReprocessing={markEpisodeReprocessing.bind(null, episode.id)}
+              discardAction={discardPendingVersion.bind(null, episode.id)}
+              reconcileAction={reconcilePendingVersion.bind(null, episode.id)}
             />
           </div>
         </div>

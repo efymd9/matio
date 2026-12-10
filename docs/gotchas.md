@@ -490,7 +490,7 @@ We run `@mux/mux-node` 15 (since #157). v15's one breaking change for us is the 
 
 `app/api/webhooks/mux/signature.test.ts` runs the webhook route through the REAL SDK with locally signed bodies (valid / tampered / wrong secret / stale / no header / non-episode passthrough) — rerun it on any SDK bump; `route.test.ts` mocks `getMux()` and proves nothing about signatures.
 
-A live check on the shared account (#157, 2026-09-25) is one direct upload with a marker `passthrough` (`sdk15-test-<ms>`, deliberately not a UUID — the webhook's `resolveEpisodeFromPassthrough` answers 200 and touches no row), then `video.assets.delete` of exactly that asset id. Mux has **no delete for direct uploads**: the finished upload record stays in the account as `asset_created`, pointing at the deleted asset id — harmless (the URL is spent), don't go looking for a way to remove it.
+A live check on the shared account (#157, 2026-09-25) is one direct upload with a marker `passthrough` (`sdk15-test-<ms>`, deliberately not a UUID — the webhook's passthrough check (`loadEpisodeForPassthrough` in `lib/episode-asset.ts` since #542) answers 200 and touches no row), then `video.assets.delete` of exactly that asset id. Mux has **no delete for direct uploads**: the finished upload record stays in the account as `asset_created`, pointing at the deleted asset id — harmless (the URL is spent), don't go looking for a way to remove it.
 
 ### Free plan caps the whole account at 10 assets — `uploads.create` 400s at the cap
 
@@ -546,9 +546,25 @@ A playback ID with `policy: "public"` plays without a JWT. The Mux Player just i
 
 ### Passthrough spoof guard refuses to overwrite a different `asset_id`
 
-`resolveEpisodeFromPassthrough` in the Mux webhook handler refuses an event whose `event.data.id` differs from the episode's existing `mux_asset_id`. This blocks the "edit passthrough in the Mux dashboard to redirect events at someone else's episode" attack — but it also means a re-upload's new asset would be rejected at webhook time if the row still pointed at the old one.
+The Mux webhook refuses an event whose asset is neither the episode's own `mux_asset_id` nor its pending replacement (`lib/episode-asset.ts`, warn `… re-point …` / `video.asset.* refused`). The passthrough is editable in the Mux dashboard and the account is shared, so an event must never be able to re-point another episode at an asset it names.
 
-The workaround drives the re-upload flow: **don't clear playback fields in `createMuxUpload`**. Clear them in a separate server action (`markEpisodeReprocessing`) that the upload widget calls from upchunk's `success` event handler — i.e., only after the browser → Mux upload genuinely completed. A cancelled mid-upload then leaves the previous asset live and recoverable; the previous design's preemptive clear would leave the row stuck in `processing` forever (no later webhook could overwrite `mux_asset_id=NULL` because the next upload would only fire `asset.ready` for its own id, and the guard accepted that — but if the row had been left with the old id, the guard would have refused).
+Until #542 the guard was also why a re-upload had to CLEAR the row first (`markEpisodeReprocessing` on upchunk's `success`): the new asset would otherwise be refused against the old id — and the episode was off the site for the whole transcode. Since #542 the row says which upload it is waiting for (`mux_pending_upload_id`, written by `createMuxUpload` before a byte is sent) and which asset that became (`mux_pending_asset_id`); an event matches the replacement by asset id, by `upload_id`, or by the asset's own GET (`upload_id` + `passthrough`), and only then may it touch the row. Anything else still meets the guard — including a late event from a superseded upload (orphan, logged) and a redelivery after a manual rollback.
+
+### Mux delivers out of order, in duplicate, maybe in parallel — design every write for it
+
+Mux retries a non-2xx for 24 h (5 s per attempt), sends duplicates, and does not promise order: `video.asset.ready` can arrive before `video.asset.created`, and a short clip's `ready` can land before the browser's upchunk `success` call. Whether two events for one asset can be in flight at once is not documented, so #542 assumes they can. The rules that follow from it (`lib/episode-asset.ts`):
+
+- **Every write is one UPDATE by primary key with a guarding WHERE**, never read-then-write. Under READ COMMITTED a blocked UPDATE re-checks its WHERE against the committed row, so two parallel handlers that both read "R·U" end with one promotion and one no-op, not with a half-written row.
+- **Record intent before the race can start**: the pending upload id is written at CREATE time, so no event can arrive before the row knows what it is waiting for.
+- **Idempotency is in the WHERE**, not in an event ledger (Mux events are not claimed like Stripe's): a redelivered `ready` of an already-promoted asset matches 0 rows of the promotion and rewrites the same values on the legacy path; the first-release stamp runs only when the pre-read status was not `ready` — so the legacy ready write and its stamp commit in ONE transaction: a stamp that fails rolls the write back, and Mux's retry reads the same not-ready row and stamps (two auto-commit statements would leave the retry reading `ready` and `released_at` NULL for good).
+- **The only retryable failure is our own lookup**: when a payload carries no `upload_id` and the row has no pending asset yet, `assets.retrieve` decides; if it fails the route answers 503 and Mux tries again. Everything else answers 200, as before.
+- **The invariant** — a `ready` row always has a playback id — is checked after every step of every timeline in `lib/episode-asset.test.ts` (`-t "never nulls a playable row"`); `app/api/webhooks/mux/route.test.ts` runs the real route over a fake postgres client that evaluates the emitted SQL against one row (`lib/test-support/fake-episode-db.ts`).
+
+Whether `upload_id` is actually present in live `video.asset.*` payloads (it is optional in the SDK's types) is **not yet observed**: production check S1 after the #542 release — the answer goes here. The code does not depend on it (the asset GET is the fallback).
+
+### A playback token pairs with ONE playback id — the player must take both from the same response
+
+A signed playback JWT's `sub` is the playback id it was minted for; Mux is expected to refuse it for any other id (production check S3 after #542 confirms). Once an episode's asset can change under a viewer (#542), the player must never pair a fresh token with the playback id it had from the page: `/api/playback-token` names `playbackId` in every 200, and the player installs id + token together at the initial fetch, the refresh, the prefetch, the gapless advance and the preloader (`responsePlaybackId` in `components/watch/player.tsx` — a response without the field, from an older deployment, keeps the page's id). The swap rides existing remounts only (the refresh's `refreshNonce`); never add a `key` for it — WebKit's autoplay blessing is per element. The app always took `playbackId` from the response (`/api/v1/playback-token`).
 
 ### Mux client-side buffer behavior
 

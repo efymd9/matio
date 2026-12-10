@@ -122,7 +122,13 @@ function episodeRow(n: number, access: Access) {
 type PlayerProps = {
   mode: string;
   autoplay: boolean;
-  episodes: Array<{ id: string; tier: Access; accountTier?: Access }>;
+  episodes: Array<{
+    id: string;
+    tier: Access;
+    accountTier?: Access;
+    introStartSeconds?: number | null;
+    introEndSeconds?: number | null;
+  }>;
   accountUnlocks?: number;
   signupGate?: boolean;
   freeMode?: boolean;
@@ -143,11 +149,14 @@ function findPlayer(node: ReactNode): PlayerProps | null {
   return findPlayer(el.props.children);
 }
 
-async function render(access: Access[]): Promise<PlayerProps> {
+async function render(
+  access: Access[],
+  patch: (row: ReturnType<typeof episodeRow>, i: number) => Record<string, unknown> = (r) => r,
+): Promise<PlayerProps> {
   h.queue = [
     [{ id: "show-1", slug: "the-scarlet-oath", title: "The Scarlet Oath", orientation: "horizontal" }],
     [{ id: "season-1", number: 1, title: null }],
-    access.map((a, i) => episodeRow(i + 1, a)),
+    access.map((a, i) => patch(episodeRow(i + 1, a), i)),
     // Signed in only: the reminder form's email, then the resume point.
     [{ email: "viewer@example.invalid" }],
     [],
@@ -349,5 +358,28 @@ describe("/watch — free mode is unchanged by #462", () => {
     expect(player.mode).toBe("free");
     expect(tiers(player)).toEqual(["free", "free", "free"]);
     expect(player.accountUnlocks).toBe(0);
+  });
+});
+
+// #542: an episode's video was replaced with a shorter cut and its stored
+// intro marks now reach past the end — «Skip intro» would seek there and end
+// the episode. The player gets no marks for it; the rows are left alone.
+describe("/watch — intro marks that no longer fit are hidden (#542)", () => {
+  it("drops marks past the episode's length, keeps the ones inside it", async () => {
+    const player = await render(["free", "free", "free"], (row, i) =>
+      i === 0
+        ? { ...row, durationSeconds: 300, introStartSeconds: 280, introEndSeconds: 320 }
+        : i === 1
+          ? { ...row, durationSeconds: 600, introStartSeconds: 5, introEndSeconds: 40 }
+          : { ...row, durationSeconds: null, introStartSeconds: 5, introEndSeconds: 40 },
+    );
+
+    expect(
+      player.episodes.map((e) => [e.introStartSeconds, e.introEndSeconds]),
+    ).toEqual([
+      [null, null],
+      [5, 40],
+      [5, 40],
+    ]);
   });
 });

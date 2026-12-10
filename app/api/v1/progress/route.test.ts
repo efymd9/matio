@@ -19,7 +19,8 @@ const h = vi.hoisted(() => ({
   // What Clerk answers for the signed-in user — the heal's source of truth.
   clerkUser: vi.fn(),
   // Stored resume rows for GET, keyed "<user>/<episode>".
-  progress: new Map<string, { positionSeconds: number }>(),
+  // durationSeconds is the joined episode's current length.
+  progress: new Map<string, { positionSeconds: number; durationSeconds?: number | null }>(),
   // A one-off failure for the next watch_progress write (a non-FK error).
   failNextWrite: null as Error | null,
 }));
@@ -443,5 +444,24 @@ describe("GET /api/v1/progress — the viewer's resume point for one episode", (
 
     await expect(res.json()).resolves.toEqual({ positionSeconds: 240 });
     expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+  });
+
+  // #542: the episode's video was replaced with a shorter cut. An installed
+  // build seeks to this answer unbounded — past the end it would finish the
+  // episode on arrival.
+  it("bounds a stored position by the episode's current length (#542)", async () => {
+    h.progress.set(`user_1/${EPISODE}`, { positionSeconds: 590, durationSeconds: 400 });
+
+    const res = await GET(get(EPISODE));
+
+    await expect(res.json()).resolves.toEqual({ positionSeconds: 395 });
+  });
+
+  it("keeps a position inside the cut, and one with no known length, as stored", async () => {
+    h.progress.set(`user_1/${EPISODE}`, { positionSeconds: 240, durationSeconds: 400 });
+    await expect((await GET(get(EPISODE))).json()).resolves.toEqual({ positionSeconds: 240 });
+
+    h.progress.set(`user_1/${EPISODE}`, { positionSeconds: 590, durationSeconds: null });
+    await expect((await GET(get(EPISODE))).json()).resolves.toEqual({ positionSeconds: 590 });
   });
 });

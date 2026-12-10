@@ -28,6 +28,12 @@ const ONE_YEAR_SECONDS = 60 * 60 * 24 * 365;
 export const runtime = "nodejs";
 
 const SUBSCRIBER_TTL = 60 * 60; // 1h
+
+// Every 200 body names the playback id its token was signed for (#542): the
+// episode's video can be replaced while a viewer watches, and a token signed
+// for the new asset only plays with the new id — the player takes the pair
+// from here, never a token alone. Not a leak: the token's `sub` carries the
+// same id.
 const NO_CACHE = { "Cache-Control": "private, no-store" } as const;
 const UUID_RE = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
@@ -110,6 +116,7 @@ export async function GET(req: NextRequest) {
       token,
       expiresIn: SUBSCRIBER_TTL,
       mode: "subscriber",
+      playbackId: row.playbackId,
     }, { headers: NO_CACHE });
   }
 
@@ -189,7 +196,7 @@ export async function GET(req: NextRequest) {
     const token = signMuxPlaybackToken(row.playbackId, SUBSCRIBER_TTL);
     logToken({ result: 200, mode: "free", showId: row.showId, episodeId });
     const res = NextResponse.json(
-      { token, expiresIn: SUBSCRIBER_TTL, mode: "free" },
+      { token, expiresIn: SUBSCRIBER_TTL, mode: "free", playbackId: row.playbackId },
       { headers: NO_CACHE },
     );
     if (setCookie) {
@@ -214,7 +221,7 @@ export async function GET(req: NextRequest) {
         episodeId,
       });
       return NextResponse.json(
-        { token, expiresIn: SUBSCRIBER_TTL, mode: "member" },
+        { token, expiresIn: SUBSCRIBER_TTL, mode: "member", playbackId: row.playbackId },
         { headers: NO_CACHE },
       );
     }

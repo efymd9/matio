@@ -110,6 +110,19 @@ describe("GET /api/v1/shows/:slug", () => {
     });
   });
 
+  // #542: the video was replaced with a shorter cut and the stored marks now
+  // reach past its end — «Skip intro» would seek there. Hidden at read time.
+  it("hides intro marks that no longer fit the episode's length (#542)", async () => {
+    h.episodes = [{ ...EPISODE, durationSeconds: 300, introStartSeconds: 280, introEndSeconds: 320 }];
+    const body = await (await GET(req(), ctx())).json();
+    expect(body.episodes[0]).toMatchObject({ introStartSeconds: null, introEndSeconds: null });
+
+    // Marks inside the cut, or with no known length, come through as stored.
+    h.episodes = [{ ...EPISODE, durationSeconds: null, introStartSeconds: 280, introEndSeconds: 320 }];
+    const unknown = await (await GET(req(), ctx())).json();
+    expect(unknown.episodes[0]).toMatchObject({ introStartSeconds: 280, introEndSeconds: 320 });
+  });
+
   it("NEVER exposes a Mux playback id — only a signed thumbnail", async () => {
     // The load-bearing invariant of the whole surface: a playback id plus a
     // leaked signing key is video; a thumbnail JWT (audience 't') is not.

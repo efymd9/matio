@@ -81,7 +81,13 @@ const {
   sentryMessage: vi.fn(),
   sentryException: vi.fn(),
 }));
-vi.mock("@/db", () => ({ db: { execute, select, update, delete: del, insert } }));
+vi.mock("@/db", () => {
+  // `transaction` runs its callback on the same mocks (the Mux webhook's
+  // first-video ready writes its release stamp inside one, #542).
+  const db: Record<string, unknown> = { execute, select, update, delete: del, insert };
+  db.transaction = async (fn: (tx: unknown) => Promise<unknown>) => fn(db);
+  return { db };
+});
 vi.mock("server-only", () => ({}));
 // Sentry is the second sink these paths report to (the Clerk erasure and the
 // retention cron both send a message with tags; the #350 failure paths send
@@ -217,10 +223,21 @@ vi.mock("next/cache", () => ({
 }));
 // Mux, as the admin's upload actions reach it: spies, so a refusal can be
 // seeded with a marker the way a vendor error echoes the request.
-const muxAudit = vi.hoisted(() => ({ create: vi.fn(), retrieve: vi.fn() }));
+// The asset webhook (#542) reaches it too: `unwrap` hands back the event the
+// case seeds, and the asset's own GET is a spy whose failure can echo text.
+const muxAudit = vi.hoisted(() => ({
+  create: vi.fn(),
+  retrieve: vi.fn(),
+  assetRetrieve: vi.fn(),
+  event: null as unknown,
+}));
 vi.mock("@/lib/mux", () => ({
   getMux: () => ({
-    video: { uploads: { create: muxAudit.create, retrieve: muxAudit.retrieve } },
+    video: {
+      uploads: { create: muxAudit.create, retrieve: muxAudit.retrieve },
+      assets: { retrieve: muxAudit.assetRetrieve },
+    },
+    webhooks: { unwrap: async () => muxAudit.event },
   }),
 }));
 vi.mock("@/lib/admin", () => ({
@@ -367,6 +384,7 @@ import { GET as retentionCron } from "@/app/api/cron/retention/route";
 import { GET as readyz } from "@/app/api/readyz/route";
 import { POST as clerkWebhook } from "@/app/api/webhooks/clerk/route";
 import { POST as stripeWebhook } from "@/app/api/webhooks/stripe/route";
+import { POST as muxWebhook } from "@/app/api/webhooks/mux/route";
 import { GET as billingPortalRoute } from "@/app/api/billing-portal/route";
 import { POST as deleteAccount } from "@/app/api/v1/account/delete/route";
 import { POST as saveProgress } from "@/app/api/v1/progress/route";
@@ -401,7 +419,9 @@ import { deleteJobApplication } from "@/app/admin/careers/actions";
 import { deleteIdeaSubmission } from "@/app/admin/ideas/actions";
 import {
   createMuxUpload,
+  discardPendingVersion,
   markEpisodeReprocessing,
+  reconcilePendingVersion,
   updateCastCharacter,
   updateEpisodeAccess,
 } from "@/app/admin/actions";
@@ -4369,7 +4389,22 @@ describe("log audit · admin panel write failures (#512)", () => {
         status: 404,
       }),
     );
-    update.mockImplementation(failingWrite("episodes"));
+    // An episode with no video yet: the legacy mark, whose write fails.
+    const chain = {
+      from: () => chain,
+      where: () => chain,
+      limit: async () => [{ id: EPISODE_ID, status: "processing", muxPlaybackId: null, muxPendingUploadId: null }],
+    };
+    select.mockImplementation(() => chain);
+    update.mockImplementation(() => ({
+      set: () => ({
+        where: () => ({
+          returning: async () => {
+            throw driverError("episodes");
+          },
+        }),
+      }),
+    }));
     const logged = captureConsole();
 
     const result = await markEpisodeReprocessing(EPISODE_ID, "upload_dummy");
@@ -4379,6 +4414,321 @@ describe("log audit · admin panel write failures (#512)", () => {
       `markEpisodeReprocessing: upload lookup failed {"episodeId":"${EPISODE_ID}","error":"NotFoundError","status":404}`,
       `markEpisodeReprocessing failed {"episodeId":"${EPISODE_ID}","error":"DrizzleQueryError"}`,
     ]);
+    expect(clean(logged(), render(result))).toEqual([]);
+  });
+});
+
+describe("log audit · /api/webhooks/mux (replacing a live episode's video, #542)", () => {
+  // The webhook now logs the replacement's own story — switched, failed,
+  // not playable, the asset's GET failed, refused — and reports a changed
+  // cut to Sentry. What may come out: the episode id, asset ids, the error's
+  // class, Mux's HTTP status and seconds. Seeded below: the vendor's error
+  // text (a refusal can echo the request), and the payload's free-text
+  // fields — an errored asset's `errors.messages` quote the uploaded file,
+  // whose NAME is whatever the operator's disk called it, and `meta` is
+  // operator-editable text.
+  const EPISODE_ID = "11111111-2222-4333-8444-000000000005";
+  const MARKERS = [MARKER_EMAIL, MARKER_NAME, MARKER_STORY];
+  const clean = (...outputs: string[]) =>
+    MARKERS.filter((m) => outputs.some((o) => o.includes(m)));
+
+  /** A playable episode on asset a0, with a replacement pending. */
+  function pending(upload: string, asset: string | null) {
+    const row = {
+      id: EPISODE_ID,
+      status: "ready",
+      muxAssetId: "a0",
+      muxPlaybackId: "pb-a0",
+      muxPlaybackPolicy: "signed",
+      durationSeconds: 600,
+      muxResolutionTier: "1080p",
+      muxPendingUploadId: upload,
+      muxPendingAssetId: asset,
+      releasedAt: null,
+    };
+    const chain = { from: () => chain, where: () => chain, limit: async () => [row] };
+    select.mockImplementation(() => chain);
+  }
+  /** Every UPDATE matches one row. */
+  function writesMatch(rows: Array<{ id: string }>) {
+    update.mockImplementation(() => ({
+      set: () => ({
+        where: () => Object.assign(Promise.resolve(rows), { returning: async () => rows }),
+      }),
+    }));
+  }
+  const free = {
+    meta: { title: MARKER_STORY, creator_id: MARKER_EMAIL, external_id: MARKER_NAME },
+  };
+  function deliver(type: string, data: Record<string, unknown>) {
+    muxAudit.event = { type, data: { passthrough: EPISODE_ID, ...free, ...data } };
+    vi.stubEnv("MUX_WEBHOOK_SIGNING_SECRET", "whsec-dummy");
+    return muxWebhook(
+      new NextRequest("https://matio.test/api/webhooks/mux", { method: "POST", body: "{}" }),
+    );
+  }
+
+  beforeEach(() => {
+    muxAudit.assetRetrieve.mockReset();
+  });
+
+  it("a failed asset GET is a 503 logged by ids, class and status — not Mux's text", async () => {
+    pending("u1", null);
+    muxAudit.assetRetrieve.mockRejectedValue(
+      Object.assign(new Error(`503 for ${MARKER_EMAIL}: ${MARKER_STORY}`), {
+        name: "InternalServerError",
+        status: 503,
+        error: { messages: [MARKER_NAME] },
+      }),
+    );
+    const logged = captureConsole();
+
+    const res = await deliver("video.asset.ready", {
+      id: "b1",
+      playback_ids: [{ id: "pb-b1", policy: "signed" }],
+      duration: 590,
+    });
+
+    expect(res.status).toBe(503);
+    expect(logged()).toBe(
+      `mux: asset lookup failed {"episodeId":"${EPISODE_ID}","assetId":"b1","error":"InternalServerError","status":503}`,
+    );
+    expect(clean(logged(), await res.text())).toEqual([]);
+  });
+
+  it("the switch is logged, and a changed cut reported to Sentry, by ids and seconds only", async () => {
+    pending("u1", "b1");
+    writesMatch([{ id: EPISODE_ID }]);
+    const logged = captureConsole();
+
+    const res = await deliver("video.asset.ready", {
+      id: "b1",
+      upload_id: "u1",
+      playback_ids: [{ id: "pb-b1", policy: "signed" }],
+      duration: 590,
+      resolution_tier: "2160p",
+    });
+
+    expect(res.status).toBe(200);
+    expect(logged()).toBe(
+      `mux: episode video replaced {"episodeId":"${EPISODE_ID}","assetId":"b1","supersededAssetId":"a0","durationDeltaSeconds":-10}`,
+    );
+    expect(sentryMessage.mock.calls).toEqual([
+      [
+        "mux: replacement changed duration",
+        {
+          level: "warning",
+          tags: { episodeId: EPISODE_ID },
+          extra: { assetId: "b1", durationDeltaSeconds: -10 },
+        },
+      ],
+    ]);
+    expect(clean(logged(), render(sentryMessage.mock.calls))).toEqual([]);
+  });
+
+  it("a failed replacement is logged by ids — not the error Mux quotes about the uploaded file", async () => {
+    pending("u1", "b1");
+    writesMatch([{ id: EPISODE_ID }]);
+    const logged = captureConsole();
+
+    await deliver("video.asset.errored", {
+      id: "b1",
+      upload_id: "u1",
+      errors: { type: "invalid_input", messages: [`${MARKER_NAME} ${MARKER_EMAIL}.mov: no video stream`] },
+    });
+
+    expect(logged()).toBe(
+      `mux: replacement asset errored {"episodeId":"${EPISODE_ID}","assetId":"b1"}`,
+    );
+    expect(clean(logged())).toEqual([]);
+  });
+
+  it("a refused event and a replacement that is not playable are logged by ids and the policy", async () => {
+    // A ready for another asset on the playable row: refused.
+    pending("u1", "b1");
+    writesMatch([]);
+    const refused = captureConsole();
+    await deliver("video.asset.ready", {
+      id: "c1",
+      upload_id: "u-other",
+      playback_ids: [{ id: "pb-c1", policy: "signed" }],
+    });
+    await deliver("video.asset.errored", { id: "c1", upload_id: "u-other" });
+    expect(refused().split("\n")).toEqual([
+      `video.asset.ready would re-point episode to a different asset {"assetId":"c1","passthrough":"${EPISODE_ID}","existingMuxAssetId":"a0"}`,
+      `video.asset.errored refused {"assetId":"c1","passthrough":"${EPISODE_ID}","existingMuxAssetId":"a0"}`,
+    ]);
+    vi.restoreAllMocks();
+
+    // The pending asset arrives with a public playback id: failed, not promoted.
+    pending("u1", "b1");
+    writesMatch([{ id: EPISODE_ID }]);
+    const notPlayable = captureConsole();
+    await deliver("video.asset.ready", {
+      id: "b1",
+      upload_id: "u1",
+      playback_ids: [{ id: "pb-b1", policy: "public" }],
+    });
+    expect(notPlayable().split("\n")).toEqual([
+      `mux: replacement asset not playable {"episodeId":"${EPISODE_ID}","assetId":"b1","policy":"public"}`,
+      `mux: replacement asset errored {"episodeId":"${EPISODE_ID}","assetId":"b1"}`,
+    ]);
+    expect(clean(refused(), notPlayable())).toEqual([]);
+  });
+
+  it("a ready asset without a playback id on an episode with no video yet is logged by ids", async () => {
+    const row = {
+      id: EPISODE_ID,
+      status: "processing",
+      muxAssetId: null,
+      muxPlaybackId: null,
+      muxPlaybackPolicy: null,
+      durationSeconds: null,
+      muxResolutionTier: null,
+      muxPendingUploadId: null,
+      muxPendingAssetId: null,
+      releasedAt: null,
+    };
+    const chain = { from: () => chain, where: () => chain, limit: async () => [row] };
+    select.mockImplementation(() => chain);
+    writesMatch([{ id: EPISODE_ID }]);
+    const logged = captureConsole();
+
+    const res = await deliver("video.asset.ready", {
+      id: "b1",
+      playback_ids: [],
+      errors: { type: "invalid_input", messages: [`${MARKER_NAME} ${MARKER_EMAIL}.mov`] },
+    });
+
+    expect(res.status).toBe(200);
+    expect(update).not.toHaveBeenCalled();
+    expect(logged()).toBe(
+      `mux: ready asset without a playback id {"episodeId":"${EPISODE_ID}","assetId":"b1"}`,
+    );
+    expect(clean(logged(), await res.text())).toEqual([]);
+  });
+});
+
+describe("log audit · admin video replacement actions (#542)", () => {
+  // The admin's side of replacing a live episode's video: starting the
+  // replacement, finishing the upload, discarding it, asking Mux about it.
+  // What may come out: the episode id, asset ids, the error's class and
+  // Mux's HTTP status. Seeded: the driver's text (a quoted statement) and
+  // the vendor's (an echoed request).
+  const EPISODE_ID = "11111111-2222-4333-8444-000000000006";
+  const MARKERS = [MARKER_EMAIL, MARKER_NAME, MARKER_STORY];
+  const clean = (...outputs: string[]) =>
+    MARKERS.filter((m) => outputs.some((o) => o.includes(m)));
+  const vendorError = (status: number) =>
+    Object.assign(new Error(`${status} for ${MARKER_EMAIL}: ${MARKER_STORY}`), {
+      name: "InternalServerError",
+      status,
+      error: { messages: [MARKER_NAME] },
+    });
+  const driverError = () =>
+    Object.assign(new Error(`Failed query: update "episodes" set "x" = '${MARKER_STORY}' -- ${MARKER_EMAIL}`), {
+      name: "DrizzleQueryError",
+    });
+
+  /** The episode row every read returns: playable on a0, `over` applied. */
+  function row(over: Record<string, unknown> = {}) {
+    const value = {
+      id: EPISODE_ID,
+      status: "ready",
+      muxAssetId: "a0",
+      muxPlaybackId: "pb-a0",
+      muxPlaybackPolicy: "signed",
+      durationSeconds: 600,
+      muxResolutionTier: "1080p",
+      muxPendingUploadId: null,
+      muxPendingAssetId: null,
+      releasedAt: null,
+      ...over,
+    };
+    const chain = { from: () => chain, where: () => chain, limit: async () => [value] };
+    select.mockImplementation(() => chain);
+  }
+  function writes(answer: () => Promise<unknown[]>) {
+    update.mockImplementation(() => ({
+      set: () => ({ where: () => ({ returning: answer }) }),
+    }));
+  }
+
+  beforeEach(() => {
+    muxAudit.create.mockReset().mockResolvedValue({ id: "upload_dummy", url: "https://storage.example/u" });
+    muxAudit.retrieve.mockReset();
+    muxAudit.assetRetrieve.mockReset();
+  });
+
+  it("a replacement that could not be recorded: id + class, no URL handed out", async () => {
+    row();
+    writes(async () => {
+      throw driverError();
+    });
+    const logged = captureConsole();
+
+    const result = await createMuxUpload(EPISODE_ID);
+
+    expect(result).toEqual({ ok: false, code: "start_failed" });
+    expect(logged()).toBe(
+      `createMuxUpload: replacement not recorded {"episodeId":"${EPISODE_ID}","error":"DrizzleQueryError"}`,
+    );
+    expect(clean(logged(), render(result))).toEqual([]);
+  });
+
+  it("finishing an upload whose asset GET fails: id + class + status", async () => {
+    row({ status: "processing", muxAssetId: null, muxPlaybackId: null });
+    muxAudit.retrieve.mockResolvedValue({
+      id: "upload_dummy",
+      asset_id: "b1",
+      new_asset_settings: { passthrough: EPISODE_ID },
+    });
+    muxAudit.assetRetrieve.mockRejectedValue(vendorError(500));
+    writes(async () => [{ id: EPISODE_ID }]);
+    const logged = captureConsole();
+
+    const result = await markEpisodeReprocessing(EPISODE_ID, "upload_dummy");
+
+    expect(result).toEqual({ ok: true, replacing: false, unconfirmed: true });
+    expect(logged()).toBe(
+      `markEpisodeReprocessing: asset lookup failed {"episodeId":"${EPISODE_ID}","error":"InternalServerError","status":500}`,
+    );
+    expect(clean(logged())).toEqual([]);
+  });
+
+  it("a discard is logged by ids; a failed one by id + class", async () => {
+    row({ muxPendingUploadId: "u1", muxPendingAssetId: "b1" });
+    writes(async () => [{ id: EPISODE_ID }]);
+    const done = captureConsole();
+    await discardPendingVersion(EPISODE_ID, "b1");
+    expect(done()).toBe(
+      `mux: replacement discarded {"episodeId":"${EPISODE_ID}","assetId":"b1"}`,
+    );
+    vi.restoreAllMocks();
+
+    writes(async () => {
+      throw driverError();
+    });
+    const failed = captureConsole();
+    const result = await discardPendingVersion(EPISODE_ID, "b1");
+    expect(result).toEqual({ ok: false, code: "failed" });
+    expect(failed()).toBe(
+      `discardPendingVersion failed {"episodeId":"${EPISODE_ID}","error":"DrizzleQueryError"}`,
+    );
+    expect(clean(done(), failed())).toEqual([]);
+  });
+
+  it("«Проверить в Mux» whose upload GET fails: id + class + status", async () => {
+    row({ muxPendingUploadId: "u1" });
+    muxAudit.retrieve.mockRejectedValue(vendorError(503));
+    const logged = captureConsole();
+
+    const result = await reconcilePendingVersion(EPISODE_ID);
+
+    expect(result).toEqual({ ok: false, code: "mux_unavailable" });
+    expect(logged()).toBe(
+      `reconcilePendingVersion: upload lookup failed {"episodeId":"${EPISODE_ID}","error":"InternalServerError","status":503}`,
+    );
     expect(clean(logged(), render(result))).toEqual([]);
   });
 });

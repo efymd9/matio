@@ -52,6 +52,29 @@ export const episodes = pgTable(
     // "public" | "signed" — set from playback_ids[0].policy in the webhook.
     // Tells the hero/player whether they need a Mux JWT.
     muxPlaybackPolicy: text("mux_playback_policy"),
+    // Replacing the video of a PLAYABLE episode without downtime (#542,
+    // lib/episode-asset.ts). Both are written only while the row is playable
+    // (status 'ready' with a playback id). The admin's legacy marks
+    // (markLegacyReady / markLegacyProcessing) clear them; the webhook's
+    // legacy writes (applyLegacyReady, applyLegacyErrored, fillCreatedAsset)
+    // leave them alone, so a non-playable row with pending ids can only come
+    // from an older build — check for pending ids before any rollback
+    // (runbook «4K-мастера»).
+    //   pending_upload_id — the Mux direct upload of the replacement,
+    //     recorded when the upload is CREATED (before any byte), so even a
+    //     short clip that is ready before the browser reports the end of the
+    //     upload is recognised as this episode's replacement;
+    //   pending_asset_id — the asset Mux made of that upload. Set with the
+    //     upload id = processing; set without it = the replacement failed
+    //     (the old video stays live until the admin dismisses it).
+    // The live fields above keep serving the old asset until the new one is
+    // ready; then one conditional UPDATE switches them and clears these two.
+    muxPendingUploadId: text("mux_pending_upload_id"),
+    muxPendingAssetId: text("mux_pending_asset_id"),
+    // The live asset's Mux `resolution_tier` ('720p' … '2160p'), from the
+    // ready event. NULL = not recorded: assets readied before this column
+    // existed (at most 1080p — uploads asked for 2160p only since #545).
+    muxResolutionTier: text("mux_resolution_tier"),
     status: episodeStatus("status").notNull().default("processing"),
     access: episodeAccess("access").notNull().default("subscriber"),
     releasedAt: timestamp("released_at", { withTimezone: true }),

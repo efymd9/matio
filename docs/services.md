@@ -127,7 +127,7 @@ stripe login
 
 ## Mux (video)
 
-**Used for**: direct uploads, transcoding, signed playback, signed thumbnail stills. Webhook types we care about: `video.asset.created` (since #512 — fills an empty `mux_asset_id` on a row still `processing`, the "transcoding" state), `video.asset.ready`, `video.asset.errored`.
+**Used for**: direct uploads, transcoding, signed playback, signed thumbnail stills. Webhook types we care about: `video.asset.created` (since #512 — fills an empty `mux_asset_id` on a row still `processing`, the "transcoding" state; since #542 it also records a replacement's new asset in `mux_pending_asset_id`), `video.asset.ready` (promotes a replacement in one write, #542), `video.asset.errored`. The logic is `lib/episode-asset.ts`; the route answers 503 only when the asset lookup that decides "is this the replacement?" fails. `video.asset.deleted` is not handled (registry).
 
 **SDK**:
 - `@mux/mux-node@15` (server; since v15 the same artifact as `@mux/ts`, the old name is a v15-only alias — see gotchas → «Mux SDK 14+», move tracked in #289)

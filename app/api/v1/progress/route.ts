@@ -2,13 +2,14 @@ import { auth } from "@clerk/nextjs/server";
 import { and, eq } from "drizzle-orm";
 import type { NextRequest } from "next/server";
 import { db } from "@/db";
-import { watchProgress, type User } from "@/db/schema";
+import { episodes, watchProgress, type User } from "@/db/schema";
 import { getOrSyncCurrentUser } from "@/lib/admin";
 import type { EpisodeProgressResponse, SaveProgressResponse } from "@/lib/api/types";
 import { apiError, apiOk, appPaymentsEnabled } from "@/lib/api/v1";
 import { isForeignKeyViolation } from "@/lib/db-errors";
 import { describeError } from "@/lib/observability";
 import { isUuid } from "@/lib/is-uuid";
+import { clampResumeToDuration } from "@/lib/resume-position";
 import {
   parseWatchProgressInput,
   saveWatchProgressForUser,
@@ -59,15 +60,27 @@ export async function GET(req: NextRequest) {
   // parameter. No episode/show check: a position is the viewer's own data,
   // and whether the episode still plays is the token route's answer.
   const [row] = await db
-    .select({ positionSeconds: watchProgress.positionSeconds })
+    .select({
+      positionSeconds: watchProgress.positionSeconds,
+      durationSeconds: episodes.durationSeconds,
+    })
     .from(watchProgress)
+    .innerJoin(episodes, eq(episodes.id, watchProgress.episodeId))
     .where(and(eq(watchProgress.userId, userId), eq(watchProgress.episodeId, episodeId)))
     .limit(1);
 
   // Returned as stored, `completed` or not — the web's resume rule
   // (app/watch/[showSlug]/page.tsx). A finished episode's row holds its end,
   // and the app's RESUME_TAIL_SECONDS turns that into a start from 0:00.
-  const payload: EpisodeProgressResponse = { positionSeconds: row?.positionSeconds ?? 0 };
+  // Bounded by the episode's CURRENT length (#542): after its video was
+  // replaced with a shorter cut, a stored position can lie past the new end,
+  // and an installed build seeks there unbounded — the clamp lands it a few
+  // seconds before the end, still inside that tail rule.
+  const payload: EpisodeProgressResponse = {
+    positionSeconds: row
+      ? clampResumeToDuration(row.positionSeconds, row.durationSeconds ?? 0)
+      : 0,
+  };
   return apiOk(payload);
 }
 

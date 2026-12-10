@@ -2,6 +2,7 @@ import Link from "next/link";
 import { cva, type VariantProps } from "class-variance-authority";
 import { Icon } from "@/components/site/icon";
 import { Label } from "@/components/ui/label";
+import { resolutionLabelKey, type ReplacementState } from "@/lib/admin-episodes";
 import { cn } from "@/lib/utils";
 
 // Shared admin presentation primitives — the ONE place the panel's buttons,
@@ -312,6 +313,68 @@ export function EpisodeStatusBadgeView({
       <span className="inline-block size-1.5 rounded-full bg-cream/45" />
       {labels.none}
     </Badge>
+  );
+}
+
+/** A replacement of a live video in flight (#542) — `replacementState` in
+ *  lib/admin-episodes.ts. "none" draws nothing. */
+export type EpisodeReplacementLabels = Record<
+  Exclude<ReplacementState, "none">,
+  string
+>;
+
+/** The pending new version of a playable episode: started (neutral dot),
+ *  processing (amber spinner), failed (red cross). The live video is
+ *  unaffected in every one of them. */
+export function EpisodeReplacementBadgeView({
+  state,
+  labels,
+}: {
+  state: ReplacementState;
+  labels: EpisodeReplacementLabels;
+}) {
+  if (state === "processing") {
+    return (
+      <Badge tone="amber">
+        <Spinner className="size-3" />
+        {labels.processing}
+      </Badge>
+    );
+  }
+  if (state === "failed") {
+    return (
+      <Badge tone="red">
+        <Icon name="close" size={11} />
+        {labels.failed}
+      </Badge>
+    );
+  }
+  if (state === "uploading") {
+    return (
+      <Badge tone="neutral">
+        <span className="inline-block size-1.5 rounded-full bg-cream/45" />
+        {labels.uploading}
+      </Badge>
+    );
+  }
+  return null;
+}
+
+/** The quality the site serves an episode at: 4K in gold, the rest
+ *  neutral, "not recorded" for an asset readied before the column existed
+ *  (`resolutionLabelKey`). The tier names read the same in every language;
+ *  only "not recorded" is copy. */
+export function QualityBadgeView({
+  tier,
+  labels,
+}: {
+  tier: string | null;
+  labels: { unknown: string };
+}) {
+  const key = resolutionLabelKey(tier);
+  if (key === "4k") return <Badge tone="gold">4K</Badge>;
+  return (
+    <Badge tone="neutral">{key === "unknown" ? labels.unknown : key}</Badge>
   );
 }
 
