@@ -195,7 +195,7 @@ export default async function RootLayout({
               >
                 Skip to content
               </a>
-              <SiteHeader authSlot={<UserMenu />} paymentsEnabled={paymentsOn} />
+              <SiteHeader authSlot={<UserMenu />} />
               <div id="main-content">
                 {children}
               </div>

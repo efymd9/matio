@@ -19,7 +19,6 @@ export const en = {
   header: {
     home: "matio home",
     browse: "Browse",
-    subscribe: "Subscribe",
     search: "Search",
     signIn: "Sign in",
     signUp: "Sign up",

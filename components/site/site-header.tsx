@@ -12,21 +12,16 @@ import { Icon } from "./icon";
 // Sticky transparent → frosted-dark header. Hides on /watch (immersive
 // fullscreen player) and /admin (own nav).
 //
+// No Subscribe link here (#549, owner): everything about the subscription
+// sits behind the profile icon — the account menu's "Manage subscription"
+// (components/site/user-menu.tsx) — and the footer keeps its own link.
+//
 // Split into outer (route gating) + inner (scroll state) because React 19's
 // `react-hooks/set-state-in-effect` rule forbids the initialize-from-window
 // pattern via useEffect+setState. useSyncExternalStore is the documented
 // replacement, but hooks must run unconditionally — so we keep the scroll
 // subscription off /watch + /admin by mounting the inner only when needed.
-export function SiteHeader({
-  authSlot,
-  paymentsEnabled,
-}: {
-  authSlot: React.ReactNode;
-  // Server-read payments kill-switch (lib/free-mode.ts, passed from the
-  // layout — this is a client component and can't read the env itself).
-  // Off → the Subscribe nav links are hidden.
-  paymentsEnabled: boolean;
-}) {
+export function SiteHeader({ authSlot }: { authSlot: React.ReactNode }) {
   const pathname = usePathname();
   const hidden =
     pathname?.startsWith("/watch") || pathname?.startsWith("/admin");
@@ -44,7 +39,6 @@ export function SiteHeader({
   return (
     <SiteHeaderContent
       authSlot={authSlot}
-      paymentsEnabled={paymentsEnabled}
       mobileHidden={showDetail}
       minimal={minimal}
     />
@@ -64,12 +58,10 @@ function getScrolledServerSnapshot() {
 
 function SiteHeaderContent({
   authSlot,
-  paymentsEnabled,
   mobileHidden = false,
   minimal = false,
 }: {
   authSlot: React.ReactNode;
-  paymentsEnabled: boolean;
   mobileHidden?: boolean;
   // Logo only: no nav, no account slot, no menu.
   minimal?: boolean;
@@ -124,25 +116,13 @@ function SiteHeaderContent({
               <NavLink href="/press" active={pathname === "/press"}>
                 {t.footer.press}
               </NavLink>
-              {/* No prefetch: for a signed-out visitor proxy.ts answers
-                  /subscribe with a 307 to Clerk's origin, and the prefetch
-                  fetch dies on CORS as an unhandled "Failed to fetch" (#259). */}
-              {paymentsEnabled && (
-                <NavLink
-                  href="/subscribe"
-                  active={pathname === "/subscribe"}
-                  prefetch={false}
-                >
-                  {t.header.subscribe}
-                </NavLink>
-              )}
             </nav>
             <div className="ml-auto flex items-center gap-3 sm:gap-4">
               {authSlot}
               {/* Mobile-only nav disclosure — without it phones can't reach
-                  /about or /subscribe from the header (the inline nav above is
+                  /about or /press from the header (the inline nav above is
                   tablet:flex-gated). Desktop/tablet hides the trigger. */}
-              <MobileNavMenu t={t} paymentsEnabled={paymentsEnabled} />
+              <MobileNavMenu t={t} />
             </div>
           </>
         )}
@@ -154,19 +134,15 @@ function SiteHeaderContent({
 function NavLink({
   href,
   active,
-  prefetch,
   children,
 }: {
   href: string;
   active: boolean;
-  // `false` only — left out, next/link keeps its default viewport prefetch.
-  prefetch?: false;
   children: React.ReactNode;
 }) {
   return (
     <Link
       href={href}
-      prefetch={prefetch}
       className={cn(
         "-my-2 px-2 py-2 transition-colors",
         active
@@ -179,13 +155,7 @@ function NavLink({
   );
 }
 
-function MobileNavMenu({
-  t,
-  paymentsEnabled,
-}: {
-  t: ReturnType<typeof useT>;
-  paymentsEnabled: boolean;
-}) {
+function MobileNavMenu({ t }: { t: ReturnType<typeof useT> }) {
   return (
     <Menu.Root>
       <Menu.Trigger
@@ -218,16 +188,6 @@ function MobileNavMenu({
             >
               {t.footer.press}
             </Menu.Item>
-            {paymentsEnabled && (
-              <Menu.Item
-                closeOnClick
-                className="block rounded-md px-3 py-2.5 text-sm font-medium text-cream/85 outline-none transition-colors data-[highlighted]:bg-cream/8 data-[highlighted]:text-cream"
-                // Same rule as the desktop nav link above (#259).
-                render={<Link href="/subscribe" prefetch={false} />}
-              >
-                {t.header.subscribe}
-              </Menu.Item>
-            )}
           </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>
