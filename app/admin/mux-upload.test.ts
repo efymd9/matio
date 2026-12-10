@@ -621,6 +621,21 @@ describe("markEpisodeReprocessing — the legacy path (nothing playable)", () =>
     expect(h.row!.released_at).not.toBeNull();
   });
 
+  it("T-M9c: a release stamp that fails rolls the mark's ready write back, so the retry still stamps", async () => {
+    h.row = Er("a-old");
+    h.uploadGet.mockResolvedValue(upload("upload-1", { asset_id: "c1" }));
+    h.assetGet.mockResolvedValue(readyAsset("c1"));
+
+    h.failWhen = /"released_at" = \$1/;
+    expect(await markEpisodeReprocessing(E, "upload-1")).toMatchObject({ ok: false });
+    expect(h.row).toEqual(Er("a-old"));
+
+    h.failWhen = null;
+    expect(await markEpisodeReprocessing(E, "upload-1")).toEqual({ ok: true, replacing: false });
+    expect(h.row).toMatchObject({ status: "ready", mux_asset_id: "c1" });
+    expect(h.row!.released_at).not.toBeNull();
+  });
+
   it("T-M9b: an errored row whose new clip errored too — E(c1)", async () => {
     h.row = Er("a-old");
     h.uploadGet.mockResolvedValue(upload("upload-1", { asset_id: "c1" }));

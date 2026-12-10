@@ -413,15 +413,18 @@ export async function promoteReplacement(
 }
 
 // ─── W3c applyLegacyReady ───────────────────────────────────────────────
-// The pre-#542 ready write, made atomic: only onto a row with no asset or
-// with THIS asset (a redelivery). Never touches the pending columns. An
+// The pre-#542 ready write, made atomic: only onto a row with THIS asset (a
+// redelivery) or onto a row with no asset that is NOT playable — a playable
+// row whose asset id was never recorded (a seeded or hand-entered row) is
+// not re-pointed by an event that matched no replacement. Never touches the
+// pending columns. An
 // event with no playback id writes nothing — a 'ready' row without one is
 // the state no viewer path can serve.
 
 export function applyLegacyReadyModel(row: EpisodeAssetRow, ev: AssetEvent): ModelResult {
   const ok =
     typeof ev.playbackId === "string" &&
-    (row.muxAssetId === null || row.muxAssetId === ev.assetId);
+    (row.muxAssetId === ev.assetId || (row.muxAssetId === null && !isPlayable(row)));
   if (!ok) return { row, updated: false };
   return {
     row: {
@@ -451,7 +454,10 @@ export function applyLegacyReadyQuery(db: DbOrTx, episodeId: string, ev: AssetEv
     .where(
       and(
         eq(episodes.id, episodeId),
-        or(isNull(episodes.muxAssetId), eq(episodes.muxAssetId, ev.assetId)),
+        or(
+          eq(episodes.muxAssetId, ev.assetId),
+          and(isNull(episodes.muxAssetId), not(playableSql())),
+        ),
       ),
     )
     .returning(returningId);
@@ -627,7 +633,7 @@ export function markLegacyReadyModel(row: EpisodeAssetRow, ev: AssetEvent): Mode
   };
 }
 
-export function markLegacyReadyQuery(db: Db, episodeId: string, ev: AssetEvent) {
+export function markLegacyReadyQuery(db: DbOrTx, episodeId: string, ev: AssetEvent) {
   return db
     .update(episodes)
     .set({

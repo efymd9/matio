@@ -1540,8 +1540,13 @@ async function markLegacy(
     if (asset?.status === "ready" && ev && isPlayableEvent(ev)) {
       // Ready before this ran, refused by the webhook (the row still named
       // its previous asset).
-      updated = (await markLegacyReadyQuery(db, row.id, ev)).length > 0;
-      if (stampsRelease(row, updated)) await stampReleaseQuery(db, row.id);
+      // One transaction, as in applyLegacyReady: a ready write committed
+      // without its stamp would read 'ready' on the retry and never stamp.
+      updated = await db.transaction(async (tx) => {
+        const u = (await markLegacyReadyQuery(tx, row.id, ev)).length > 0;
+        if (stampsRelease(row, u)) await stampReleaseQuery(tx, row.id);
+        return u;
+      });
     } else if (asset?.status === "errored") {
       updated = (await markLegacyErroredQuery(db, row.id, assetId)).length > 0;
     } else {

@@ -162,7 +162,7 @@ describe("the SQL of every write (pinned — the models mirror these)", () => {
   it("W3c applyLegacyReady — never writes the pending columns", () => {
     const sqlText = pin(applyLegacyReadyQuery(db, E, readyEv("b1")));
     expect(sqlText).toBe(
-      `update "episodes" set "duration_seconds" = $1, "mux_asset_id" = $2, "mux_playback_id" = $3, "mux_playback_policy" = $4, "mux_resolution_tier" = $5, "status" = $6 where ("episodes"."id" = $7 and ("episodes"."mux_asset_id" is null or "episodes"."mux_asset_id" = $8)) returning "id"`,
+      `update "episodes" set "duration_seconds" = $1, "mux_asset_id" = $2, "mux_playback_id" = $3, "mux_playback_policy" = $4, "mux_resolution_tier" = $5, "status" = $6 where ("episodes"."id" = $7 and ("episodes"."mux_asset_id" = $8 or ("episodes"."mux_asset_id" is null and not ("episodes"."status" = $S and "episodes"."mux_playback_id" is not null)))) returning "id"`,
     );
     expect(sqlText).not.toContain("mux_pending");
   });
@@ -423,6 +423,26 @@ describe("model and SQL agree on the guards nothing else reaches", () => {
     const r = markLegacyErroredModel(start, "b1");
     expect(r.updated).toBe(false);
     await expectTwins(r, start, (db) => markLegacyErroredQuery(db, E, "b1"));
+  });
+
+  it("W3c never re-points a PLAYABLE row whose asset id was never recorded", async () => {
+    // A seeded or hand-entered row: ready, a playback id, no asset id. An
+    // event that matched no replacement (a superseded upload's asset, a
+    // stray) must not go live on it.
+    const start = row({ status: "ready", muxPlaybackId: "pb-seed", muxPlaybackPolicy: "signed" });
+    const r = applyLegacyReadyModel(start, readyEv("b1"));
+    expect(r).toEqual({ row: start, updated: false });
+    await expectTwins(r, start, (db) => applyLegacyReadyQuery(db, E, readyEv("b1")));
+  });
+
+  it("W3c still attaches a first asset to a row with none that is not playable", async () => {
+    for (const status of ["processing", "errored"] as const) {
+      const start = row({ status });
+      const r = applyLegacyReadyModel(start, readyEv("a1"));
+      expect(r.updated).toBe(true);
+      expect(r.row).toMatchObject({ status: "ready", muxAssetId: "a1" });
+      await expectTwins(r, start, (db) => applyLegacyReadyQuery(db, E, readyEv("a1")));
+    }
   });
 
   it("adoptReplacement refuses R·F — a failed replacement is not turned into R·U", async () => {
