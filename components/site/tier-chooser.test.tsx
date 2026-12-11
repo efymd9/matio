@@ -165,6 +165,23 @@ describe("TierChooser — perks", () => {
     expect(rows().getByText("Up to 4K · Monthly greeting")).toBeTruthy();
   });
 
+  // #555 — the point of sale says what the characters are, in both layouts,
+  // not only the Terms: fictional, AI-assisted, not real people.
+  it("greetings on: both layouts say the characters are fictional and AI-assisted", () => {
+    renderChooser({ greetings: true });
+
+    for (const view of [cards(), rows()]) {
+      const line = view.getByText(/^Greetings come from Adrian & Victoria/);
+      expect(line.textContent).toContain("fictional, AI-assisted characters from our shows");
+      expect(line.textContent).toContain("not from real people");
+    }
+  });
+
+  it("greetings off: no disclosure line", () => {
+    const { container } = renderChooser();
+    expect(container.textContent).not.toMatch(/AI-assisted/);
+  });
+
   it("two tiers: no reference to a plan that is not on sale", () => {
     const { container } = renderChooser({ tiers: [PREMIUM, SUPERFAN] });
 

@@ -31,7 +31,9 @@
 //    shows "Change plan" on /subscribe). It names no amount and no link.
 //  - Greetings (#555): what Premium and Superfan include and how to ask
 //    for one, from lib/tier-greetings.ts — the facts /terms §5 promises.
-//    Plan names only: no price, no link (the 3.1.1 rule above).
+//    Plan names only: no price, no link (the 3.1.1 rule above). Superfan
+//    is named only while it is on sale (getTierOffer) — until the tier
+//    launch, or after a rollback, the site sells Premium alone.
 //  - No `?embed=app` variant: the app opens only the three legal documents
 //    (lib/app-embed.ts), and its own support entry is the mailto in
 //    /v1/config — nothing in the app opens this page.
@@ -75,6 +77,7 @@ export default async function SupportPage() {
         </header>
         <SupportEn
           planSwitching={planSwitchAvailable(getTierOffer().tiers.length)}
+          superfanOnSale={getTierOffer().tiers.some((x) => x.key === "superfan")}
         />
         <div className="mt-12 border-t border-white/[0.06] pt-6">
           <Link
@@ -99,7 +102,13 @@ function Email() {
   );
 }
 
-function SupportEn({ planSwitching }: { planSwitching: boolean }) {
+function SupportEn({
+  planSwitching,
+  superfanOnSale,
+}: {
+  planSwitching: boolean;
+  superfanOnSale: boolean;
+}) {
   return (
     <div className="prose-legal space-y-8 text-[15px] leading-relaxed text-white/75">
       <Section id="about" title="Who we are">
@@ -215,21 +224,36 @@ function SupportEn({ planSwitching }: { planSwitching: boolean }) {
         </p>
       </Section>
 
-      <Section id="greetings" title="Greetings (Premium and Superfan)">
+      <Section
+        id="greetings"
+        title={superfanOnSale ? "Greetings (Premium and Superfan)" : "Greetings (Premium)"}
+      >
         <p>
-          The Premium and Superfan plans include video greetings from{" "}
-          {GREETINGS.characters}, the characters of our shows: one each
-          calendar month on Premium, and one more each month on Superfan. We
-          send them by email to the address of your Matio account.
+          {superfanOnSale ? (
+            <>
+              The Premium and Superfan plans include video greetings from{" "}
+              {GREETINGS.characters}, the {GREETINGS.charactersAre}: one each
+              calendar month on Premium, and one more each month on Superfan.
+            </>
+          ) : (
+            <>
+              The Premium plan includes one video greeting from{" "}
+              {GREETINGS.characters}, the {GREETINGS.charactersAre}, each
+              calendar month.
+            </>
+          )}{" "}
+          A greeting is a short video of the characters speaking in
+          character, not a message from a real person. We send greetings by email
+          to the address of your Matio account.
         </p>
         <p>
           To ask for a personal greeting, write to <Email /> from the email
           address of your account and tell us who it is for and the occasion.
-          We fulfil requests in the order they arrive &mdash; Superfan
-          requests first &mdash; normally within{" "}
-          {GREETINGS.fulfilWithinDays} days, and may decline one that is
-          unlawful or offensive, asks the characters to impersonate a real
-          person, or is for commercial use. Our{" "}
+          We fulfil requests in the order they arrive
+          {superfanOnSale ? <> &mdash; Superfan requests first &mdash;</> : ","}{" "}
+          normally within {GREETINGS.fulfilWithinDays} days, and may decline
+          one that is unlawful or offensive, asks the characters to
+          impersonate a real person, or is for commercial use. Our{" "}
           <Link href="/terms" className={linkClass}>
             Terms of Service
           </Link>{" "}

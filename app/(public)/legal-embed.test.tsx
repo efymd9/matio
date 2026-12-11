@@ -173,9 +173,17 @@ describe("«Last updated»", () => {
     expect(t).toContain("To send the video greetings your plan includes");
     expect(t).toMatch(/to read, fulfil or decline the greeting requests you email us\. Lawful basis: performance of the contract/);
     expect(t).toContain("greeting requests and the video greetings we send");
-    expect(t).toContain(
-      `Greeting requests: kept until we have fulfilled or declined them, and deleted within ${GREETINGS.requestRetentionMonths} months of the request`,
+    // The person a greeting is for is not a party to the member's contract:
+    // what a request says about them has its own basis.
+    expect(t).toMatch(
+      /To make a greeting for someone you name — .*who is not a party to your plan\. Lawful basis: legitimate interests/,
     );
+    // One promise, the one the monthly sweep keeps: a ceiling from the
+    // request, not "until fulfilled".
+    expect(t).toContain(
+      `Greeting requests: deleted within ${GREETINGS.requestRetentionMonths} months of the request — earlier if you ask us to.`,
+    );
+    expect(t).not.toContain("until we have fulfilled or declined them");
     expect(t).not.toMatch(/[$€£]\s?\d/);
   });
 });
@@ -209,10 +217,11 @@ function plain(markup: string): string {
     .replace(/\s+/g, " ");
 }
 
-// #555 — every greeting the chooser can show (TIER_GREETINGS_ENABLED=1) is a
-// promise the Terms make. The perk list is read from lib/tier-offer.ts, not
-// retyped: a greeting perk added there without a Terms sentence fails here.
-describe("/terms §5 promises what the chooser lists with greetings on", () => {
+// #555 — every line the chooser can show (TIER_GREETINGS_ENABLED=1 included)
+// is a promise the Terms make. The perk list is read from lib/tier-offer.ts,
+// not retyped: a perk added there without a Terms sentence fails here, and so
+// does a §5 sentence edited away from what the chooser still says.
+describe("/terms §5 promises what the chooser lists", () => {
   const OFFERS: (readonly ("standard" | "premium" | "superfan")[])[] = [
     ["standard", "premium", "superfan"],
     ["premium", "superfan"],
@@ -238,22 +247,42 @@ describe("/terms §5 promises what the chooser lists with greetings on", () => {
   const off = shown(false);
   const greetingPerks = [...on.keys()].filter((p) => !off.has(p));
 
-  // The Terms sentence each greeting perk promises, and the plan's list item
-  // that must carry it.
-  const PROMISE: Partial<Record<TierPerk, { plan: "Premium" | "Superfan"; text: string }>> = {
+  // The Terms sentence behind EVERY perk the chooser can show (a Record, so a
+  // new TierPerk does not compile without one), and where in §5 it sits: the
+  // intro paragraph that covers every plan, or one plan's list item.
+  type Where = "intro" | "Standard" | "Premium" | "Superfan";
+  const PROMISE: Record<TierPerk, { where: Where; text: string }> = {
+    fullLibrary: {
+      where: "intro",
+      text: "Every plan includes the full catalogue — every show and every new episode",
+    },
+    upToFullHd: { where: "Standard", text: "Video up to Full HD (1080p)" },
+    upTo4k: { where: "Premium", text: "Video up to 4K where an episode is available in 4K" },
+    // Standard is the catalogue in Full HD; Premium has the catalogue (intro)
+    // and a higher ceiling (its own item).
+    everythingInStandard: {
+      where: "intro",
+      text: "Every plan includes the full catalogue — every show and every new episode",
+    },
+    everythingInPremium: { where: "Superfan", text: "Everything in Premium" },
     monthlyGreeting: {
-      plan: "Premium",
+      where: "Premium",
       text: `one video greeting from ${GREETINGS.characters} each calendar month`,
     },
-    requestGreeting: { plan: "Premium", text: "personal greetings on request" },
+    requestGreeting: { where: "Premium", text: "personal greetings on request" },
     moreGreetings: {
-      plan: "Superfan",
+      where: "Superfan",
       text: "plus one additional video greeting each calendar month and priority for your greeting requests",
+    },
+    // "Directly supports the studio" is a fee for the service, never a gift.
+    supportsStudio: {
+      where: "Superfan",
+      text: "The Superfan price is a subscription fee for the service, not a donation.",
     },
   };
 
-  it("the chooser's greeting-only perks are exactly the ones the Terms map", () => {
-    expect(greetingPerks.sort()).toEqual(Object.keys(PROMISE).sort());
+  it("the chooser's greeting-only perks are the three greeting perks", () => {
+    expect(greetingPerks.sort()).toEqual(["monthlyGreeting", "moreGreetings", "requestGreeting"]);
     for (const perk of greetingPerks) {
       expect(tiersEn.perk[perk].toLowerCase() + tiersEn.perkShort[perk].toLowerCase()).toContain(
         "greeting",
@@ -261,12 +290,25 @@ describe("/terms §5 promises what the chooser lists with greetings on", () => {
     }
   });
 
-  it.each(greetingPerks)("%s is promised in its plan's §5 item", async (perk) => {
-    const promise = PROMISE[perk]!;
+  it("every perk the chooser can show, greetings on or off, has a Terms sentence", () => {
+    for (const perk of [...on.keys(), ...off.keys()]) {
+      expect(PROMISE[perk], perk).toBeDefined();
+    }
+  });
+
+  it.each([...on.keys()])("%s is promised in §5", async (perk) => {
+    const { where, text } = PROMISE[perk];
+    const s5 = await termsSection5();
+    if (where === "intro") {
+      // Before the first plan's item: the sentence that covers every plan.
+      const intro = s5.slice(0, s5.indexOf("Standard — USD"));
+      expect(intro).toContain(text);
+      return;
+    }
     // The chooser shows the perk on that plan (or on Superfan through
     // "Everything in Premium", which §5 repeats).
-    expect(on.get(perk)).toContain(promise.plan.toLowerCase());
-    expect(planItem(await termsSection5(), promise.plan)).toContain(promise.text);
+    expect(on.get(perk)).toContain(where.toLowerCase());
+    expect(planItem(s5, where)).toContain(text);
   });
 
   it("the request route in §5 is the one /support and /privacy give", async () => {

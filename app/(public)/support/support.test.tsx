@@ -137,24 +137,6 @@ describe("/support (#485)", () => {
     expect(t).toContain(en.footer.manage);
   });
 
-  // #555 — what Premium and Superfan include and how to ask for a greeting:
-  // the facts /terms §5 promises (lib/tier-greetings.ts), plan names only.
-  it("says how to ask for a greeting, with the plans' names and no price", async () => {
-    const html = await render();
-    const t = text(html);
-    expect(t).toContain("Greetings (Premium and Superfan)");
-    expect(t).toContain(`video greetings from ${GREETINGS.characters}, the characters of our shows`);
-    expect(t).toContain("one each calendar month on Premium, and one more each month on Superfan");
-    expect(t).toContain("We send them by email to the address of your Matio account");
-    expect(t).toContain(
-      `To ask for a personal greeting, write to ${GREETINGS.requestEmail} from the email address of your account`,
-    );
-    expect(t).toContain(`normally within ${GREETINGS.fulfilWithinDays} days`);
-    expect(t).toContain("Superfan requests first");
-    expect(hrefs(html)).toContain(`mailto:${GREETINGS.requestEmail}`);
-    expect(t).not.toMatch(/[$€£]\s?\d/);
-  });
-
   it("links the three policies and home", async () => {
     const links = hrefs(await render());
     for (const path of ["/privacy", "/terms", "/cookies", "/"]) expect(links).toContain(path);
@@ -211,5 +193,51 @@ describe("/support — switching plans (#537)", () => {
       expect(href).not.toMatch(/^\/(subscribe|checkout)(?:[/?]|$)/);
       expect(href).not.toContain("billing-portal");
     }
+  });
+});
+
+// #555 — what Premium (and, while it is on sale, Superfan) include and how
+// to ask for a greeting: the facts /terms §5 promises (lib/tier-greetings.ts),
+// plan names only, and what the characters are.
+describe("/support — greetings (#555)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  function plans(superfan: boolean) {
+    vi.stubEnv("STRIPE_PRICE_MONTHLY", "price_dummy_monthly");
+    vi.stubEnv("STRIPE_PRICE_STANDARD", superfan ? "price_dummy_standard" : "");
+    vi.stubEnv("STRIPE_PRICE_SUPERFAN", superfan ? "price_dummy_superfan" : "");
+  }
+
+  it("with Superfan on sale: both plans, Superfan's extra greeting and priority, no price", async () => {
+    plans(true);
+    const html = await render();
+    const t = text(html);
+    expect(t).toContain("Greetings (Premium and Superfan)");
+    expect(t).toContain(
+      `video greetings from ${GREETINGS.characters}, the fictional, AI-assisted characters from our shows`,
+    );
+    expect(t).toContain("one each calendar month on Premium, and one more each month on Superfan");
+    expect(t).toContain("not a message from a real person");
+    expect(t).toContain("We send greetings by email to the address of your Matio account");
+    expect(t).toContain(
+      `To ask for a personal greeting, write to ${GREETINGS.requestEmail} from the email address of your account`,
+    );
+    expect(t).toContain(`— Superfan requests first — normally within ${GREETINGS.fulfilWithinDays} days`);
+    expect(hrefs(html)).toContain(`mailto:${GREETINGS.requestEmail}`);
+    expect(t).not.toMatch(/[$€£]\s?\d/);
+  });
+
+  it("with Premium alone on sale: Superfan is not named anywhere on the page", async () => {
+    plans(false);
+    const t = text(await render());
+    expect(t).toContain("Greetings (Premium)");
+    expect(t).toContain(
+      `The Premium plan includes one video greeting from ${GREETINGS.characters}, the fictional, AI-assisted characters from our shows, each calendar month.`,
+    );
+    expect(t).toContain("not a message from a real person");
+    expect(t).toContain(`in the order they arrive, normally within ${GREETINGS.fulfilWithinDays} days`);
+    expect(t).not.toContain("Superfan");
   });
 });

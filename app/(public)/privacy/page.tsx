@@ -71,7 +71,10 @@
 // 2026-12-11 edition (#555, with the /terms §5 edition): the video greetings
 // of Premium and Superfan, delivered by hand — §2 "Greeting requests", §3
 // the account address used to send them (contract) and the requests we
-// answer, §4 the mailbox row, §6 a request's retention. The numbers come from
+// answer, plus legitimate interests for what a request says about the
+// person a greeting is for (not a party to the contract), §4 the mailbox row,
+// §6 a request's retention (a 12-month ceiling, kept by a monthly sweep —
+// runbook docs/runbooks/subscription-tiers.md). The numbers come from
 // lib/tier-greetings.ts. An agent's draft, counsel review pending (#168).
 // matio.tv/ideas is
 // plain text on purpose: every internal link here must survive ?embed=app
@@ -295,6 +298,15 @@ function PrivacyEn() {
             nothing else.
           </li>
           <li>
+            <strong>To make a greeting for someone you name</strong> &mdash;
+            the names, the occasion and anything else your request says about
+            another person, who is not a party to your plan. Lawful basis:{" "}
+            <em>legitimate interests</em> &mdash; yours and ours in making the
+            greeting you asked for. We use those details only for that
+            greeting and delete them with the request (section 6); please tell
+            us only what the greeting needs.
+          </li>
+          <li>
             <strong>To meet our legal obligations</strong> (VAT/tax records,
             consumer-rights compliance, anti-fraud, replying to lawful requests
             from authorities). Lawful basis: <em>legal obligation</em>.
@@ -493,8 +505,7 @@ function PrivacyEn() {
             <strong>Job applications</strong>: 6 months from submission.
           </li>
           <li>
-            <strong>Greeting requests</strong>: kept until we have fulfilled
-            or declined them, and deleted within{" "}
+            <strong>Greeting requests</strong>: deleted within{" "}
             {GREETINGS.requestRetentionMonths} months of the request — earlier
             if you ask us to.
           </li>
