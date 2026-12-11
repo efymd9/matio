@@ -1,6 +1,8 @@
+import { auth } from "@clerk/nextjs/server";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { MatioLogo } from "@/components/site/matio-logo";
+import { checkoutChooserRedirect } from "@/lib/checkout-chooser";
 import { getPublishableKey } from "@/lib/checkout-session";
 import { paymentsEnabled } from "@/lib/free-mode";
 import { getDict } from "@/lib/i18n/server";
@@ -33,6 +35,15 @@ export default async function CheckoutPage({
   if (!paymentsEnabled()) redirect("/");
 
   const { show, ep, resume, tier } = await searchParams;
+  // More than one tier on sale (#552): no choice, or no account → the plan
+  // chooser on /subscribe (the same rule the server actions apply). One
+  // tier: never redirects.
+  const { userId } = await auth();
+  const chooser = await checkoutChooserRedirect(
+    { show, ep, resume, tier },
+    Boolean(userId),
+  );
+  if (chooser) redirect(chooser);
   const { t } = await getDict();
   // Read the publishable key server-side at request time (runtime, not
   // build-inlined) and hand it to the client — see lib/checkout-session.ts.

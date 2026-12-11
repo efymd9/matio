@@ -72,11 +72,15 @@ describe("TierChooser — rows (phone)", () => {
     ).toBeTruthy();
   });
 
-  it("the CTA names Premium and its price, and links to today's /checkout (no tier param)", () => {
+  it("the CTA names Premium and its price, and its link names the tier (#552)", () => {
+    // With several plans on sale /checkout refuses a tier-less request, so
+    // even the default plan's link carries tier=premium.
     renderChooser();
 
     expect(rowsCta().textContent).toBe("Continue with Premium · $25/mo");
-    expect(rowsCta().getAttribute("href")).toBe("/checkout?show=s&ep=e&resume=128");
+    expect(rowsCta().getAttribute("href")).toBe(
+      "/checkout?show=s&ep=e&resume=128&tier=premium",
+    );
   });
 
   it("a different row changes the CTA's text and link", () => {
@@ -131,7 +135,7 @@ describe("TierChooser — cards (desktop)", () => {
     );
     const premium = within(cards().getByRole("region", { name: "Premium" }));
     expect(premium.getByRole("link", { name: "Choose Premium · $25/mo" }).getAttribute("href")).toBe(
-      "/checkout?show=s&ep=e&resume=128",
+      "/checkout?show=s&ep=e&resume=128&tier=premium",
     );
     expect(premium.getByText("$25")).toBeTruthy();
     expect(cards().getByRole("heading", { level: 2 }).textContent).toBe(

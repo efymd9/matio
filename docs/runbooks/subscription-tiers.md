@@ -255,7 +255,7 @@ top-level claim `max_resolution` на подписанном воспроизв�
 | # | Проверка | Ожидается |
 |---|---|---|
 | S1 | Раскодировать токен `/api/playback-token` для вошедшего неподписчика на member-эпизоде; для тестового подписчика Premium; токен героя `/api/hero-preview-token` | `max_resolution:"1080p"`; без claim'а; клип + 1080p. Всё играет |
-| S2 | `/checkout` без тарифа и с `?tier=gold` | Сессия на $25; форма Stripe показывает $25; в PostHog `checkout_started.subscription_tier = premium` |
+| S2 | Вошедшим неподписчиком: `/checkout?show=<slug>&ep=<id>` без тарифа и с `?tier=gold` | Тарифов несколько, поэтому тихого Premium нет (#552): оба запроса возвращают на выбор тарифа `/subscribe` с теми же `show`/`ep`/`resume`; сессия в Stripe не создана, `checkout_started` / InitiateCheckout нет. (Тихий Premium — только при одном тарифе в продаже, до шага 6) |
 | S3 | `/checkout?tier=standard` и `?tier=superfan` | Сессии $14.99 / $49; InitiateCheckout value 14.99 / 49; в логах нет `tier price amount differs` |
 | S4 | Купить Standard (4242) | Одна строка с `tier='standard'`; один Purchase / `subscribe_succeeded` на 14.99 с `subscription_tier: standard`; в токене `max_resolution:"1080p"` |
 | S5 | Этим подписчиком открыть `/checkout?tier=superfan` | Попадает на `/subscribe` с карточкой «уже подписан» |
@@ -271,5 +271,6 @@ top-level claim `max_resolution` на подписанном воспроизв�
 | R10 | Только при переименовании | Как имя продукта читается в новых и уже выставленных инвойсах, квитанциях, Checkout и портале |
 | R11 | Бесплатный режим на стенде (снять `PAYMENTS_ENABLED`, редеплой) | Портал открывается на дефолтной конфигурации; токен строки premium по-прежнему без ограничения |
 | R12 | Снова сухой прогон `stripe:tiers` | «up to date», ни одного `would …` |
+| R13 | При нескольких тарифах (#552): регистрация из «Sign in» в шапке (не на `/watch`); затем `/checkout` без `tier`, с `tier=Standard`, и невошедшим `/checkout?tier=standard` | После регистрации первый платёжный экран — выбор тарифа на `/subscribe`; `/checkout` без предлагаемого тарифа возвращает на выбор с `show`/`ep`/`resume`; невошедший попадает на `/subscribe?tier=standard` → регистрация → выбор с предвыбранным Standard; гостевой сессии в Stripe нет |
 
 Итоги R3 и R8 — в тело PR и в соответствующие строки `docs/registry.md`.

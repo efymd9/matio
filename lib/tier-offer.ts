@@ -114,14 +114,17 @@ export function defaultOfferedTier(
 
 /**
  * The /checkout link of a choice. Params in a fixed order (show, ep, resume,
- * tier); `resume` only when positive, as whole seconds; `tier` only when it
- * is not the default, so a single-tier link stays exactly what it was.
+ * tier); `resume` only when positive, as whole seconds. With more than one
+ * tier on sale (`multiTier`) the link always names its tier, the default
+ * included — /checkout sends a tier-less request back to the chooser (#552).
+ * With one tier the default adds no param, so the link stays what it was.
  */
 export function buildCheckoutHref(p: {
   show?: string | null;
   ep?: string | null;
   resume?: number | null;
   tier?: SubscriptionTier;
+  multiTier?: boolean;
 }): string {
   const params = new URLSearchParams();
   if (p.show) params.set("show", p.show);
@@ -130,7 +133,9 @@ export function buildCheckoutHref(p: {
     const whole = Math.floor(p.resume);
     if (whole > 0) params.set("resume", String(whole));
   }
-  if (p.tier && p.tier !== DEFAULT_TIER) params.set("tier", p.tier);
+  if (p.tier && (p.multiTier || p.tier !== DEFAULT_TIER)) {
+    params.set("tier", p.tier);
+  }
   const qs = params.toString();
   return qs ? `/checkout?${qs}` : "/checkout";
 }

@@ -338,10 +338,10 @@ export default defineConfig({
       //   и плеер под тестами. По логу CI прогона 48447918847 этой ветки:
       //   86.2/82.54/79.12/84.92, минус 0.1, вниз до десятых).
       thresholds: {
-        lines: 86.1,
+        lines: 86.3,
         functions: 82.4,
-        branches: 79.0,
-        statements: 84.8,
+        branches: 79.1,
+        statements: 85.0,
       },
     },
 

@@ -29,7 +29,8 @@ import {
 // (iOS Safari < 15.4 ignores it). Arrow keys move the choice natively.
 //
 // Every link is a /checkout link with the chosen tier (buildCheckoutHref —
-// the default tier adds no param, so Premium's link is today's link), and
+// with several tiers on sale every link names its tier, Premium's too, since
+// /checkout without one goes back to the chooser, #552), and
 // never prefetched: /checkout creates a Stripe session on mount, and intent
 // must be a click.
 
@@ -192,6 +193,7 @@ function Rows({
   const name = `${id}-tier`;
   const current = tiers.find((x) => x.key === selected) ?? tiers[0];
   const paywall = surface === "paywall";
+  const multiTier = tiers.length > 1;
 
   const group = (
     <div
@@ -255,7 +257,7 @@ function Rows({
 
   const cta = current ? (
     <Link
-      href={buildCheckoutHref({ ...checkout, tier: current.key })}
+      href={buildCheckoutHref({ ...checkout, tier: current.key, multiTier })}
       prefetch={false}
       onClick={() => onChoose(current.key, "rows")}
       className={`${TIER_PRIMARY_CTA} w-full`}
@@ -358,6 +360,7 @@ function Cards({
   const id = useId();
   const kickerId = `${id}-kicker`;
   const paywall = surface === "paywall";
+  const multiTier = tiers.length > 1;
   // A wall box under 800px tall (cards start at 640) compacts the panel so
   // ALL of it fits, the footer line included, not only the buttons. Measured
   // in Chromium, three plans, greeting perks on, 834 wide (the tallest
@@ -423,7 +426,7 @@ function Cards({
               ))}
             </ul>
             <Link
-              href={buildCheckoutHref({ ...checkout, tier: tier.key })}
+              href={buildCheckoutHref({ ...checkout, tier: tier.key, multiTier })}
               prefetch={false}
               onClick={() => onChoose(tier.key, "cards")}
               // The visible text names the plan; the accessible name adds

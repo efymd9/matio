@@ -2,6 +2,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
+// What a real session builder does on its way to a session: Stripe's
+// `checkout.sessions.create` and the two checkout-intent events (Meta CAPI
+// `InitiateCheckout`, PostHog `checkout_started`). The builder stand-ins below
+// fire all three, and the event modules are spied too, so the multi-tier gate
+// tests (#552) fail whether a builder is reached past the gate OR an intent
+// event is fired straight from the dispatcher.
+const intent = vi.hoisted(() => ({
+  stripeCreate: vi.fn(),
+  sendCapiEvents: vi.fn(async () => undefined),
+  captureServerEvent: vi.fn(async () => undefined),
+}));
+function fireIntent() {
+  intent.stripeCreate();
+  void intent.sendCapiEvents();
+  void intent.captureServerEvent();
+}
+vi.mock("@/lib/meta-capi", () => ({ sendCapiEvents: intent.sendCapiEvents }));
+vi.mock("@/lib/posthog-server", () => ({
+  captureServerEvent: intent.captureServerEvent,
+}));
+
 // The dispatcher in front of the paywall's wallet button. Tiny, but it owns
 // the one thing the client must never decide for itself: WHO the buyer is.
 const h = vi.hoisted(() => ({
@@ -30,6 +51,7 @@ vi.mock("@/app/subscribe/actions", () => ({
     consentAccepted: boolean,
   ) => {
     h.authCalls.push({ input, consentAccepted });
+    fireIntent();
     return {
       kind: "wallet" as const,
       clientSecret: "cs_secret",
@@ -57,8 +79,25 @@ const probe = vi.hoisted(() => ({
   userCustomerId: "cus_mine" as string | null,
   claimCookie: null as string | null,
 }));
+// `create` is the same spy the builder stand-ins fire (see `intent` above).
 vi.mock("@/lib/stripe", () => ({
-  getStripe: () => ({ checkout: { sessions: { retrieve: probe.retrieve } } }),
+  getStripe: () => ({
+    checkout: { sessions: { retrieve: probe.retrieve, create: intent.stripeCreate } },
+  }),
+}));
+
+// The watch-flow validation the multi-tier gate reads on its way back to the
+// chooser (#552): it echoes a published show / ready episode, and records
+// that it was asked — the DB is read only when the gate redirects.
+const target = vi.hoisted(() => ({
+  resolve: vi.fn(async (input: { show?: unknown; ep?: unknown; resume?: unknown }) => ({
+    showSlug: typeof input.show === "string" ? input.show : null,
+    episodeId: typeof input.ep === "string" ? input.ep : null,
+    resume: typeof input.resume === "string" && input.resume ? input.resume : null,
+  })),
+}));
+vi.mock("@/lib/checkout-target", () => ({
+  resolveCheckoutTarget: target.resolve,
 }));
 vi.mock("@/db", () => {
   const chain = {
@@ -93,14 +132,13 @@ const INPUT = { show: "the-scarlet-oath", ep: "ep-3", resume: null };
 beforeEach(() => {
   h.authUserId = "user_1";
   h.authCalls = [];
-  h.createAuthCheckoutSession.mockReset().mockResolvedValue({
-    kind: "embedded",
-    clientSecret: "x",
-    sessionId: "cs_test_1",
+  h.createAuthCheckoutSession.mockReset().mockImplementation(async () => {
+    fireIntent();
+    return { kind: "embedded", clientSecret: "x", sessionId: "cs_test_1" };
   });
-  h.createGuestCheckoutSession.mockReset().mockResolvedValue({
-    kind: "redirect",
-    to: "/",
+  h.createGuestCheckoutSession.mockReset().mockImplementation(async () => {
+    fireIntent();
+    return { kind: "redirect", to: "/" };
   });
   probe.session = { customer: "cus_mine", client_reference_id: null, status: "open" };
   probe.userCustomerId = "cus_mine";
@@ -109,9 +147,32 @@ beforeEach(() => {
     id,
     ...probe.session,
   }));
+  intent.stripeCreate.mockReset();
+  intent.sendCapiEvents.mockClear();
+  intent.captureServerEvent.mockClear();
+  target.resolve.mockClear();
   vi.stubEnv("PAYMENTS_ENABLED", "1");
+  // One tier on sale — production until the tier launch (#537).
+  vi.stubEnv("STRIPE_PRICE_MONTHLY", "price_dummy_monthly");
+  vi.stubEnv("STRIPE_PRICE_STANDARD", "");
+  vi.stubEnv("STRIPE_PRICE_SUPERFAN", "");
 });
 afterEach(() => vi.unstubAllEnvs());
+
+function sellAllTiers() {
+  vi.stubEnv("STRIPE_PRICE_STANDARD", "price_dummy_standard");
+  vi.stubEnv("STRIPE_PRICE_SUPERFAN", "price_dummy_superfan");
+}
+
+// No Stripe session, no InitiateCheckout, no checkout_started (#552 criteria).
+function expectNoIntent() {
+  expect(intent.stripeCreate).not.toHaveBeenCalled();
+  expect(intent.sendCapiEvents).not.toHaveBeenCalled();
+  expect(intent.captureServerEvent).not.toHaveBeenCalled();
+}
+
+const WATCH = { show: "the-scarlet-oath", ep: "ep-3", resume: "128" };
+const BACK = "show=the-scarlet-oath&ep=ep-3&resume=128";
 
 describe("checkoutSessionState — the /checkout tab's refocus probe (#217)", () => {
   it("answers closed for the signed-in buyer's own session once it is no longer open", async () => {
@@ -285,5 +346,108 @@ describe("createWalletCheckoutSession", () => {
     await createWalletCheckoutSession(INPUT, false);
 
     expect(h.authCalls).toEqual([{ input: INPUT, consentAccepted: false }]);
+  });
+});
+
+describe("several tiers on sale: no checkout without a choice (#552)", () => {
+  beforeEach(sellAllTiers);
+
+  for (const [label, tier] of [
+    ["no tier", undefined],
+    ["tier=garbage", "garbage"],
+    ["tier=Standard (case)", "Standard"],
+    ["a repeated tier param (array)", ["standard", "premium"]],
+  ] as const) {
+    it(`createCheckoutSession, signed in, ${label} → the chooser, no builder, no Stripe, no intent event`, async () => {
+      const res = await createCheckoutSession({
+        ...WATCH,
+        ...(tier === undefined ? {} : { tier: tier as unknown as string }),
+      });
+
+      expect(res).toEqual({ kind: "redirect", to: `/subscribe?${BACK}` });
+      expect(h.createAuthCheckoutSession).not.toHaveBeenCalled();
+      expect(h.createGuestCheckoutSession).not.toHaveBeenCalled();
+      expectNoIntent();
+    });
+
+    it(`createWalletCheckoutSession, signed in, ${label} → the chooser, no builder, no Stripe, no intent event`, async () => {
+      const res = await createWalletCheckoutSession(
+        { ...WATCH, ...(tier === undefined ? {} : { tier: tier as unknown as string }) },
+        true,
+      );
+
+      expect(res).toEqual({ kind: "redirect", to: `/subscribe?${BACK}` });
+      expect(h.authCalls).toHaveLength(0);
+      expectNoIntent();
+    });
+  }
+
+  it("the way back carries only the VALIDATED watch-flow params", async () => {
+    // An unpublished show resolves to nothing — nothing of it rides along.
+    target.resolve.mockResolvedValueOnce({ showSlug: null, episodeId: null, resume: null });
+
+    expect(await createCheckoutSession({ show: "draft-show", ep: "x" })).toEqual({
+      kind: "redirect",
+      to: "/subscribe",
+    });
+    expect(target.resolve).toHaveBeenCalledWith({ show: "draft-show", ep: "x" });
+  });
+
+  it("a signed-in buyer with an offered tier proceeds to the builder as before — without a DB read for the gate", async () => {
+    const input = { ...WATCH, tier: "premium" };
+
+    expect(await createCheckoutSession(input)).toMatchObject({ kind: "embedded" });
+    expect(h.createAuthCheckoutSession).toHaveBeenCalledWith(input);
+    // The control for expectNoIntent(): a builder that runs does fire them.
+    expect(intent.stripeCreate).toHaveBeenCalledTimes(1);
+    expect(intent.sendCapiEvents).toHaveBeenCalledTimes(1);
+    expect(intent.captureServerEvent).toHaveBeenCalledTimes(1);
+    expect(target.resolve).not.toHaveBeenCalled();
+
+    await createWalletCheckoutSession({ ...WATCH, tier: "standard" }, true);
+    expect(h.authCalls).toEqual([
+      { input: { ...WATCH, tier: "standard" }, consentAccepted: true },
+    ]);
+  });
+
+  it("an anonymous visitor gets no guest checkout: /subscribe, keeping the offered tier", async () => {
+    h.authUserId = null;
+
+    expect(await createCheckoutSession({ tier: "standard" })).toEqual({
+      kind: "redirect",
+      to: "/subscribe?tier=standard",
+    });
+    expect(await createCheckoutSession({ ...WATCH, tier: "superfan" })).toEqual({
+      kind: "redirect",
+      to: `/subscribe?${BACK}&tier=superfan`,
+    });
+    expect(await createWalletCheckoutSession({ tier: "standard" }, true)).toEqual({
+      kind: "redirect",
+      to: "/subscribe?tier=standard",
+    });
+    expect(h.createGuestCheckoutSession).not.toHaveBeenCalled();
+    expect(h.createAuthCheckoutSession).not.toHaveBeenCalled();
+    expectNoIntent();
+  });
+
+  it("payments off still answers home first", async () => {
+    vi.stubEnv("PAYMENTS_ENABLED", "");
+
+    expect(await createCheckoutSession(WATCH)).toEqual({ kind: "redirect", to: "/" });
+    expect(target.resolve).not.toHaveBeenCalled();
+  });
+});
+
+describe("one tier on sale: the gate never fires (#552)", () => {
+  it("a tier-less signed-in checkout and an anonymous one dispatch exactly as before, with no DB read", async () => {
+    await createCheckoutSession(WATCH);
+    expect(h.createAuthCheckoutSession).toHaveBeenCalledWith(WATCH);
+
+    h.authUserId = null;
+    await createCheckoutSession({ ...WATCH, tier: "garbage" });
+    expect(h.createGuestCheckoutSession).toHaveBeenCalledWith({ ...WATCH, tier: "garbage" });
+    expect(await createWalletCheckoutSession(WATCH, true)).toEqual({ kind: "unavailable" });
+
+    expect(target.resolve).not.toHaveBeenCalled();
   });
 });
