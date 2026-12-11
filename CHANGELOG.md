@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.28.1](https://github.com/efymd9/matio/compare/matio-v0.28.0...matio-v0.28.1) (2026-12-11)
+
+
+### Documentation
+
+* тарифы в продаже с 11.12.2026 — живые документы приведены к факту ([#558](https://github.com/efymd9/matio/issues/558)) ([#560](https://github.com/efymd9/matio/issues/560)) ([ac0eb6a](https://github.com/efymd9/matio/commit/ac0eb6a300444211b196032515471e39bb4f78e2))
+
 ## [0.28.0](https://github.com/efymd9/matio/compare/matio-v0.27.0...matio-v0.28.0) (2026-12-11)
 
 
