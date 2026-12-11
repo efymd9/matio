@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.28.0](https://github.com/efymd9/matio/compare/matio-v0.27.0...matio-v0.28.0) (2026-12-11)
+
+
+### Features
+
+* после регистрации — выбор тарифа, а не страница оплаты ([#552](https://github.com/efymd9/matio/issues/552)) ([#553](https://github.com/efymd9/matio/issues/553)) ([4918ad5](https://github.com/efymd9/matio/commit/4918ad583cbaed82c088947e31bf655f4eee67cc))
+* редакция Terms для трёх тарифов и приветствий ([#555](https://github.com/efymd9/matio/issues/555)) ([#556](https://github.com/efymd9/matio/issues/556)) ([1104787](https://github.com/efymd9/matio/commit/1104787facbf33b04e7b65305142cb521010ae46))
+
 ## [0.27.0](https://github.com/efymd9/matio/compare/matio-v0.26.1...matio-v0.27.0) (2026-12-10)
 
 
