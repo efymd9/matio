@@ -20,6 +20,7 @@ const h = vi.hoisted(() => ({
   // The props each stand-in was last rendered with — how the #466 case reads
   // the consent state the layout hands every loader.
   props: new Map<string, Record<string, unknown>>(),
+  paymentsOn: true,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -40,8 +41,8 @@ vi.mock("next/navigation", () => ({ usePathname: () => "/terms" }));
 vi.mock("@clerk/nextjs", () => ({
   ClerkProvider: ({ children }: { children: ReactNode }) => children,
 }));
-vi.mock("@/lib/free-mode", () => ({ paymentsEnabled: () => true }));
-vi.mock("@/components/site/user-menu", () => ({ UserMenu: () => null }));
+vi.mock("@/lib/free-mode", () => ({ paymentsEnabled: () => h.paymentsOn }));
+vi.mock("@/components/site/user-menu", () => ({ UserMenu: marker("user-menu") }));
 
 function marker(name: string) {
   function Mounted(props: Record<string, unknown>) {
@@ -83,6 +84,7 @@ beforeEach(() => {
   h.headers = new Map();
   h.cookies = new Map();
   h.props.clear();
+  h.paymentsOn = true;
 });
 
 describe("RootLayout — the app's embed variant (#310)", () => {
@@ -294,5 +296,27 @@ describe("RootLayout — a stale consent record is no consent (#466)", () => {
         v: CONSENT_VERSION,
       });
     }
+  });
+});
+
+// #552 — the header's sign-up sends a new account to the tier chooser only in
+// paid mode; the layout is what tells the menu which mode it is in. Free mode
+// keeps the old behaviour (no forced redirect — /subscribe sends home there).
+describe("RootLayout — the user menu learns the payments mode (#552)", () => {
+  it("paid mode: the menu gets paymentsEnabled true", async () => {
+    h.paymentsOn = true;
+
+    await render();
+
+    expect(h.props.get("user-menu")?.paymentsEnabled).toBe(true);
+  });
+
+  it("free mode: the menu gets paymentsEnabled false", async () => {
+    h.paymentsOn = false;
+
+    await render();
+
+    expect(h.props.has("user-menu")).toBe(true);
+    expect(h.props.get("user-menu")?.paymentsEnabled).toBe(false);
   });
 });

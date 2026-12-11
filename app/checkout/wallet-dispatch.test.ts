@@ -2,6 +2,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
+// What a real session builder does on its way to a session: Stripe's
+// `checkout.sessions.create` and the two checkout-intent events (Meta CAPI
+// `InitiateCheckout`, PostHog `checkout_started`). The builder stand-ins below
+// fire all three, and the event modules are spied too, so the multi-tier gate
+// tests (#552) fail whether a builder is reached past the gate OR an intent
+// event is fired straight from the dispatcher.
+const intent = vi.hoisted(() => ({
+  stripeCreate: vi.fn(),
+  sendCapiEvents: vi.fn(async () => undefined),
+  captureServerEvent: vi.fn(async () => undefined),
+}));
+function fireIntent() {
+  intent.stripeCreate();
+  void intent.sendCapiEvents();
+  void intent.captureServerEvent();
+}
+vi.mock("@/lib/meta-capi", () => ({ sendCapiEvents: intent.sendCapiEvents }));
+vi.mock("@/lib/posthog-server", () => ({
+  captureServerEvent: intent.captureServerEvent,
+}));
+
 // The dispatcher in front of the paywall's wallet button. Tiny, but it owns
 // the one thing the client must never decide for itself: WHO the buyer is.
 const h = vi.hoisted(() => ({
@@ -30,6 +51,7 @@ vi.mock("@/app/subscribe/actions", () => ({
     consentAccepted: boolean,
   ) => {
     h.authCalls.push({ input, consentAccepted });
+    fireIntent();
     return {
       kind: "wallet" as const,
       clientSecret: "cs_secret",
@@ -57,12 +79,10 @@ const probe = vi.hoisted(() => ({
   userCustomerId: "cus_mine" as string | null,
   claimCookie: null as string | null,
 }));
-// `create` is never reached through the mocked builders; the multi-tier gate
-// tests (#552) still assert it, so a gate that leaked into Stripe would show.
-const stripeCreate = vi.hoisted(() => vi.fn());
+// `create` is the same spy the builder stand-ins fire (see `intent` above).
 vi.mock("@/lib/stripe", () => ({
   getStripe: () => ({
-    checkout: { sessions: { retrieve: probe.retrieve, create: stripeCreate } },
+    checkout: { sessions: { retrieve: probe.retrieve, create: intent.stripeCreate } },
   }),
 }));
 
@@ -112,14 +132,13 @@ const INPUT = { show: "the-scarlet-oath", ep: "ep-3", resume: null };
 beforeEach(() => {
   h.authUserId = "user_1";
   h.authCalls = [];
-  h.createAuthCheckoutSession.mockReset().mockResolvedValue({
-    kind: "embedded",
-    clientSecret: "x",
-    sessionId: "cs_test_1",
+  h.createAuthCheckoutSession.mockReset().mockImplementation(async () => {
+    fireIntent();
+    return { kind: "embedded", clientSecret: "x", sessionId: "cs_test_1" };
   });
-  h.createGuestCheckoutSession.mockReset().mockResolvedValue({
-    kind: "redirect",
-    to: "/",
+  h.createGuestCheckoutSession.mockReset().mockImplementation(async () => {
+    fireIntent();
+    return { kind: "redirect", to: "/" };
   });
   probe.session = { customer: "cus_mine", client_reference_id: null, status: "open" };
   probe.userCustomerId = "cus_mine";
@@ -128,7 +147,9 @@ beforeEach(() => {
     id,
     ...probe.session,
   }));
-  stripeCreate.mockReset();
+  intent.stripeCreate.mockReset();
+  intent.sendCapiEvents.mockClear();
+  intent.captureServerEvent.mockClear();
   target.resolve.mockClear();
   vi.stubEnv("PAYMENTS_ENABLED", "1");
   // One tier on sale — production until the tier launch (#537).
@@ -141,6 +162,13 @@ afterEach(() => vi.unstubAllEnvs());
 function sellAllTiers() {
   vi.stubEnv("STRIPE_PRICE_STANDARD", "price_dummy_standard");
   vi.stubEnv("STRIPE_PRICE_SUPERFAN", "price_dummy_superfan");
+}
+
+// No Stripe session, no InitiateCheckout, no checkout_started (#552 criteria).
+function expectNoIntent() {
+  expect(intent.stripeCreate).not.toHaveBeenCalled();
+  expect(intent.sendCapiEvents).not.toHaveBeenCalled();
+  expect(intent.captureServerEvent).not.toHaveBeenCalled();
 }
 
 const WATCH = { show: "the-scarlet-oath", ep: "ep-3", resume: "128" };
@@ -330,7 +358,7 @@ describe("several tiers on sale: no checkout without a choice (#552)", () => {
     ["tier=Standard (case)", "Standard"],
     ["a repeated tier param (array)", ["standard", "premium"]],
   ] as const) {
-    it(`createCheckoutSession, signed in, ${label} → the chooser, no builder, no Stripe`, async () => {
+    it(`createCheckoutSession, signed in, ${label} → the chooser, no builder, no Stripe, no intent event`, async () => {
       const res = await createCheckoutSession({
         ...WATCH,
         ...(tier === undefined ? {} : { tier: tier as unknown as string }),
@@ -339,10 +367,10 @@ describe("several tiers on sale: no checkout without a choice (#552)", () => {
       expect(res).toEqual({ kind: "redirect", to: `/subscribe?${BACK}` });
       expect(h.createAuthCheckoutSession).not.toHaveBeenCalled();
       expect(h.createGuestCheckoutSession).not.toHaveBeenCalled();
-      expect(stripeCreate).not.toHaveBeenCalled();
+      expectNoIntent();
     });
 
-    it(`createWalletCheckoutSession, signed in, ${label} → the chooser, no builder, no Stripe`, async () => {
+    it(`createWalletCheckoutSession, signed in, ${label} → the chooser, no builder, no Stripe, no intent event`, async () => {
       const res = await createWalletCheckoutSession(
         { ...WATCH, ...(tier === undefined ? {} : { tier: tier as unknown as string }) },
         true,
@@ -350,7 +378,7 @@ describe("several tiers on sale: no checkout without a choice (#552)", () => {
 
       expect(res).toEqual({ kind: "redirect", to: `/subscribe?${BACK}` });
       expect(h.authCalls).toHaveLength(0);
-      expect(stripeCreate).not.toHaveBeenCalled();
+      expectNoIntent();
     });
   }
 
@@ -370,6 +398,10 @@ describe("several tiers on sale: no checkout without a choice (#552)", () => {
 
     expect(await createCheckoutSession(input)).toMatchObject({ kind: "embedded" });
     expect(h.createAuthCheckoutSession).toHaveBeenCalledWith(input);
+    // The control for expectNoIntent(): a builder that runs does fire them.
+    expect(intent.stripeCreate).toHaveBeenCalledTimes(1);
+    expect(intent.sendCapiEvents).toHaveBeenCalledTimes(1);
+    expect(intent.captureServerEvent).toHaveBeenCalledTimes(1);
     expect(target.resolve).not.toHaveBeenCalled();
 
     await createWalletCheckoutSession({ ...WATCH, tier: "standard" }, true);
@@ -395,7 +427,7 @@ describe("several tiers on sale: no checkout without a choice (#552)", () => {
     });
     expect(h.createGuestCheckoutSession).not.toHaveBeenCalled();
     expect(h.createAuthCheckoutSession).not.toHaveBeenCalled();
-    expect(stripeCreate).not.toHaveBeenCalled();
+    expectNoIntent();
   });
 
   it("payments off still answers home first", async () => {
