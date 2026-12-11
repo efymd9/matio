@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Icon } from "@/components/site/icon";
 import { useT } from "@/lib/i18n/client";
 import { tiersEn } from "@/lib/i18n/tiers-dictionaries";
+import { GREETINGS_DISCLOSURE } from "@/lib/tier-greetings";
 import { capturePostHog } from "@/lib/posthog-events";
 import type { OfferedTier, SubscriptionTier } from "@/lib/subscription-tiers";
 import {
@@ -159,6 +160,22 @@ export function TierChooser({
   );
 }
 
+// Where the chooser lists a greeting it also says who sends it (#555): the
+// characters are fictional and AI-assisted, at the point of sale — not only
+// in the Terms. Only Premium and Superfan carry greetings.
+function GreetingsDisclosure({
+  greetings,
+  offered,
+  className,
+}: {
+  greetings: boolean;
+  offered: SubscriptionTier[];
+  className: string;
+}) {
+  if (!greetings || !offered.some((t) => t !== "standard")) return null;
+  return <p className={className}>{GREETINGS_DISCLOSURE}</p>;
+}
+
 type ViewProps = {
   tiers: OfferedTier[];
   offered: SubscriptionTier[];
@@ -270,10 +287,17 @@ function Rows({
   ) : null;
 
   const finePrint = (
-    <p className="mt-3 flex items-center justify-center gap-1.5 text-xs text-cream/62">
-      <Icon name="lock" size={12} />
-      {tiersEn.chooser.chargedToday}
-    </p>
+    <>
+      <p className="mt-3 flex items-center justify-center gap-1.5 text-xs text-cream/62">
+        <Icon name="lock" size={12} />
+        {tiersEn.chooser.chargedToday}
+      </p>
+      <GreetingsDisclosure
+        greetings={greetings}
+        offered={offered}
+        className="mt-1.5 text-center text-xs text-cream/62"
+      />
+    </>
   );
 
   if (!paywall) {
@@ -366,7 +390,8 @@ function Cards({
   // in Chromium, three plans, greeting perks on, 834 wide (the tallest
   // case): the full-size panel needs ~718px of box, ~758px when a longer
   // show name wraps the 40px heading to two lines; compacted, a 640px box
-  // fits everything with the panel's own padding to spare. Wall-only —
+  // fits everything with the panel's own padding to spare — with the
+  // greetings disclosure line too (#555), on the compact py-4. Wall-only —
   // /subscribe scrolls, and its container has no height.
   const short = (classes: string) => (paywall ? classes : "");
 
@@ -443,9 +468,16 @@ function Cards({
   );
 
   const footer = (
-    <p className="text-center text-[13px] text-cream/62">
-      {tiersEn.chooser.allPlansInclude}
-    </p>
+    <div className="flex flex-col gap-0.5">
+      <p className="text-center text-[13px] text-cream/62">
+        {tiersEn.chooser.allPlansInclude}
+      </p>
+      <GreetingsDisclosure
+        greetings={greetings}
+        offered={offered}
+        className="text-center text-xs text-cream/62"
+      />
+    </div>
   );
 
   if (!paywall) {
@@ -467,7 +499,7 @@ function Cards({
       {...{ [TIER_LAYOUT_ATTR]: "cards" }}
       className={`absolute inset-0 z-10 items-center justify-center p-6 [@container(max-height:799px)]:py-4 ${visibility}`}
     >
-      <div className="flex max-h-full w-full max-w-[62.5rem] flex-col gap-6 overflow-y-auto overscroll-contain rounded-2xl border border-rust/30 bg-espresso-2/95 px-10 py-7 [@container(max-height:799px)]:gap-4 [@container(max-height:799px)]:py-5">
+      <div className="flex max-h-full w-full max-w-[62.5rem] flex-col gap-6 overflow-y-auto overscroll-contain rounded-2xl border border-rust/30 bg-espresso-2/95 px-10 py-7 [@container(max-height:799px)]:gap-4 [@container(max-height:799px)]:py-4">
         <header className="flex flex-col items-center gap-3 text-center [@container(max-height:799px)]:gap-2">
           <span id={kickerId} className={KICKER}>
             {tiersEn.chooser.kicker}
