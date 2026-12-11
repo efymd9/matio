@@ -212,6 +212,12 @@ PostHog; `notes` — что пропущено и почему. `stripe_events` 
 | Stripe | https://dashboard.stripe.com/customers → клиент (`cus_…` из `users.stripe_customer_id`) | карточка Customer (email, имя, billing address, created) и список инвойсов — «Export» на странице клиента. Инвойсы субъект и сам скачивает через Customer Portal |
 | PostHog | https://eu.posthog.com/project/190233/persons → поиск `user_…` (distinct_id) | свойства персоны + вкладка Events → Export (CSV). Session replay в выгрузку не входит — это запись интерфейса с маской, не «данные о субъекте» в смысле ст. 15; при явном запросе — решение владельца |
 
+Ящик `maksym@matio.tv` (Google Workspace) — ручное хранилище, до него
+скрипт не достаёт: поиск по адресу субъекта; письма-запросы приветствий
+Premium / Superfan (#555) и прочая переписка с ним — в ответ (экспорт) или
+удалить (стирание; запросы приветствий и так удаляются не позже 12 месяцев
+от запроса — `/privacy` §6).
+
 Остальные процессоры (Meta, Google, OpenAI, Mux, Resend, Sentry, Vercel)
 per-user выгрузки не отдают: у них хешированный email, клиентские id событий
 или инфраструктурные логи с ретеншеном (`references/processors.md`). В письме

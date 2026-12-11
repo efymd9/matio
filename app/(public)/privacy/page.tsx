@@ -68,6 +68,11 @@
 // "If you sign in" says continuing with Apple or Google is on iPhone — the
 // Android app signs in by email code only (mobile/src/components/
 // social-sign-in.tsx). Nothing else the app collects changes on Android.
+// 2026-12-11 edition (#555, with the /terms §5 edition): the video greetings
+// of Premium and Superfan, delivered by hand — §2 "Greeting requests", §3
+// the account address used to send them (contract) and the requests we
+// answer, §4 the mailbox row, §6 a request's retention. The numbers come from
+// lib/tier-greetings.ts. An agent's draft, counsel review pending (#168).
 // matio.tv/ideas is
 // plain text on purpose: every internal link here must survive ?embed=app
 // (app/(public)/legal-embed.test.tsx).
@@ -77,6 +82,7 @@ import { LegalLink } from "@/components/site/legal-link";
 import { isAppEmbed, legalPageRobots } from "@/lib/app-embed-server";
 import { getDict } from "@/lib/i18n/server";
 import { canonicalUrl } from "@/lib/seo";
+import { GREETINGS } from "@/lib/tier-greetings";
 
 export async function generateMetadata(): Promise<Metadata> {
   const { t } = await getDict();
@@ -88,7 +94,7 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
-const LAST_UPDATED = "November 30, 2026";
+const LAST_UPDATED = "December 11, 2026";
 
 export default async function PrivacyPage() {
   const { t } = await getDict();
@@ -233,6 +239,15 @@ function PrivacyEn() {
             conversations, and transactional email such as the new-episode
             notifications you ask for.
           </li>
+          <li id="greetings" className="scroll-mt-24">
+            <strong>Greeting requests</strong> — on the Premium and Superfan
+            plans, you can ask for a personal video greeting from{" "}
+            {GREETINGS.characters} by emailing {GREETINGS.requestEmail}. We
+            receive your email address and whatever your email says — usually
+            who the greeting is for, the names you would like the characters
+            to use and the occasion. We handle requests by hand in our
+            business mailbox; they are not stored in the matio service.
+          </li>
           <li id="ideas" className="scroll-mt-24">
             <strong>Story ideas</strong> — if you send us an idea through
             matio.tv/ideas, we keep the idea itself (the series it continues
@@ -270,6 +285,14 @@ function PrivacyEn() {
             <strong>To deliver the service to you</strong> (account, playback,
             subscription billing). Lawful basis: <em>performance of the contract</em>{" "}
             you enter into when you subscribe.
+          </li>
+          <li>
+            <strong>To send the video greetings your plan includes</strong>{" "}
+            (Premium and Superfan) to the email address of your account, and
+            to read, fulfil or decline the greeting requests you email us.
+            Lawful basis: <em>performance of the contract</em> — the plan you
+            subscribe to (Terms of Service, section 5). We use a request for
+            nothing else.
           </li>
           <li>
             <strong>To meet our legal obligations</strong> (VAT/tax records,
@@ -418,8 +441,8 @@ function PrivacyEn() {
             <strong>Google Ireland Ltd</strong> (Google Workspace, with
             transfers to Google LLC in the US) — our mailbox at
             maksym@matio.tv, for correspondence with you, including replies
-            about story ideas and job applications and requests about your
-            data. SCCs.
+            about story ideas and job applications, greeting requests and the
+            video greetings we send, and requests about your data. SCCs.
           </li>
         </ul>
         <p>
@@ -468,6 +491,12 @@ function PrivacyEn() {
           </li>
           <li>
             <strong>Job applications</strong>: 6 months from submission.
+          </li>
+          <li>
+            <strong>Greeting requests</strong>: kept until we have fulfilled
+            or declined them, and deleted within{" "}
+            {GREETINGS.requestRetentionMonths} months of the request — earlier
+            if you ask us to.
           </li>
           <li>
             <strong>Request and security logs</strong>: 30 days.

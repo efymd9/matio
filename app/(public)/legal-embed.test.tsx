@@ -26,6 +26,10 @@ vi.mock("@/lib/free-mode", () => ({ paymentsEnabled: () => true }));
 import CookiesPage, { generateMetadata as cookiesMetadata } from "./cookies/page";
 import PrivacyPage, { generateMetadata as privacyMetadata } from "./privacy/page";
 import TermsPage, { generateMetadata as termsMetadata } from "./terms/page";
+import { tiersEn } from "@/lib/i18n/tiers-dictionaries";
+import { SUBSCRIPTION_TIERS, TIER_SPECS } from "@/lib/subscription-tiers";
+import { GREETINGS } from "@/lib/tier-greetings";
+import { type TierPerk, formatTierPrice, tierPerks, tierSummary } from "@/lib/tier-offer";
 import { TOS_VERSION } from "@/lib/wallet-checkout";
 
 const PAGES = [
@@ -100,7 +104,8 @@ describe.each(PAGES)("$path", ({ path, Page, metadata, others }) => {
 // document whose English text did not change by a word. Removing the
 // 60-second preview (#462) is one for all three: /terms §4, the /cookies
 // `trial_session` row and /privacy §2 + §11 describe the free-episode record
-// instead. The three plans in /terms §5 (#537) are the next /terms edition.
+// instead. The three plans in /terms §5 with the greetings of Premium and
+// Superfan (#537, #555) are the next /terms edition.
 // /terms is tied to the wallet checkbox's TOS_VERSION (#214) — a stored
 // acceptance has to name the edition the page shows.
 describe("«Last updated»", () => {
@@ -111,34 +116,35 @@ describe("«Last updated»", () => {
       day: "numeric",
       timeZone: "UTC",
     });
-    expect(edition).toBe("December 9, 2026");
+    expect(edition).toBe("December 11, 2026");
     expect(await render(TermsPage)).toContain(`Last updated: ${edition}`);
   });
 
   // #537 — §5 lists every plan and its price, says the plans on sale are the
-  // ones shown before paying, and promises nothing not yet delivered.
-  it("/terms §5 names the three plans and no greetings", async () => {
-    const html = await render(TermsPage);
-    const start = html.indexOf('id="subscription"');
-    const end = html.indexOf('id="withdrawal"');
-    expect(start).toBeGreaterThan(-1);
-    expect(end).toBeGreaterThan(start);
-    // React separates text from an expression with <!-- -->.
-    const s5 = html.slice(start, end).replaceAll("<!-- -->", "");
-    for (const price of ["USD $14.99", "USD $25", "USD $49"]) {
-      expect(s5).toContain(price);
+  // ones shown before paying; #555 — and the greetings Premium and Superfan
+  // include, delivered by email, by fictional characters.
+  it("/terms §5 names the three plans, their prices and the greetings", async () => {
+    const s5 = await termsSection5();
+    for (const tier of SUBSCRIPTION_TIERS) {
+      expect(s5).toContain(`USD ${formatTierPrice(TIER_SPECS[tier].priceCents)} per month`);
     }
     expect(s5).toContain("not every plan is offered at all times");
+    expect(s5).toContain("Video up to 4K where an episode is available in 4K");
     expect(s5).toContain("before you confirm");
-    expect(s5).toContain("If you became a member before December 9, 2026");
-    expect(s5.toLowerCase()).not.toContain("greeting");
+    expect(s5).toContain("If you became a member before December 11, 2026");
+    expect(s5).toContain("fictional characters");
+    expect(s5).toContain("not a message from a real person");
+    expect(s5).toContain("sent by email to the email address of your matio account");
+    expect(s5).toContain("not part of the video catalogue");
+    expect(s5).toContain(`normally within ${GREETINGS.fulfilWithinDays} days`);
+    expect(s5).toContain("We may decline a request");
   });
 
   // The §5 cut-off is the tiers edition's own date, a constant of its own —
   // never the page's moving «Last updated», which a later edit will change.
   it("/terms §5 dates the cut-off from the tiers edition, not «Last updated»", () => {
     const src = readFileSync(join(__dirname, "terms", "page.tsx"), "utf8");
-    expect(src).toContain('const TIERS_EDITION_DATE = "December 9, 2026";');
+    expect(src).toContain('const TIERS_EDITION_DATE = "December 11, 2026";');
     expect(src).toContain("If you became a member before {TIERS_EDITION_DATE}");
     expect(src).not.toContain("If you became a member before {LAST_UPDATED}");
   });
@@ -151,11 +157,122 @@ describe("«Last updated»", () => {
   // #485 — the approximate location Clerk records per sign-in session was a
   // new disclosure, so a new edition of /privacy; #503 — §11 now says
   // continuing with Apple or Google is on iPhone only (the Android app signs
-  // in by email code), the next edition.
-  it("/privacy has the #503 edition", async () => {
+  // in by email code), the next edition; #555 — the greetings, the next.
+  it("/privacy has the #555 edition", async () => {
     const html = await render(PrivacyPage);
-    expect(html).toContain("Last updated: November 30, 2026");
+    expect(html).toContain("Last updated: December 11, 2026");
     expect(html).toContain("On iPhone, you can instead continue with Apple or Google");
+  });
+
+  it("/privacy says how greetings and greeting requests are handled — with no price, in the app's embed too", async () => {
+    request({ embed: true });
+    const t = plain(await render(PrivacyPage));
+    expect(t).toContain("Greeting requests — on the Premium and Superfan plans");
+    expect(t).toContain(`by emailing ${GREETINGS.requestEmail}`);
+    expect(t).toContain("We handle requests by hand in our business mailbox");
+    expect(t).toContain("To send the video greetings your plan includes");
+    expect(t).toMatch(/to read, fulfil or decline the greeting requests you email us\. Lawful basis: performance of the contract/);
+    expect(t).toContain("greeting requests and the video greetings we send");
+    expect(t).toContain(
+      `Greeting requests: kept until we have fulfilled or declined them, and deleted within ${GREETINGS.requestRetentionMonths} months of the request`,
+    );
+    expect(t).not.toMatch(/[$€£]\s?\d/);
+  });
+});
+
+/** §5 of /terms as text: tags stripped, entities decoded, whitespace collapsed. */
+async function termsSection5(): Promise<string> {
+  const html = await render(TermsPage);
+  const start = html.indexOf('id="subscription"');
+  const end = html.indexOf('id="withdrawal"');
+  expect(start).toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(start);
+  return plain(html.slice(start, end));
+}
+
+/** One plan's list item in §5's text: from "<Plan> — USD" to the next item or paragraph. */
+function planItem(s5: string, plan: string): string {
+  const start = s5.indexOf(`${plan} — USD`);
+  expect(start).toBeGreaterThan(-1);
+  const ends = ["Standard — USD", "Premium — USD", "Superfan — USD", "The plans on sale"]
+    .map((m) => s5.indexOf(m, start + 1))
+    .filter((i) => i > start);
+  return s5.slice(start, Math.min(...ends));
+}
+
+function plain(markup: string): string {
+  return markup
+    .replace(/<!-- -->/g, "")
+    .replace(/<[^>]+>/g, "")
+    .replaceAll("&amp;", "&")
+    .replaceAll("&#x27;", "'")
+    .replace(/\s+/g, " ");
+}
+
+// #555 — every greeting the chooser can show (TIER_GREETINGS_ENABLED=1) is a
+// promise the Terms make. The perk list is read from lib/tier-offer.ts, not
+// retyped: a greeting perk added there without a Terms sentence fails here.
+describe("/terms §5 promises what the chooser lists with greetings on", () => {
+  const OFFERS: (readonly ("standard" | "premium" | "superfan")[])[] = [
+    ["standard", "premium", "superfan"],
+    ["premium", "superfan"],
+    ["standard", "premium"],
+    ["premium"],
+  ];
+  function shown(greetings: boolean): Map<TierPerk, Set<string>> {
+    const out = new Map<TierPerk, Set<string>>();
+    for (const offered of OFFERS) {
+      for (const tier of offered) {
+        for (const perk of [
+          ...tierPerks(tier, { greetings, offered }),
+          ...tierSummary(tier, { greetings, offered }),
+        ]) {
+          if (!out.has(perk)) out.set(perk, new Set());
+          out.get(perk)!.add(tier);
+        }
+      }
+    }
+    return out;
+  }
+  const on = shown(true);
+  const off = shown(false);
+  const greetingPerks = [...on.keys()].filter((p) => !off.has(p));
+
+  // The Terms sentence each greeting perk promises, and the plan's list item
+  // that must carry it.
+  const PROMISE: Partial<Record<TierPerk, { plan: "Premium" | "Superfan"; text: string }>> = {
+    monthlyGreeting: {
+      plan: "Premium",
+      text: `one video greeting from ${GREETINGS.characters} each calendar month`,
+    },
+    requestGreeting: { plan: "Premium", text: "personal greetings on request" },
+    moreGreetings: {
+      plan: "Superfan",
+      text: "plus one additional video greeting each calendar month and priority for your greeting requests",
+    },
+  };
+
+  it("the chooser's greeting-only perks are exactly the ones the Terms map", () => {
+    expect(greetingPerks.sort()).toEqual(Object.keys(PROMISE).sort());
+    for (const perk of greetingPerks) {
+      expect(tiersEn.perk[perk].toLowerCase() + tiersEn.perkShort[perk].toLowerCase()).toContain(
+        "greeting",
+      );
+    }
+  });
+
+  it.each(greetingPerks)("%s is promised in its plan's §5 item", async (perk) => {
+    const promise = PROMISE[perk]!;
+    // The chooser shows the perk on that plan (or on Superfan through
+    // "Everything in Premium", which §5 repeats).
+    expect(on.get(perk)).toContain(promise.plan.toLowerCase());
+    expect(planItem(await termsSection5(), promise.plan)).toContain(promise.text);
+  });
+
+  it("the request route in §5 is the one /support and /privacy give", async () => {
+    const s5 = await termsSection5();
+    expect(s5).toContain(`You may ask for a personal greeting by emailing ${GREETINGS.requestEmail}`);
+    expect(s5).toContain("Superfan requests first");
   });
 });
 

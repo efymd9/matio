@@ -22,6 +22,7 @@ import { isAppEmbedRequest } from "@/lib/app-embed";
 import { appEn } from "@/lib/i18n/app-dictionaries";
 import { en } from "@/lib/i18n/dictionaries";
 import { tiersEn } from "@/lib/i18n/tiers-dictionaries";
+import { GREETINGS } from "@/lib/tier-greetings";
 import SupportPage, { generateMetadata } from "./page";
 
 async function render(): Promise<string> {
@@ -134,6 +135,24 @@ describe("/support (#485)", () => {
     expect(html).not.toContain("/checkout");
     expect(t).toContain("Nothing is sold in the Matio app");
     expect(t).toContain(en.footer.manage);
+  });
+
+  // #555 — what Premium and Superfan include and how to ask for a greeting:
+  // the facts /terms §5 promises (lib/tier-greetings.ts), plan names only.
+  it("says how to ask for a greeting, with the plans' names and no price", async () => {
+    const html = await render();
+    const t = text(html);
+    expect(t).toContain("Greetings (Premium and Superfan)");
+    expect(t).toContain(`video greetings from ${GREETINGS.characters}, the characters of our shows`);
+    expect(t).toContain("one each calendar month on Premium, and one more each month on Superfan");
+    expect(t).toContain("We send them by email to the address of your Matio account");
+    expect(t).toContain(
+      `To ask for a personal greeting, write to ${GREETINGS.requestEmail} from the email address of your account`,
+    );
+    expect(t).toContain(`normally within ${GREETINGS.fulfilWithinDays} days`);
+    expect(t).toContain("Superfan requests first");
+    expect(hrefs(html)).toContain(`mailto:${GREETINGS.requestEmail}`);
+    expect(t).not.toMatch(/[$€£]\s?\d/);
   });
 
   it("links the three policies and home", async () => {

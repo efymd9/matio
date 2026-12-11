@@ -29,6 +29,9 @@
 //    portal can switch plans and more than one plan is on sale
 //    (lib/billing-portal-config.ts:planSwitchAvailable — the rule that also
 //    shows "Change plan" on /subscribe). It names no amount and no link.
+//  - Greetings (#555): what Premium and Superfan include and how to ask
+//    for one, from lib/tier-greetings.ts — the facts /terms §5 promises.
+//    Plan names only: no price, no link (the 3.1.1 rule above).
 //  - No `?embed=app` variant: the app opens only the three legal documents
 //    (lib/app-embed.ts), and its own support entry is the mailto in
 //    /v1/config — nothing in the app opens this page.
@@ -39,6 +42,7 @@ import { getTierOffer } from "@/lib/checkout-session";
 import { getDict } from "@/lib/i18n/server";
 import { tiersEn } from "@/lib/i18n/tiers-dictionaries";
 import { canonicalUrl } from "@/lib/seo";
+import { GREETINGS } from "@/lib/tier-greetings";
 
 export async function generateMetadata(): Promise<Metadata> {
   const { t } = await getDict();
@@ -49,7 +53,7 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
-const LAST_UPDATED = "October 27, 2026";
+const LAST_UPDATED = "December 11, 2026";
 
 const SUPPORT_EMAIL = "maksym@matio.tv";
 
@@ -208,6 +212,28 @@ function SupportEn({ planSwitching }: { planSwitching: boolean }) {
           Deleting your account also cancels an active subscription at the
           end of the current billing period, so you won&rsquo;t be charged
           again.
+        </p>
+      </Section>
+
+      <Section id="greetings" title="Greetings (Premium and Superfan)">
+        <p>
+          The Premium and Superfan plans include video greetings from{" "}
+          {GREETINGS.characters}, the characters of our shows: one each
+          calendar month on Premium, and one more each month on Superfan. We
+          send them by email to the address of your Matio account.
+        </p>
+        <p>
+          To ask for a personal greeting, write to <Email /> from the email
+          address of your account and tell us who it is for and the occasion.
+          We fulfil requests in the order they arrive &mdash; Superfan
+          requests first &mdash; normally within{" "}
+          {GREETINGS.fulfilWithinDays} days, and may decline one that is
+          unlawful or offensive, asks the characters to impersonate a real
+          person, or is for commercial use. Our{" "}
+          <Link href="/terms" className={linkClass}>
+            Terms of Service
+          </Link>{" "}
+          (section 5) set out the details.
         </p>
       </Section>
 
