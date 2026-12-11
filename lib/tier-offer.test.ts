@@ -197,6 +197,23 @@ describe("buildCheckoutHref", () => {
     ).toBe("/checkout?show=s&ep=e&tier=standard");
   });
 
+  it("with several tiers on sale names EVERY tier, the default included (#552)", () => {
+    for (const tier of ["standard", "premium", "superfan"] as const) {
+      expect(
+        buildCheckoutHref({ show: "s", ep: "e", tier, multiTier: true }),
+      ).toBe(`/checkout?show=s&ep=e&tier=${tier}`);
+    }
+  });
+
+  it("with one tier on sale (multiTier false or absent) is today's link", () => {
+    expect(
+      buildCheckoutHref({ show: "s", ep: "e", tier: "premium", multiTier: false }),
+    ).toBe("/checkout?show=s&ep=e");
+    expect(buildCheckoutHref({ show: "s", ep: "e", tier: "premium" })).toBe(
+      "/checkout?show=s&ep=e",
+    );
+  });
+
   it("orders show, ep, resume, tier", () => {
     expect(
       buildCheckoutHref({ tier: "superfan", resume: 128, ep: "e", show: "s" }),

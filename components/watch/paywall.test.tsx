@@ -353,8 +353,10 @@ describe("Paywall — several plans on sale: the chooser is the wall (#537)", ()
 
     const rows = within(screen.getByTestId("tier-rows"));
     const cta = () => rows.getByRole("link", { name: /^Continue with/ });
+    // Several plans on sale (#552): Premium's link names its tier too —
+    // /checkout without one goes back to the chooser.
     expect(cta().getAttribute("href")).toBe(
-      "/checkout?show=the-scarlet-oath&ep=ep-3&resume=128",
+      "/checkout?show=the-scarlet-oath&ep=ep-3&resume=128&tier=premium",
     );
     fireEvent.click(rows.getByRole("radio", { name: /^Standard/ }));
     expect(cta().getAttribute("href")).toBe(

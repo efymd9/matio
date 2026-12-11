@@ -10,6 +10,7 @@ import {
 import { createGuestCheckoutSession } from "@/app/subscribe/guest-actions";
 import { db } from "@/db";
 import { users } from "@/db/schema";
+import { checkoutChooserRedirect } from "@/lib/checkout-chooser";
 import { parseCheckoutSessionParam } from "@/lib/checkout-return";
 import {
   CheckoutRateLimitedError,
@@ -41,6 +42,11 @@ export async function createCheckoutSession(
   if (!paymentsEnabled()) return { kind: "redirect", to: "/" };
 
   const { userId } = await auth();
+  // More than one tier on sale (#552): no session without a choice, and no
+  // guest checkout — back to the chooser on /subscribe, before any Stripe
+  // call or checkout-intent event. One tier: always null.
+  const chooser = await checkoutChooserRedirect(input, Boolean(userId));
+  if (chooser) return { kind: "redirect", to: chooser };
   if (!userId) return createGuestCheckoutSession(input);
   try {
     return await createAuthCheckoutSession(input);
@@ -70,6 +76,10 @@ export async function createWalletCheckoutSession(
   if (!paymentsEnabled()) return { kind: "redirect", to: "/" };
 
   const { userId } = await auth();
+  // The same gate as createCheckoutSession (#552) — the paywall hides the
+  // wallet in multi-tier mode, but the action is callable on its own.
+  const chooser = await checkoutChooserRedirect(input, Boolean(userId));
+  if (chooser) return { kind: "redirect", to: chooser };
   if (!userId) return { kind: "unavailable" };
   return createAuthWalletCheckoutSession(input, consentAccepted);
 }
