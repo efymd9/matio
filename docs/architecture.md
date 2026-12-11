@@ -505,7 +505,9 @@ Migration to Next 16's `'use cache'` + `cacheTag` + `updateTag` is deliberately 
 
 Two entry flows share one mirror. The **auth-first flow** (signed-in users
 always; everyone when `PAY_FIRST_CHECKOUT` is off) is the original pipeline
-below. The **pay-first guest flow** (flag on, signed-out viewers) skips Clerk
+below. The **pay-first guest flow** (flag on, signed-out viewers, and only while ONE
+tier is on sale — with several, as in production since 2026-12-11,
+`lib/checkout-gate.ts` sends an anonymous `/checkout` to `/subscribe`, #552) skips Clerk
 entirely until after payment — see the next subsection.
 
 ### Auth-first flow

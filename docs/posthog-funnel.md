@@ -59,8 +59,9 @@ moment PostHog is ready. A viewer who rotates the phone or resizes the window
 after that keeps the first value on `paywall_shown`; the `signup_cta_clicked`
 value is the layout of the button actually clicked. Both are plan keys and a
 layout name — not personal data, and no property names a video. With one tier
-on sale (production until the tier launch) every value is `offered_tiers:
-["premium"]`, `layout: "single"`.
+on sale (production until the tier launch of 2026-12-11) every value is
+`offered_tiers: ["premium"]`, `layout: "single"`; since then production events
+list all three tiers and `layout` is `rows` or `cards`.
 
 ## Build the funnel
 
